@@ -221,7 +221,6 @@ __marimo__/
 .streamlit/secrets.toml
 
 
-
 # Home Assistant local/private files
 secrets.yaml
 configuration.yaml
@@ -243,6 +242,19 @@ diagnostics/
 *.diagnostics.json
 *.trace
 *.trace.json
+
+# Temporary and backup files
+*.zip
+*.bak
+*.tmp
+*.old
+*.orig
+*.swp
+
+# Local logo working files (not for commit)
+ThermoSmart Logo Neu*.png
+*_working.png
+*_draft.png
 
 # Local editor / OS
 .DS_Store

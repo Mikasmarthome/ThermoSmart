@@ -221,6 +221,9 @@ __marimo__/
 .streamlit/secrets.toml
 
 
+# Local/private test suite — kept locally, not published to the public repo
+tests/
+
 # Home Assistant local/private files
 secrets.yaml
 configuration.yaml

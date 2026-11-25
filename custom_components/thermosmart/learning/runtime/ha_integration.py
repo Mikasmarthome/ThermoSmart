@@ -324,7 +324,11 @@ class LearningShadowController:
         # _CP_MAX_OBS_GAP_S (a no-read gap) breaks continuity and restarts the timer, so a
         # single stale observation can't satisfy the 300 s rule after hours of no reads.
         self._cp_band_last_ts: Optional[str] = None
-        self._last_conditioned_preheat: dict = {"status": "inactive"}
+        # Initial snapshot uses the SAME full-key template as every later snapshot, so the
+        # unavailable representation is consistent from the very first read (status
+        # "inactive", available False, all decision fields None).
+        self._last_conditioned_preheat: dict = dict(
+            self._cp_diag_template(), status="inactive")
         # Clock injection: explicit clock required — no hidden wall-clock fallback.
         if clock is None:
             raise ValueError(
@@ -2759,16 +2763,101 @@ class LearningShadowController:
         diagnostic could outlive its decision. Session-scoped, per-zone, never persisted.
         Never raises.
 
-        D2-C1c-A: an aborted path did NOT evaluate the conditioned decision, so the full
-        diagnostic snapshot is emitted with ``available = False`` and every decision field
-        None (never a stale value, never 0.0 standing in for unavailable). ``status`` still
-        distinguishes the exact abort reason (e.g. general:hr_fallback vs general:disabled)."""
+        D2-C1c-A / audit N3: control-state reset (``_cp_reset_stability``) is SEPARATE from,
+        and precedes, the fully-ISOLATED diagnostic store (``_cp_store_diag_safe``). So a
+        diagnostic-template failure can neither escape ``read_preheat_minutes_safe`` nor leave
+        the stability tracker unreset, and the outer exception handler never re-invokes a
+        failing diagnostic helper on the control path. An aborted path did NOT evaluate the
+        conditioned decision, so the snapshot is ``available = False`` with every decision
+        field None; ``status`` still distinguishes the exact abort reason. Never raises."""
+        self._cp_reset_stability()
+        self._cp_store_diag_safe(status, available=False, facts=None,
+                                 outdoor_source=None, outdoor_last_updated=None,
+                                 gate_liveness=None)
+
+    def _cp_reset_stability(self) -> None:
+        """Control-state reset of the per-zone band-stability tracker. Pure field assignment
+        — cannot raise and depends on NO diagnostic helper, so an observability failure can
+        never reset or modify it. Clears all three markers (the early-return / failed-gate
+        reset semantics, matching the D2-C1b _cp_abort / _reset_and behaviour)."""
         self._cp_band = None
         self._cp_band_first_ts = None
         self._cp_band_last_ts = None
-        diag = self._cp_diag_template()
-        diag["status"] = status
-        self._last_conditioned_preheat = diag
+
+    def _cp_store_diag_safe(self, status, *, available, facts, outdoor_source,
+                            outdoor_last_updated, gate_liveness) -> None:
+        """Build and store the conditioned-Preheat diagnostic snapshot, FULLY ISOLATED.
+
+        Any failure (template construction, outdoor classification, coercion) is swallowed
+        and replaced with a minimal safe snapshot — this method NEVER raises, NEVER touches
+        control state and NEVER changes the returned Preheat duration. It is the ONLY place
+        the diagnostic helpers (_cp_diag_template / _cp_outdoor_diag) are called, so those
+        helpers are off the control path entirely.
+
+        ``facts`` is a plain dict of already-computed control PRIMITIVES (never runtime
+        objects); None on abort/error paths. ``gate_liveness`` is the ACTUAL gate-5 verdict
+        captured where gate 5 ran, or None when gate 5 was not reached — liveness is then
+        reported 'n/a' (not invented from a second clock read). Per-zone (instance state)."""
+        try:
+            diag = self._cp_diag_template()
+            diag["status"] = status if isinstance(status, str) else "general:error"
+            diag["available"] = bool(available)
+
+            def _num(x, nd):
+                if isinstance(x, bool) or not isinstance(x, (int, float)):
+                    return None
+                try:
+                    xf = float(x)
+                    return round(xf, nd) if math.isfinite(xf) else None
+                except (TypeError, ValueError, OverflowError):
+                    return None
+
+            f = facts or {}
+            _band = f.get("band")
+            if isinstance(_band, int) and not isinstance(_band, bool):
+                diag["band"] = _band
+                diag["selected_outdoor_band"] = _band
+            diag["general_heat_rate_c_per_h"] = _num(f.get("general_heat_rate"), 4)
+            diag["general_confidence"] = _num(f.get("general_confidence"), 4)
+            diag["general_preheat_minutes"] = _num(f.get("a_general"), 3)
+            _sel = f.get("a_final")
+            if _sel is None:
+                _sel = f.get("a_general")
+            diag["selected_preheat_minutes"] = _num(_sel, 1)
+            if f.get("cond_rate") is not None:
+                diag["conditioned_heat_rate_c_per_h"] = _num(f.get("cond_rate"), 4)
+            if f.get("cond_conf") is not None:
+                diag["conditioned_confidence"] = _num(f.get("cond_conf"), 4)
+            _cn = f.get("cond_n")
+            if isinstance(_cn, int) and not isinstance(_cn, bool):
+                diag["conditioned_evidence"] = _cn
+                diag["conditioned_evidence_count"] = _cn
+            if f.get("a_cond") is not None:
+                diag["conditioned_preheat_minutes_before_blend"] = _num(f.get("a_cond"), 3)
+                if f.get("a_general") is not None:
+                    _raw = _num(f["a_cond"] - f["a_general"], 3)
+                    diag["raw_duration_diff_min"] = _raw          # legacy
+                    diag["raw_duration_delta_minutes"] = _raw
+            if f.get("a_final") is not None and f.get("a_general") is not None:
+                diag["applied_duration_delta_minutes"] = _num(f["a_final"] - f["a_general"], 3)
+            if isinstance(f.get("bound"), str):
+                diag["applied_bound"] = f["bound"]
+            # Outdoor observability — liveness ONLY from the captured gate verdict (single
+            # clock read); classification is deterministic from the inputs.
+            try:
+                diag.update(self._cp_outdoor_diag(
+                    outdoor_source, outdoor_last_updated, gate_liveness=gate_liveness))
+            except Exception:
+                pass
+            self._last_conditioned_preheat = diag
+        except Exception:
+            # Absolute last resort: a minimal, non-stale snapshot. Still never raises.
+            try:
+                self._last_conditioned_preheat = {
+                    "status": status if isinstance(status, str) else "general:error",
+                    "available": False}
+            except Exception:
+                pass
 
     @staticmethod
     def _cp_diag_template() -> dict:
@@ -2876,18 +2965,23 @@ class LearningShadowController:
             return "stale"
         return "live"
 
-    def _cp_outdoor_diag(self, outdoor_source, outdoor_last_updated) -> dict:
+    def _cp_outdoor_diag(self, outdoor_source, outdoor_last_updated, *,
+                         gate_liveness=None) -> dict:
         """D2-C1c-A: current-cycle outdoor observability — source availability (the opaque
-        token's PRESENCE only, never the entity id), the HA-state-timestamp liveness verdict
-        (same policy as gate 5), the freshness classification via the shared
-        ``classify_outdoor_freshness`` pure classifier, and ``is_verified_fresh`` (always
-        False: an HA state timestamp never certifies physical measurement freshness). Reads
-        only the current-cycle inputs (never the previous snapshot). Never raises."""
+        token's PRESENCE only, never the entity id), the HA-state-timestamp liveness verdict,
+        the freshness classification via the shared ``classify_outdoor_freshness`` pure
+        classifier, and ``is_verified_fresh`` (always False: an HA state timestamp never
+        certifies physical measurement freshness).
+
+        ``gate_liveness`` is the verdict the control gate (gate 5) actually produced this
+        cycle, passed in so the diagnostic reports the SAME verdict from the SAME single clock
+        read — never a second, possibly-divergent read. When gate 5 was not reached
+        (``gate_liveness`` None), liveness is 'n/a' (not invented). Reads only current-cycle
+        inputs (never the previous snapshot). Never raises."""
         from .outdoor_freshness import OutdoorFreshness, classify_outdoor_freshness
         try:
             src_available = bool(isinstance(outdoor_source, str) and outdoor_source)
-            liveness = (self._cp_liveness_from_age(self._cp_source_age_s(outdoor_last_updated))
-                        if src_available else "n/a")
+            liveness = gate_liveness if isinstance(gate_liveness, str) else "n/a"
             report = classify_outdoor_freshness(
                 source=outdoor_source if src_available else None,
                 ha_state_last_updated=(outdoor_last_updated
@@ -2929,43 +3023,38 @@ class LearningShadowController:
                                      outdoor_temp, outdoor_source, outdoor_last_updated) -> float:
         """Apply the audited policy-B activation gates and, only if ALL pass, blend the
         conditioned duration toward the general one within tight asymmetric bounds. Returns
-        ``a_general`` unchanged on any gate miss or error. Manages the session-scoped,
-        per-zone band-stability hysteresis.
+        ``a_general`` unchanged on any gate miss or GENUINE control failure. Manages the
+        session-scoped, per-zone band-stability hysteresis.
 
-        D2-C1c-A: ALSO captures the full current-cycle decision diagnostic at each
-        calculation point into ``self._last_conditioned_preheat`` (see _cp_diag_template).
-        This capture is observability-only — it NEVER changes the returned control value and
-        is fully inside this never-raising helper (an observability failure cannot trigger a
-        control fallback). Only values actually calculated on the taken path are populated;
-        all others stay None (unavailable), distinct from a real 0.0. Never raises."""
-        def _num(x, nd):
-            try:
-                xf = float(x)
-                return round(xf, nd) if math.isfinite(xf) else None
-            except (TypeError, ValueError):
-                return None
+        Audit N3 — control / diagnostics separation: the CONTROL decision and the stability
+        tracker are computed from plain primitives WITHOUT calling any diagnostic helper.
+        Diagnostic capture happens only through ``_cp_store_diag_safe`` (fully isolated,
+        never raises), invoked at each return via ``_finish``. Therefore a diagnostic-only
+        failure (template / outdoor classification / coercion) can never change the returned
+        duration or status, never reset the stability tracker, and never trigger the control
+        fallback. The inner ``except`` below handles GENUINE control-calculation failures
+        only (e.g. ``total_fn`` raising) — diagnostic helpers are not on that path."""
+        # Control primitives accumulated for the (isolated) diagnostic capture. Plain values
+        # only — never runtime objects. gate_liveness["v"] holds the ACTUAL gate-5 verdict
+        # once gate 5 runs (None before), so the diagnostic reports the gate's own verdict
+        # from one clock read and never invents a verdict for a gate that did not run.
+        facts: dict = {"general_heat_rate": general_heat_rate,
+                       "general_confidence": general_confidence, "a_general": a_general}
+        gate_liveness = {"v": None}
 
-        # Pre-fill what is known on EVERY conditioned-evaluation path: available=True (the
-        # conditioned decision WAS evaluated this cycle), the general inputs/outputs, and the
-        # current-cycle outdoor observability. selected defaults to the general duration and
-        # is overwritten only on activation. Capture never reconstructs general from the
-        # rounded selected value — it stores the raw a_general (to 3 dp).
-        diag = self._cp_diag_template()
-        diag["available"] = True
-        diag["general_heat_rate_c_per_h"] = _num(general_heat_rate, 4)
-        diag["general_confidence"] = _num(general_confidence, 4)
-        diag["general_preheat_minutes"] = _num(a_general, 3)
-        diag["selected_preheat_minutes"] = _num(a_general, 1)
-        diag.update(self._cp_outdoor_diag(outdoor_source, outdoor_last_updated))
+        def _finish(status: str, value: float, available: bool) -> float:
+            # Isolated diagnostic capture; NEVER raises, NEVER touches control state.
+            self._cp_store_diag_safe(
+                status, available=available, facts=facts, outdoor_source=outdoor_source,
+                outdoor_last_updated=outdoor_last_updated, gate_liveness=gate_liveness["v"])
+            return value
 
         def _reset_and(status: str) -> float:
-            # gate 7: reset the stability tracker on a FAILED gate or band change.
-            self._cp_band = None
-            self._cp_band_first_ts = None
-            self._cp_band_last_ts = None
-            diag["status"] = status
-            self._last_conditioned_preheat = diag
-            return a_general
+            # failed-gate / band-change reset of the CONTROL stability tracker (all three
+            # markers), then isolated capture. available=True: the conditioned decision WAS
+            # evaluated this cycle (distinct from an early-return abort, which is False).
+            self._cp_reset_stability()
+            return _finish(status, a_general, True)
 
         try:
             # Gate 1: the general Preheat status must be valid / valid_hl_prior.
@@ -2983,10 +3072,11 @@ class LearningShadowController:
             if not isinstance(outdoor_source, str) or not outdoor_source:
                 return _reset_and("general:no_source")
             # Gate 5: live source timestamp (vs the actual Preheat read time), via the SHARED
-            # liveness verdict (same thresholds as the exported diagnostic). A missing /
-            # malformed ts, a ts > 120 s in the future, or a ts older than 3 h -> general.
-            # last_updated is provenance ONLY — it never certifies physical freshness.
+            # liveness verdict. A missing / malformed ts, a ts > 120 s in the future, or a ts
+            # older than 3 h -> general. last_updated is provenance ONLY — never certifies
+            # physical freshness. The gate's verdict is captured for the diagnostic (one read).
             _liveness = self._cp_liveness_from_age(self._cp_source_age_s(outdoor_last_updated))
+            gate_liveness["v"] = _liveness
             if _liveness != "live":
                 return _reset_and(f"general:ts_{_liveness}")
             # Gate 6: edge guard — >= 0.5 C from EVERY bucket boundary.
@@ -2994,8 +3084,7 @@ class LearningShadowController:
                    for edge in self._CP_BUCKET_EDGES):
                 return _reset_and("general:edge_guard")
             band = self._cp_band_index(outdoor)
-            diag["band"] = band
-            diag["selected_outdoor_band"] = band
+            facts["band"] = band
             # Gate 2: a usable, learned, confident conditioned-bucket prediction.
             cond = self._conditioned_heat_rate_prediction(outdoor)
             if cond is None:
@@ -3008,12 +3097,9 @@ class LearningShadowController:
                 cond_rate = float((cond.values or {}).get("heat_rate", 0.0) or 0.0)
             except Exception:
                 cond_rate = 0.0
-            # Capture the conditioned candidate values at their calculation point (finite-
-            # guarded -> None when non-finite). Evidence count is an exact int.
-            diag["conditioned_heat_rate_c_per_h"] = _num(cond_rate, 4)
-            diag["conditioned_confidence"] = _num(cond_conf, 4)
-            diag["conditioned_evidence"] = cond_n            # legacy key
-            diag["conditioned_evidence_count"] = cond_n
+            facts["cond_rate"] = cond_rate
+            facts["cond_conf"] = cond_conf
+            facts["cond_n"] = cond_n
             if cond_fallback or "conditioned_bucket" not in cond_reasons \
                     or cond_n < self._CP_MIN_EVIDENCE \
                     or not math.isfinite(cond_conf) or cond_conf < self._CP_MIN_CONFIDENCE \
@@ -3042,16 +3128,12 @@ class LearningShadowController:
                 self._cp_band = band
                 self._cp_band_first_ts = now_iso
                 self._cp_band_last_ts = now_iso
-                diag["status"] = "general:stabilizing"
-                self._last_conditioned_preheat = diag
-                return a_general
+                return _finish("general:stabilizing", a_general, True)
             # continuous streak: advance the last-observation marker, then check the minimum.
             self._cp_band_last_ts = now_iso
             elapsed = self._cp_elapsed_s(self._cp_band_first_ts, now_iso)
             if elapsed is None or elapsed < self._CP_STABILITY_MIN_S:
-                diag["status"] = "general:stabilizing"
-                self._last_conditioned_preheat = diag
-                return a_general
+                return _finish("general:stabilizing", a_general, True)
             # ── all gates pass: compute the conditioned duration with the SAME arithmetic
             # (via total_fn) and blend toward it with a fixed 0.5 weight, then clamp into
             # the asymmetric [-10, +15] band around a_general, then the [0, 180] clamp.
@@ -3067,30 +3149,24 @@ class LearningShadowController:
             else:
                 a_bounded, bound = a_blended, "none"
             a_final = max(0.0, min(a_bounded, self._PREHEAT_MAX_MIN))
-            # Capture the activation decision. raw/applied deltas and the two durations are
-            # the RAW computed values (to 3 dp); selected_preheat_minutes is the control-
-            # returned value (round(a_final, 1)) — matching what read_preheat_minutes_safe
-            # returns. Legacy raw_duration_diff_min retained for existing consumers.
-            diag["status"] = "activated"
-            diag["raw_duration_diff_min"] = round(diff, 3)               # legacy
-            diag["raw_duration_delta_minutes"] = round(diff, 3)
-            diag["applied_bound"] = bound
-            diag["conditioned_preheat_minutes_before_blend"] = _num(a_cond, 3)
-            diag["selected_preheat_minutes"] = _num(a_final, 1)
-            diag["applied_duration_delta_minutes"] = round(a_final - a_general, 3)
-            self._last_conditioned_preheat = diag
-            return a_final
+            facts["a_cond"] = a_cond
+            facts["a_final"] = a_final
+            facts["bound"] = bound
+            return _finish("activated", a_final, True)
         except Exception as err:
+            # GENUINE control-calculation failure (NOT a diagnostic-only failure — diagnostic
+            # helpers are isolated in _finish / _cp_store_diag_safe and never reach here).
+            # Fail closed EXACTLY as the D2-C1b baseline: general duration + reset
+            # _cp_band/_cp_band_first_ts ONLY. N4: _cp_band_last_ts is deliberately NOT
+            # cleared here, matching the develop baseline — it is control-inert on this path
+            # because continuity also requires _cp_band_first_ts (now None), so the next read
+            # restarts regardless. Diagnostic capture is isolated (available=False).
             self._record_error("conditioned_preheat", err)
-            # Fail closed: general duration AND re-stabilize from scratch. Emit a fresh,
-            # stale-free diagnostic (available=False: the conditioned decision did not
-            # complete) rather than leaking a partially-populated snapshot.
             self._cp_band = None
             self._cp_band_first_ts = None
-            self._cp_band_last_ts = None
-            _errdiag = self._cp_diag_template()
-            _errdiag["status"] = "general:error"
-            self._last_conditioned_preheat = _errdiag
+            self._cp_store_diag_safe(
+                "general:error", available=False, facts=None, outdoor_source=outdoor_source,
+                outdoor_last_updated=outdoor_last_updated, gate_liveness=None)
             return a_general
 
     def read_outdoor_freshness_safe(self):

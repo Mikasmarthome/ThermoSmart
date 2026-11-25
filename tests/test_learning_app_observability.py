@@ -119,6 +119,7 @@ class TestPreheatApplication:
         assert set(ph) == {
             "available", "source", "status", "selected_minutes", "baseline_minutes",
             "onset_delay_source", "calculated", "active_window",
+            "conditioned",   # D2-C1c-A: additive conditioned-Preheat observability block
         }
 
 

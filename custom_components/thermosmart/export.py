@@ -86,6 +86,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import logging
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -223,6 +224,62 @@ def _learning_effectiveness_export(coord) -> dict:
         return {"available": False}
 
 
+# D2-C1c-A: the explicit allowlist (name, kind) for the Preheat conditioned-decision
+# observability block. ONLY these public fields are copied from the runtime's
+# read_conditioned_preheat_diag() snapshot — never the raw dict wholesale, never the legacy
+# internal keys (band / raw_duration_diff_min / conditioned_evidence), never any entity id,
+# raw outdoor source id, raw HA timestamp or raw outdoor temperature. Numerics are finite-
+# guarded (non-finite -> None) so the privacy scanner's non-finite rule can never trip.
+_PREHEAT_CONDITIONED_FIELDS = (
+    ("available", bool), ("status", str), ("selected_outdoor_band", int),
+    ("general_preheat_minutes", float), ("conditioned_preheat_minutes_before_blend", float),
+    ("selected_preheat_minutes", float), ("raw_duration_delta_minutes", float),
+    ("applied_duration_delta_minutes", float), ("applied_bound", str),
+    ("general_heat_rate_c_per_h", float), ("conditioned_heat_rate_c_per_h", float),
+    ("general_confidence", float), ("conditioned_confidence", float),
+    ("conditioned_evidence_count", int), ("outdoor_source_available", bool),
+    ("outdoor_timestamp_liveness", str), ("outdoor_freshness", str),
+    ("is_verified_fresh", bool),
+)
+
+
+def _finite_or_none(x):
+    try:
+        xf = float(x)
+        return xf if math.isfinite(xf) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _preheat_conditioned_block(raw) -> dict:
+    """D2-C1c-A: build the privacy-safe ``preheat.conditioned`` observability block from the
+    runtime's current-cycle conditioned-Preheat diagnostic (the coordinator's same-cycle
+    ``recommendation["preheat_conditioned"]``), via an explicit field allowlist and defensive
+    per-field coercion. A missing/malformed snapshot yields ``available=False`` +
+    ``status="unavailable"`` — distinct from a confirmed general fallback (which carries a
+    populated snapshot with ``available=True`` and a ``general:*`` status). None is preserved
+    (unavailable), never coerced to 0. Never raises."""
+    if not isinstance(raw, dict):
+        return {"available": False, "status": "unavailable"}
+    out: dict = {}
+    for name, kind in _PREHEAT_CONDITIONED_FIELDS:
+        v = raw.get(name)
+        if v is None:
+            out[name] = None
+        elif kind is bool:
+            out[name] = bool(v)
+        elif kind is str:
+            out[name] = str(v)
+        elif kind is int:
+            try:
+                out[name] = int(v)
+            except (TypeError, ValueError):
+                out[name] = None
+        else:  # float — finite-guarded
+            out[name] = _finite_or_none(v)
+    return out
+
+
 def _learning_application_export(coord) -> dict:
     """Read-only per-room learned-value APPLICATION diagnostics (Phase A).
 
@@ -293,6 +350,11 @@ def _learning_application_export(coord) -> dict:
             "calculated": bool(_ph_selected or 0),
             # The zone is ACTUALLY in a preheat window right now (coordinator state).
             "active_window": bool(zone.get("preheat_active", False)),
+            # D2-C1c-A: additive conditioned-Preheat-only decision observability. Clearly
+            # distinct from the published general HeatRate prediction above and from
+            # selected_minutes/status — it describes how the outdoor-conditioned candidate
+            # related to the general duration this cycle (observability only, no control).
+            "conditioned": _preheat_conditioned_block(zone.get("preheat_conditioned")),
         }
 
         # ── TPI ──────────────────────────────────────────────────────────────

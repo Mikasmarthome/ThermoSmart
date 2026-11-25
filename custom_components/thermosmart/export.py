@@ -224,60 +224,127 @@ def _learning_effectiveness_export(coord) -> dict:
         return {"available": False}
 
 
-# D2-C1c-A: the explicit allowlist (name, kind) for the Preheat conditioned-decision
-# observability block. ONLY these public fields are copied from the runtime's
-# read_conditioned_preheat_diag() snapshot — never the raw dict wholesale, never the legacy
-# internal keys (band / raw_duration_diff_min / conditioned_evidence), never any entity id,
-# raw outdoor source id, raw HA timestamp or raw outdoor temperature. Numerics are finite-
-# guarded (non-finite -> None) so the privacy scanner's non-finite rule can never trip.
-_PREHEAT_CONDITIONED_FIELDS = (
-    ("available", bool), ("status", str), ("selected_outdoor_band", int),
-    ("general_preheat_minutes", float), ("conditioned_preheat_minutes_before_blend", float),
-    ("selected_preheat_minutes", float), ("raw_duration_delta_minutes", float),
-    ("applied_duration_delta_minutes", float), ("applied_bound", str),
-    ("general_heat_rate_c_per_h", float), ("conditioned_heat_rate_c_per_h", float),
-    ("general_confidence", float), ("conditioned_confidence", float),
-    ("conditioned_evidence_count", int), ("outdoor_source_available", bool),
-    ("outdoor_timestamp_liveness", str), ("outdoor_freshness", str),
-    ("is_verified_fresh", bool),
-)
+# D2-C1c-A / audit N2: supported value vocabularies for the Preheat conditioned-decision
+# export. Any value outside its vocabulary (incl. an entity id, raw timestamp or nested
+# object that reached a string field) becomes None — never passed through, never stringified.
+# The status vocabulary lists exactly the statuses the runtime produces (see
+# ha_integration._conditioned_preheat_minutes / _cp_abort); a drift-guard test asserts every
+# produced status is present, so it cannot silently fall out of sync.
+_CP_STATUS_VOCAB = frozenset({
+    "activated", "general:stabilizing", "general:status", "general:outdoor_implausible",
+    "general:no_source", "general:ts_missing", "general:ts_future", "general:ts_stale",
+    "general:edge_guard", "general:no_model", "general:cond_gate", "general:error",
+    "general:disabled", "general:no_prediction", "general:hr_fallback",
+    "general:low_confidence", "unavailable", "target_reached", "inactive",
+})
+_CP_BOUND_VOCAB = frozenset({"none", "lower", "upper"})
+_CP_LIVENESS_VOCAB = frozenset({"live", "stale", "future", "missing", "n/a"})
 
 
-def _finite_or_none(x):
+def _cp_freshness_vocab() -> frozenset:
+    from .learning.runtime.outdoor_freshness import OutdoorFreshness
+    return frozenset(f.value for f in OutdoorFreshness)
+
+
+def _cp_max_band() -> int:
+    # Reuse the EXISTING bucket definition (no duplication): band index runs 0..len(edges).
+    from .learning.models.heat_rate import HeatRateParameters
+    return len(HeatRateParameters().outdoor_buckets)
+
+
+def _v_bool(x):
+    """Accept an ACTUAL bool only; anything else -> None."""
+    return x if isinstance(x, bool) else None
+
+
+def _v_float(x):
+    """Finite float; rejects bool and non-numeric (incl. strings) and non-finite/overflow."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return None
     try:
         xf = float(x)
-        return xf if math.isfinite(xf) else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # e.g. float(10**400) overflows
         return None
+    return xf if math.isfinite(xf) else None
 
 
+def _v_confidence(x):
+    """Finite float in [0, 1]; else None."""
+    v = _v_float(x)
+    return v if (v is not None and 0.0 <= v <= 1.0) else None
+
+
+def _v_int_nonneg(x):
+    """A real non-negative int; rejects bool, float (fractional or not) and strings."""
+    if isinstance(x, bool) or not isinstance(x, int):
+        return None
+    return x if x >= 0 else None
+
+
+def _v_band(x):
+    v = _v_int_nonneg(x)
+    return v if (v is not None and v <= _cp_max_band()) else None
+
+
+def _v_enum(x, vocab):
+    """A string that is a member of ``vocab``; anything else (non-str, out-of-vocab, nested
+    object) -> None. Never stringifies arbitrary values."""
+    return x if (isinstance(x, str) and x in vocab) else None
+
+
+# Each public field -> its validator. Explicit allowlist AND explicit per-value validation;
+# a bad individual value becomes None without affecting the other fields (N1).
 def _preheat_conditioned_block(raw) -> dict:
     """D2-C1c-A: build the privacy-safe ``preheat.conditioned`` observability block from the
     runtime's current-cycle conditioned-Preheat diagnostic (the coordinator's same-cycle
-    ``recommendation["preheat_conditioned"]``), via an explicit field allowlist and defensive
-    per-field coercion. A missing/malformed snapshot yields ``available=False`` +
+    ``recommendation["preheat_conditioned"]``), via an explicit field allowlist AND strict
+    per-value validation. A missing/malformed snapshot yields ``available=False`` +
     ``status="unavailable"`` — distinct from a confirmed general fallback (which carries a
-    populated snapshot with ``available=True`` and a ``general:*`` status). None is preserved
-    (unavailable), never coerced to 0. Never raises."""
+    populated snapshot with ``available=True`` and a ``general:*`` status).
+
+    Guarantees (audit N1/N2): never raises (a per-field failure or a catastrophic failure
+    both degrade to a safe block, so a conditioned-export fault never removes the Preheat/
+    TPI/Boost blocks); an invalid INDIVIDUAL value becomes None without invalidating the
+    whole block; status/applied_bound/liveness/freshness must be in their runtime
+    vocabularies; booleans accept real bools only; numeric fields reject bools, strings,
+    non-finite and overflowing values; integers reject fractional/bool/strings; the outdoor
+    band is validated against the existing bucket definition; confidence must be finite and
+    in [0,1]; ``is_verified_fresh`` is forced False. None is preserved (unavailable), never
+    coerced to 0; an entity id / raw timestamp / nested object cannot leak through a string
+    field (vocab-validated, never stringified)."""
     if not isinstance(raw, dict):
         return {"available": False, "status": "unavailable"}
     out: dict = {}
-    for name, kind in _PREHEAT_CONDITIONED_FIELDS:
-        v = raw.get(name)
-        if v is None:
-            out[name] = None
-        elif kind is bool:
-            out[name] = bool(v)
-        elif kind is str:
-            out[name] = str(v)
-        elif kind is int:
+    try:
+        fresh_vocab = _cp_freshness_vocab()
+
+        def _set(name, fn):
             try:
-                out[name] = int(v)
-            except (TypeError, ValueError):
+                out[name] = fn(raw.get(name))
+            except Exception:
                 out[name] = None
-        else:  # float — finite-guarded
-            out[name] = _finite_or_none(v)
-    return out
+
+        _set("available", _v_bool)
+        _set("status", lambda v: _v_enum(v, _CP_STATUS_VOCAB))
+        _set("selected_outdoor_band", _v_band)
+        _set("general_preheat_minutes", _v_float)
+        _set("conditioned_preheat_minutes_before_blend", _v_float)
+        _set("selected_preheat_minutes", _v_float)
+        _set("raw_duration_delta_minutes", _v_float)
+        _set("applied_duration_delta_minutes", _v_float)
+        _set("applied_bound", lambda v: _v_enum(v, _CP_BOUND_VOCAB))
+        _set("general_heat_rate_c_per_h", _v_float)
+        _set("conditioned_heat_rate_c_per_h", _v_float)
+        _set("general_confidence", _v_confidence)
+        _set("conditioned_confidence", _v_confidence)
+        _set("conditioned_evidence_count", _v_int_nonneg)
+        _set("outdoor_source_available", _v_bool)
+        _set("outdoor_timestamp_liveness", lambda v: _v_enum(v, _CP_LIVENESS_VOCAB))
+        _set("outdoor_freshness", lambda v: _v_enum(v, fresh_vocab))
+        out["is_verified_fresh"] = False   # invariant: never True from any input
+        return out
+    except Exception:
+        return {"available": False, "status": "unavailable"}
 
 
 def _learning_application_export(coord) -> dict:
@@ -350,12 +417,18 @@ def _learning_application_export(coord) -> dict:
             "calculated": bool(_ph_selected or 0),
             # The zone is ACTUALLY in a preheat window right now (coordinator state).
             "active_window": bool(zone.get("preheat_active", False)),
-            # D2-C1c-A: additive conditioned-Preheat-only decision observability. Clearly
-            # distinct from the published general HeatRate prediction above and from
-            # selected_minutes/status — it describes how the outdoor-conditioned candidate
-            # related to the general duration this cycle (observability only, no control).
-            "conditioned": _preheat_conditioned_block(zone.get("preheat_conditioned")),
         }
+        # D2-C1c-A: additive conditioned-Preheat-only decision observability. Clearly
+        # distinct from the published general HeatRate prediction above and from
+        # selected_minutes/status — it describes how the outdoor-conditioned candidate related
+        # to the general duration this cycle (observability only, no control). N1: assigned in
+        # its OWN try/except so a conditioned-block fault can never remove the already-built
+        # preheat/tpi/boost blocks (``_preheat_conditioned_block`` is itself never-raising;
+        # this is belt-and-braces).
+        try:
+            preheat["conditioned"] = _preheat_conditioned_block(zone.get("preheat_conditioned"))
+        except Exception:
+            preheat["conditioned"] = {"available": False, "status": "unavailable"}
 
         # ── TPI ──────────────────────────────────────────────────────────────
         _diag = zone.get("tpi_coef_diag") or {}

@@ -449,6 +449,11 @@ class RuntimeCycleInput:
     target_c: Optional[float] = None
     trv_setpoint_c: Optional[float] = None
     indoor_temp: Optional[Measurement] = None
+    # Afterheat defect B: the validated FAST (unsmoothed) room temperature, carried
+    # ALONGSIDE the EMA ``indoor_temp`` (never replacing it). Used narrowly by the
+    # Afterheat builder/model so residual-rise measurement is not contaminated by
+    # EMA filter-lag catch-up. No other Learning consumer reads it.
+    fast_indoor_temp: Optional[Measurement] = None
     schedule: Optional[ScheduleTarget] = None
     mode: Optional[str] = None
     controller_demand: Optional[bool] = None     # controller calling for heat (if known)
@@ -526,6 +531,8 @@ class CapturedSnapshot:
     # D2-C1a: HA state timestamp (ISO) of the outdoor-temp source — freshness
     # observability only; NOT a verified measurement time, never gates control.
     outdoor_last_updated: Optional[str] = None
+    # Afterheat defect B: validated FAST room temperature alongside the EMA signal.
+    fast_indoor_temp: Optional[Measurement] = None
 
 
 # -- command ledger -----------------------------------------------------------
@@ -687,7 +694,8 @@ class CaptureCoordinator:
             boost_dispatch=inp.boost_dispatch,
             device_states=dict(inp.device_states or {}),
             outdoor_source=inp.outdoor_source,
-            outdoor_last_updated=inp.outdoor_last_updated)
+            outdoor_last_updated=inp.outdoor_last_updated,
+            fast_indoor_temp=inp.fast_indoor_temp)
 
     def serialize(self) -> dict:
         return {

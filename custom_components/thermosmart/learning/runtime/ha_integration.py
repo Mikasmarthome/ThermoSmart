@@ -230,8 +230,23 @@ def build_runtime_cycle_input(zone_id: str, recommendation: Mapping[str, Any], *
     setpoint = rec.get("trv_setpoint")
     current = rec.get("current_temp")
     indoor = Measurement(current, DataQuality.OK) if current is not None else None
+    # Afterheat defect B: carry the validated FAST room signal alongside the EMA
+    # ``indoor`` (the EMA observation is unchanged). Consumed narrowly by the
+    # Afterheat builder/model; no other Learning consumer reads it.
+    _fast = rec.get("fast_room_temp")
+    fast_indoor = Measurement(_fast, DataQuality.OK) if _fast is not None else None
 
     demand = None
+    # H1-P1 (truthful observation): controller_demand is the ACTUAL dispatched
+    # control decision — the fast-based TPI duty on the setpoint path, the EMA-based
+    # duty on the direct-valve path (both carried by tpi_duty_cycle). A counterfactual
+    # EMA-derived demand was tried and removed: it is not the decision the controller
+    # made, and it corrupted drive-end detection (pipeline.py keys the afterheat window
+    # on the real controller_demand True→False transition), causing false
+    # active-heating after a corrective reduction, false no-demand during renewed
+    # heating, and lost afterheat evidence. Near target the fast duty is small-positive
+    # ("maintaining"), so target maintenance is correctly NOT classified as afterheat;
+    # only a genuine overshoot (duty 0) opens the afterheat window.
     duty = rec.get("tpi_duty_cycle")
     if duty is not None:
         demand = duty > 0.0
@@ -267,6 +282,7 @@ def build_runtime_cycle_input(zone_id: str, recommendation: Mapping[str, Any], *
     hvac_action = rec.get("_hvac_action")
     return RuntimeCycleInput(
         zone_id=zone_id, ts=ts, target_c=target, trv_setpoint_c=setpoint, indoor_temp=indoor,
+        fast_indoor_temp=fast_indoor,
         schedule=ScheduleTarget(comfort_time_utc=schedule_comfort_time_utc,
                                 comfort_temperature_c=schedule_comfort_temperature_c)
         if schedule_comfort_time_utc and schedule_comfort_temperature_c is not None else None,
@@ -1558,16 +1574,38 @@ class LearningShadowController:
             self._check_lifecycle_timeout_safe()
             # Hard releases must run BEFORE soft deescalation so they always take priority.
             # Hard release: target already reached — no boost benefit remaining.
-            # Coordinator key is "current_temp" (not "current_temperature")
+            #
+            # H1-B1: the VALIDATED FAST room signal is the authority for target
+            # acquisition — the SAME signal the coordinator uses to cap TPI boost.
+            # Relying on the EMA-smoothed ``current_temp`` alone (which lags ~20–25
+            # min) let eligible learned boost re-inflate the dispatched setpoint
+            # (baseline + offset) past the H1 cap once the fast signal had already
+            # reached target. Release when the coordinator's hysteresis-aware
+            # at-target hold is set, or when either the fast signal or the EMA has
+            # reached the effective target. This is a hard release (the single boost
+            # authority), so it covers BOTH a newly proposed boost (rejected before
+            # application) and an already-applied boost (lifecycle released). It
+            # never forces setpoint==target below target: it only fires at/above
+            # target, so legitimate below-target heat-up boost is fully preserved,
+            # and device calibration/compensation (a separate mechanism) is untouched.
+            _at_target_hold = recommendation.get("_at_target_boost_hold")
+            fast_temp = recommendation.get("fast_room_temp")
             current_temp = recommendation.get("current_temp")
-            if current_temp is not None:
-                try:
-                    if float(current_temp) >= float(target):
-                        self._release_boost_lifecycle_safe("target_reached")
-                        recommendation["_boost_rejection_reason"] = "target_reached"
-                        return
-                except (TypeError, ValueError):
-                    pass
+            _target_reached = bool(_at_target_hold)
+            if not _target_reached:
+                for _probe in (fast_temp, current_temp):
+                    if _probe is None:
+                        continue
+                    try:
+                        if float(_probe) >= float(target):
+                            _target_reached = True
+                            break
+                    except (TypeError, ValueError):
+                        continue
+            if _target_reached:
+                self._release_boost_lifecycle_safe("target_reached")
+                recommendation["_boost_rejection_reason"] = "target_reached"
+                return
             # Soft deescalation: release active boost mid-episode when TPI or thermal evidence
             # shows the boost is no longer needed. Only fires after all hard releases above.
             self._check_lifecycle_deescalation_safe(recommendation)

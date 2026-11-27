@@ -2404,6 +2404,10 @@ class ThermoSmartCoordinator(
             # H1: validated, UNsmoothed room signal for demand/overshoot/ext-temp sync.
             # None only when no valid sensor and no TRV fallback is available.
             "fast_room_temp": fast_temp,
+            # PB1: True only when current_temp comes from an INDEPENDENT room sensor
+            # (not the TRV current_temperature fallback). Calibration gates on this so a
+            # TRV is never calibrated against its own sensor. Additive observability.
+            "room_reference_available": _primary_room_temp is not None,
             "window_open": window_open,
             "base_target": base_target,
             "weather_offset": weather_offset,

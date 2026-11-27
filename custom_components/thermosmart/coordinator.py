@@ -29,6 +29,8 @@ from .const import (
     CONF_SCHEDULE_ENABLED,
     NOISE_FILTER_SPIKE_THRESHOLD,
     NOISE_FILTER_EMA_ALPHA,
+    NEAR_TARGET_BOOST_HYSTERESIS_C,
+    FAST_SIGNAL_DROP_GUARD_C,
     TEMP_NIGHT,
     TEMP_ECO,
     TEMP_COMFORT,
@@ -249,6 +251,19 @@ class ThermoSmartCoordinator(
         # Sensor-Filterung
         self._sensor_ema: dict[str, float] = {}
         self._sensor_noise_count: dict[str, int] = {}
+        # H1-P1 fast-signal transient guard state (per sensor):
+        #   _sensor_fast_prev_raw   — last accepted raw reading (genuine-change ref).
+        #   _sensor_fast_dip_pending — True while an unconfirmed large downward step
+        #                              is being held for one-cycle confirmation.
+        self._sensor_fast_prev_raw: dict[str, float] = {}
+        self._sensor_fast_dip_pending: dict[str, bool] = {}
+        # H1-P1 near-target boost suppression hold (per zone — one coordinator per zone).
+        # True while the fast signal is in the at/above-target regime (with
+        # NEAR_TARGET_BOOST_HYSTERESIS_C hysteresis on the way back down).
+        # _boost_hold_target is the effective target the hold was last evaluated
+        # against; a material change clears the hold (§6 hysteresis lifecycle).
+        self._boost_suppress_hold: bool = False
+        self._boost_hold_target: float | None = None
 
         # Live-Cache für sofortige Card-Aktualisierung (unabhängig vom 5-min-Zyklus)
         self._live_temp: float | None = None
@@ -950,9 +965,19 @@ class ThermoSmartCoordinator(
                         "coef_int_max_step_up": _TPI_COEF_INT_MAX_STEP_UP,
                         "coef_int_max_step_down": _TPI_COEF_INT_MAX_STEP_DOWN,
                     }
-                if current_temp is not None:
+                # H1: heating demand is a time-critical decision → drive TPI with the
+                # validated FAST room signal (no EMA lag), falling back to the smoothed
+                # value only when no fast signal exists. This removes the ~20–25 min
+                # setpoint-reduction lag identified in HEATING_CONTROL_AUDIT.md.
+                # The fast signal is used for the SETPOINT-BOOST path (overshoot
+                # prevention) and external-temperature sync. The DIRECT-VALVE path
+                # keeps the production baseline EMA signal (see B2 below).
+                tpi_room = recommendation.get("fast_room_temp")
+                if tpi_room is None:
+                    tpi_room = current_temp
+                if tpi_room is not None:
                     duty_cycle = compute_tpi(
-                        target, current_temp,
+                        target, tpi_room,
                         weather_data.get("temperature"),
                         coef_int, coef_ext,
                     )
@@ -967,9 +992,83 @@ class ThermoSmartCoordinator(
                 if has_valve:
                     # TRV mit Ventilsteuerung: Setpoint = Ziel (kein Boost nötig)
                     trv_setpoint = target
+                    # H1-B2: direct valve-POSITION regulation keeps the PRODUCTION
+                    # BASELINE room signal (EMA / current_temp). The fast-signal
+                    # change (H1) is scoped to setpoint-boost regulation and external
+                    # temperature sync; it must not alter direct-valve demand, which
+                    # the baseline computed from the EMA. For identical EMA inputs the
+                    # valve duty is therefore byte-equivalent to the baseline. A
+                    # maximum valve-opening-limit device (VALVE_MAX_LIMIT) is excluded
+                    # from _auto_valve_map upstream and never reaches this path.
+                    if current_temp is not None:
+                        dispatch_duty = compute_tpi(
+                            target, current_temp,
+                            weather_data.get("temperature"),
+                            coef_int, coef_ext,
+                        )
+                    else:
+                        dispatch_duty = duty_cycle
+                    diag_src = current_temp if current_temp is not None else tpi_room
                 else:
                     # TRV ohne Ventilsteuerung: Duty-Cycle → Boost-Setpoint
                     trv_setpoint = duty_to_setpoint(target, duty_cycle, TPI_MAX_BOOST_CELSIUS)
+                    dispatch_duty = duty_cycle
+                    diag_src = tpi_room
+                    # H1 overshoot guard: once the validated fast room signal has
+                    # REACHED OR EXCEEDED the effective target, no positive boost is
+                    # appropriate — the only remaining boost would be TPI residual
+                    # (EMA rounding) or the outdoor feed-forward term, both of which
+                    # merely drive overshoot above target. Remove positive boost only.
+                    # Scope/justification:
+                    #   • Applies to the setpoint-boost path only (has_valve is False).
+                    #   • NEVER lowers the setpoint below target and NEVER forces
+                    #     setpoint == target while below target — legitimate heat-up
+                    #     boost (fast_room < target) is fully preserved.
+                    #   • The positive boost removed here is purely TPI-derived; device
+                    #     calibration/compensation is a separate mechanism (calibration
+                    #     entity / resolve_device_effective_setpoint) and is untouched.
+                    #   • This is the single dispatched-setpoint computation; no later
+                    #     stage re-inflates recommendation["trv_setpoint"] (boost_offset_c
+                    #     and applied_boost_offset_c are prediction/observability only).
+                    #
+                    # H1-P1 near-target hysteresis: the suppression regime latches once
+                    # the fast signal reaches target and only releases when it falls
+                    # NEAR_TARGET_BOOST_HYSTERESIS_C below target again. This prevents
+                    # boost/setpoint chatter from minor noise around target (e.g.
+                    # 20.4/20.6°C alternation) without reintroducing the EMA overheating
+                    # delay — the suppression still engages on the first at-target cycle.
+                    #
+                    # Hysteresis lifecycle (§6): a genuine effective-target change ends
+                    # the current suppression regime so renewed heating for the NEW
+                    # target is never blocked by a hold latched against the OLD target
+                    # (e.g. a schedule setback→comfort step). Uses the existing
+                    # effective target only; no new constant or predictive tuning.
+                    if tpi_room is not None and target is not None:
+                        if (self._boost_hold_target is None
+                                or abs(target - self._boost_hold_target) > 0.05):
+                            self._boost_suppress_hold = False
+                        self._boost_hold_target = target
+                        if tpi_room >= target:
+                            self._boost_suppress_hold = True
+                        elif tpi_room < target - NEAR_TARGET_BOOST_HYSTERESIS_C:
+                            self._boost_suppress_hold = False
+                        # within [target-hysteresis, target): keep previous hold state
+                    else:
+                        self._boost_suppress_hold = False
+                        self._boost_hold_target = target
+                    if (
+                        self._boost_suppress_hold
+                        and target is not None
+                        and trv_setpoint > target
+                    ):
+                        trv_setpoint = target
+                        recommendation["boost_suppressed_at_target"] = True
+
+                # H1-B1: expose the at-target suppression regime so the single boost
+                # authority (adjust_recommendation_safe) releases learned boost on the
+                # same fast-signal condition that caps TPI boost — preventing learned
+                # boost from re-inflating the setpoint past this cap. Hysteresis-aware.
+                recommendation["_at_target_boost_hold"] = bool(self._boost_suppress_hold)
 
                 recommendation["trv_setpoint"] = trv_setpoint
                 # boost_offset_c / boost_factor: prediction semantics — set below from
@@ -978,7 +1077,10 @@ class ThermoSmartCoordinator(
                 recommendation["boost_offset_c"] = 0.0
                 recommendation["boost_factor"] = 1.0
                 recommendation["applied_boost_offset_c"] = 0.0
-                recommendation["tpi_duty_cycle"] = round(duty_cycle, 1)
+                # tpi_duty_cycle reflects the DISPATCHED duty for this zone: the fast
+                # signal for the setpoint-boost path, the baseline EMA signal for the
+                # direct-valve path (B2). _async_set_valve_percent reads this value.
+                recommendation["tpi_duty_cycle"] = round(dispatch_duty, 1)
                 recommendation["tpi_coef_int"] = round(coef_int, 3)
                 recommendation["tpi_coef_ext"] = round(coef_ext, 4)
                 recommendation["tpi_valve_direct"] = has_valve
@@ -998,16 +1100,19 @@ class ThermoSmartCoordinator(
                 # duty_previous: duty from the previous cycle (for delta/stability verification).
                 # duty_used: actual duty applied this cycle (with step-limited coef_int).
                 _tpi_d = recommendation.get("tpi_coef_diag")
-                if _tpi_d is not None and current_temp is not None:
+                if _tpi_d is not None and diag_src is not None:
                     _cand_ci = _tpi_d.get("coef_int_candidate", coef_int)
+                    # H1: diag mirrors the actual DISPATCHED duty input (fast signal
+                    # for the setpoint path, baseline EMA for the direct-valve path)
+                    # so duty_candidate/duty_used stay comparable to the dispatched duty.
                     _duty_cand = compute_tpi(
-                        target, current_temp, weather_data.get("temperature"),
+                        target, diag_src, weather_data.get("temperature"),
                         _cand_ci, coef_ext)
                     _tpi_d["duty_previous"] = (round(self._tpi_duty_previous, 1)
                                                if self._tpi_duty_previous is not None else None)
                     _tpi_d["duty_candidate"] = round(_duty_cand, 1)
-                    _tpi_d["duty_used"] = round(duty_cycle, 1)
-                self._tpi_duty_previous = duty_cycle if current_temp is not None else (
+                    _tpi_d["duty_used"] = round(dispatch_duty, 1)
+                self._tpi_duty_previous = dispatch_duty if diag_src is not None else (
                     self._tpi_duty_previous)
 
             # Display fallback: when no active heating target exists (summer, window-open,
@@ -2039,10 +2144,26 @@ class ThermoSmartCoordinator(
 
     async def _compute_recommendation(self, cfg: dict, weather_data: dict, mode: str) -> dict:
         _learning_mode_on = self._learning_mode_enabled(cfg)
-        _primary_room_temp = self._read_avg_sensor(cfg.get("temp_sensors", []), is_temperature=True)
-        current_temp = _primary_room_temp
+        # H1 dual room-temperature signal:
+        #   ema  — EMA-smoothed; preserves the historical ``current_temp`` used for
+        #          slope/trend/learning (identical to the prior
+        #          _read_avg_sensor(..., is_temperature=True) result).
+        #   fast — validated (plausible, non-spike) but UNsmoothed; used for
+        #          time-critical heating-demand, overshoot prevention and
+        #          external-temperature synchronization. Removes the ~EMA lag
+        #          (NOISE_FILTER_EMA_ALPHA) that formerly delayed boost reduction.
+        # _read_room_temps advances the temperature EMA exactly once per cycle.
+        _primary_ema, _primary_fast = self._read_room_temps(cfg.get("temp_sensors", []))
+        _primary_room_temp = _primary_ema
+        current_temp = _primary_ema
+        fast_temp = _primary_fast
         if current_temp is None:
-            current_temp = self._read_trv_avg_temp(cfg.get("climate_entities", []))
+            _trv_fallback = self._read_trv_avg_temp(cfg.get("climate_entities", []))
+            current_temp = _trv_fallback
+            if fast_temp is None:
+                # No external sensor available: the TRV current_temperature fallback
+                # is already an unsmoothed reading, so it also serves as the fast signal.
+                fast_temp = _trv_fallback
         # Learning Support Critical Events: observe the room-sensor/fallback
         # outcome already decided above — pure observation, no influence on
         # sensor selection or the fallback itself. See
@@ -2280,6 +2401,9 @@ class ThermoSmartCoordinator(
             "zone_name": self.zone_name,
             "mode": mode,
             "current_temp": current_temp,
+            # H1: validated, UNsmoothed room signal for demand/overshoot/ext-temp sync.
+            # None only when no valid sensor and no TRV fallback is available.
+            "fast_room_temp": fast_temp,
             "window_open": window_open,
             "base_target": base_target,
             "weather_offset": weather_offset,
@@ -2409,20 +2533,39 @@ class ThermoSmartCoordinator(
     def _filter_sensor_value(
         self, sensor_id: str, raw: float, *, is_temperature: bool = True,
     ) -> float | None:
-        """EMA-Glättung mit Spike-Erkennung – Ausreißer werden ignoriert.
+        """EMA-smoothed reading with spike rejection (scalar EMA value).
 
-        Plausibility guard runs first (temperature sensors only —
-        ``is_temperature=False`` skips it so humidity/percent readings are
-        never checked against a Celsius band), before any EMA state is
-        touched: a garbage/out-of-range reading (e.g. a 127°C/-100°C device
-        sentinel) is rejected before it can become the EMA baseline or be
-        compared against an existing one. It never enters
-        ``self._sensor_ema``, so the next genuinely plausible reading still
-        sets a fresh baseline normally instead of being spike-rejected
-        relative to a garbage seed. ``_read_avg_sensor()`` (this method's
-        only caller) passes ``is_temperature`` through explicitly for both
-        its temperature and humidity sensor paths; the default here only
-        matters for direct/test callers.
+        Backward-compatible wrapper around :meth:`_sensor_ema_step`; returns ONLY
+        the smoothed (EMA) value, preserving the historical signature and
+        behaviour relied on by existing callers and unit tests. See
+        :meth:`_sensor_ema_step` for the full plausibility/spike/EMA contract.
+        """
+        ema, _fast = self._sensor_ema_step(sensor_id, raw, is_temperature=is_temperature)
+        return ema
+
+    def _sensor_ema_step(
+        self, sensor_id: str, raw: float, *, is_temperature: bool = True,
+    ) -> tuple[float | None, float | None]:
+        """Shared sensor guard + EMA maintenance → ``(ema_value, fast_value)``.
+
+        H1: exposes BOTH signals from a single, authoritative guard so the
+        temperature EMA is advanced at most once per call:
+          • ``ema_value``  — EMA-smoothed (trend/learning/slope; historical
+            ``current_temp``).
+          • ``fast_value`` — the validated (plausible, non-spike) raw reading,
+            pre-EMA; used for time-critical demand, overshoot prevention and
+            external-temperature synchronisation.
+
+        Guard order is unchanged from the previous scalar implementation:
+          1. plausibility (temperature only — ``is_temperature=False`` skips it so
+             humidity/percent readings are never checked against a Celsius band);
+             implausible → ``(None, None)`` and the EMA state is left untouched.
+          2. first-seen → baseline set to ``raw`` → ``(raw, raw)``.
+          3. spike vs current EMA (> ``NOISE_FILTER_SPIKE_THRESHOLD``) →
+             ``(None, None)``, EMA left untouched.
+          4. accepted → advance EMA; apply the H1-P1 fast-signal transient guard
+             to the FAST value only (EMA untouched); return
+             ``(round(ema, 1), round(fast_guarded, 1))``.
         """
         if is_temperature and not is_plausible_temperature_c(raw, context=sensor_id):
             count = self._sensor_noise_count.get(sensor_id, 0) + 1
@@ -2432,11 +2575,14 @@ class ThermoSmartCoordinator(
                     "ThermoSmart '%s': Sensor %s unplausibler Wert verworfen: %.1f°C",
                     self.zone_name, sensor_id, raw,
                 )
-            return None
+            return None, None
 
         if sensor_id not in self._sensor_ema:
             self._sensor_ema[sensor_id] = raw
-            return raw
+            if is_temperature:
+                self._sensor_fast_prev_raw[sensor_id] = raw
+                self._sensor_fast_dip_pending[sensor_id] = False
+            return raw, raw
 
         ema = self._sensor_ema[sensor_id]
         if abs(raw - ema) > NOISE_FILTER_SPIKE_THRESHOLD:
@@ -2447,11 +2593,92 @@ class ThermoSmartCoordinator(
                     "ThermoSmart '%s': Sensor %s Spike ignoriert %.1f°C (EMA=%.1f°C)",
                     self.zone_name, sensor_id, raw, ema,
                 )
-            return None
+            return None, None
 
         self._sensor_noise_count[sensor_id] = 0
         self._sensor_ema[sensor_id] = NOISE_FILTER_EMA_ALPHA * raw + (1 - NOISE_FILTER_EMA_ALPHA) * ema
-        return round(self._sensor_ema[sensor_id], 1)
+        fast_out = self._guard_fast_transient(sensor_id, raw) if is_temperature else raw
+        return round(self._sensor_ema[sensor_id], 1), round(fast_out, 1)
+
+    def _guard_fast_transient(self, sensor_id: str, raw: float) -> float:
+        """H1-P1 asymmetric transient guard for the FAST control signal.
+
+        The fast signal carries only the ±``NOISE_FILTER_SPIKE_THRESHOLD`` (4°C)
+        spike guard, which is tuned for the EMA and lets smaller isolated
+        measurement errors through. An isolated DOWNWARD step larger than
+        ``FAST_SIGNAL_DROP_GUARD_C`` would spuriously raise heating demand and
+        write a too-low external temperature. Such a step is HELD at the previous
+        reading for a single cycle; a second consecutive reading confirms a
+        genuine change and is accepted (bounded one-cycle latency).
+
+        Asymmetric by design: UPWARD excursions (which REDUCE heating / release
+        boost) are never delayed, so no latency is added to necessary reductions.
+        The EMA/trend/Learning signal is never touched — only the returned fast
+        value is affected. ``_sensor_fast_prev_raw`` always stores the true raw
+        reading so a sustained drop is detected (no further large step) and
+        accepted on the next cycle.
+        """
+        prev = self._sensor_fast_prev_raw.get(sensor_id)
+        pending = self._sensor_fast_dip_pending.get(sensor_id, False)
+        if (
+            prev is not None
+            and (prev - raw) > FAST_SIGNAL_DROP_GUARD_C
+            and not pending
+        ):
+            # Isolated large downward step, first occurrence → hold one cycle.
+            self._sensor_fast_dip_pending[sensor_id] = True
+            fast_out = prev
+            _LOGGER.debug(
+                "ThermoSmart '%s': Sensor %s fast-signal drop %.1f°C→%.1f°C held one"
+                " cycle for confirmation (EMA unaffected)",
+                self.zone_name, sensor_id, prev, raw,
+            )
+        else:
+            # Upward move, small move, or already-confirmed drop → accept.
+            self._sensor_fast_dip_pending[sensor_id] = False
+            fast_out = raw
+        self._sensor_fast_prev_raw[sensor_id] = raw
+        return fast_out
+
+    def _read_room_temps(self, sensor_ids: list[str]) -> tuple[float | None, float | None]:
+        """Return ``(ema_avg, fast_avg)`` room temperature across valid sensors.
+
+        H1 dual-signal reader. BOTH signals pass through the exact same
+        availability, plausibility and spike guards (:meth:`_sensor_ema_step`);
+        the only difference is EMA smoothing:
+          • ``ema_avg``  — smoothed; byte-for-byte equivalent to the previous
+            ``_read_avg_sensor(..., is_temperature=True)`` result, so slope,
+            trend and Learning input distributions are unchanged.
+          • ``fast_avg`` — validated but UNsmoothed; for demand, overshoot
+            prevention and external-temperature synchronisation.
+
+        A sensor rejected by the guards (unavailable / implausible / spike)
+        contributes to NEITHER average. Returns ``(None, None)`` when no valid
+        sensor is available. This is the control path's single EMA-advancing
+        temperature reader per cycle.
+        """
+        ema_vals: list[float] = []
+        fast_vals: list[float] = []
+        seen: set[str] = set()
+        for sid in sensor_ids:
+            if not sid or sid in seen:
+                continue
+            seen.add(sid)
+            state = self.hass.states.get(sid)
+            if not state or state.state in ("unknown", "unavailable", "None"):
+                continue
+            raw = to_internal_temperature_c(
+                self.hass, state.state, unit=state.attributes.get("unit_of_measurement"))
+            if raw is None:
+                continue
+            ema, fast = self._sensor_ema_step(sid, raw, is_temperature=True)
+            if ema is not None:
+                ema_vals.append(ema)
+            if fast is not None:
+                fast_vals.append(fast)
+        ema_avg = round(sum(ema_vals) / len(ema_vals), 1) if ema_vals else None
+        fast_avg = round(sum(fast_vals) / len(fast_vals), 1) if fast_vals else None
+        return ema_avg, fast_avg
 
     # ── Heizungsausfall-Erkennung ─────────────────────────────────────
 

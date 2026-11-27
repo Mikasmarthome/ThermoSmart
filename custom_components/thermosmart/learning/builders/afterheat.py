@@ -20,6 +20,16 @@ class AfterheatEpisodeBuilder(EpisodeBuilder):
         super().__init__(learning_zone_id, params)
         self.trajectory_cap = self._params.afterheat_trajectory_cap
 
+    def _signal_temp(self, inp):
+        """Afterheat defect B: measure residual rise on the validated FAST room
+        signal (unsmoothed) rather than the EMA. The EMA lags by ~one filter time
+        constant, so its catch-up after the drive end is otherwise misread as
+        physical afterheat (the audit measured up to +0.42 °C at 3.6 °C/h). Falls
+        back to the EMA ``indoor_temp`` when no fast signal exists (e.g. TRV-only
+        fallback), so coverage is never reduced. The EMA signal itself is unchanged
+        and every other builder keeps using it."""
+        return inp.fast_indoor_temp if inp.fast_indoor_temp is not None else inp.indoor_temp
+
     def _step(self, inp: BuilderInput) -> BuilderResult:
         regime = inp.regime.regime if inp.regime else None
 

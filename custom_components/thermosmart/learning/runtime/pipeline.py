@@ -92,6 +92,13 @@ _BUILDER_MODEL = (
     ("outcome", "outcome"),
 )
 
+# Existing drive-end / afterheat time window (seconds). Previously an inline literal
+# gating how long AFTER the drive end the captured setpoint evidence may still be used
+# (matches regime BoostActivationReadiness' max_seconds_since_drive_end == 1800.0).
+# Reused unchanged for the evidence-AGE gate: an above-target setpoint captured more
+# than this long BEFORE the drive end is stale and must not be attributed to afterheat.
+_DRIVE_END_WINDOW_S = 1800
+
 
 class RuntimePipeline:
     """Per-zone stateful episode pipeline (one instance per learning zone)."""
@@ -127,6 +134,16 @@ class RuntimePipeline:
         self._prev_hvac: Optional[str] = None          # fallback when demand data is absent
         self._prev_trv_setpoint: Optional[float] = None
         self._last_heating_setpoint: Optional[float] = None
+        # Afterheat defect A: the last ABOVE-target setpoint seen during the current
+        # heating run. The H1 overshoot cap reduces trv_setpoint to the target several
+        # cycles before the (fast-signal) controller_demand ends, so _prev_trv_setpoint
+        # at the drive-end step is already == target and the setpoint_before/after
+        # drive-end inference is lost. Remembering the run's real above-target setpoint
+        # restores the baseline-equivalent (coherent) drive-end evidence. The paired
+        # timestamp ages the evidence out after _DRIVE_END_WINDOW_S so a long-stale boost
+        # is never attributed to a much later drive end (evidence-age correction).
+        self._run_above_target_sp: Optional[float] = None
+        self._run_above_target_ts: Optional[datetime] = None
         self._drive_end_ts: Optional[datetime] = None
 
     # -- helpers --------------------------------------------------------
@@ -181,16 +198,47 @@ class RuntimePipeline:
         # more step due to TRV state lag).  Fallback to hvac_action when demand absent.
         raw_demand = snapshot.controller_demand   # before the fallback proxy
         curr_hvac = snapshot.hvac_action
+        # Track the last ABOVE-target setpoint of the current heating run (defect A):
+        # the H1 cap reduces the dispatched setpoint to the target before demand ends,
+        # so the step immediately before the drive end no longer carries the boost.
+        # The paired timestamp is refreshed ONLY while the setpoint is genuinely above
+        # target — never during ordinary at-target maintenance — so the evidence ages
+        # from the real boost, not from a later maintenance cycle.
+        _now_ts = datetime.fromisoformat(snapshot.ts)
+        if (snapshot.trv_setpoint_c is not None and snapshot.target_c is not None
+                and snapshot.trv_setpoint_c > snapshot.target_c + 0.05):
+            self._run_above_target_sp = snapshot.trv_setpoint_c
+            self._run_above_target_ts = _now_ts
         demand_fell = (self._prev_demand_raw is True and raw_demand is False)
         hvac_fell = (raw_demand is None
                      and self._prev_hvac == "heating"
                      and curr_hvac is not None and curr_hvac != "heating")
         if demand_fell or hvac_fell:
-            self._drive_end_ts = datetime.fromisoformat(snapshot.ts)
-            # Capture the setpoint from the step BEFORE demand fell; that step still
-            # had the boost setpoint (e.g. 24.4 °C) so setpoint_before > setpoint_after
-            # enables drive-end inference in _drive_end_reliability().
-            self._last_heating_setpoint = self._prev_trv_setpoint
+            self._drive_end_ts = _now_ts
+            # Drive-end setpoint evidence: prefer the run's real above-target setpoint
+            # (captured before the cap reduced it) so setpoint_before > setpoint_after
+            # enables drive-end inference in _drive_end_reliability(); fall back to the
+            # previous step's setpoint (baseline behaviour) when the run never boosted.
+            # The drop is a real command from earlier in the same run — not a
+            # manufactured drop at the drive-end timestamp.
+            #
+            # Evidence-age gate: only honour the retained above-target setpoint when it
+            # was commanded within _DRIVE_END_WINDOW_S of this drive end. An older boost
+            # (long at-target maintenance before demand finally fell) is stale — later
+            # room changes must not be attributed to it — so we fall back conservatively.
+            # Missing or backwards timestamps are treated as stale (fail safe). A
+            # commanded setpoint is never treated as confirmed physical heat delivery;
+            # this only decides which real past command labels the drive end.
+            _age = None
+            if self._run_above_target_ts is not None:
+                _age = (self._drive_end_ts - self._run_above_target_ts).total_seconds()
+            _fresh = (self._run_above_target_sp is not None
+                      and _age is not None and 0 <= _age <= _DRIVE_END_WINDOW_S)
+            self._last_heating_setpoint = (
+                self._run_above_target_sp if _fresh else self._prev_trv_setpoint
+            )
+            self._run_above_target_sp = None   # reset evidence + timestamp together
+            self._run_above_target_ts = None
         if raw_demand is not None:
             self._prev_demand_raw = raw_demand
         self._prev_hvac = curr_hvac
@@ -224,7 +272,8 @@ class RuntimePipeline:
         # Provide the pre-cutoff boost setpoint within the afterheat window so the
         # AfterheatBuilder captures setpoint_before > setpoint_after for drive-end inference.
         _drive_end_sp = (self._last_heating_setpoint
-                         if seconds_since is not None and seconds_since <= 1800 else None)
+                         if seconds_since is not None and seconds_since <= _DRIVE_END_WINDOW_S
+                         else None)
 
         # H1/F2/N1/M1: DISPATCH-SUPPORTED Boost exposure this cycle. Uses the SINGLE
         # authoritative "any device boosted" predicate (record_any_device_boosted) —
@@ -258,8 +307,11 @@ class RuntimePipeline:
         # (PREHEAT->NORMAL) and the decision-keyed context tracker alone would miss it.
         _boost_realized = _tracked_realized_offset(_bd)
 
+        _fast_temp = (snapshot.fast_indoor_temp.value
+                      if snapshot.fast_indoor_temp is not None else None)
         binp = BuilderInput(
             ts=datetime.fromisoformat(snapshot.ts), regime=regime, indoor_temp=temp,
+            fast_indoor_temp=_fast_temp,
             target=snapshot.target_c, trv_setpoint=snapshot.trv_setpoint_c,
             window_open=snapshot.window_open, heating_failure=snapshot.heating_failure,
             outdoor_temp=snapshot.outdoor_temp,

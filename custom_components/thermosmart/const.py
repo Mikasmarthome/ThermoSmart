@@ -150,6 +150,27 @@ SEASON_HOURS = 72         # Stunden die der Schwellwert überschritten sein muss
 NOISE_FILTER_SPIKE_THRESHOLD = 4.0  # °C – Abweichung > Wert vom EMA → Messung ignorieren
 NOISE_FILTER_EMA_ALPHA = 0.2        # EMA-Glättungsfaktor (kleiner = träger/stabiler)
 
+# H1-P1 near-target boost hysteresis (°C).
+# Once positive boost is suppressed because the validated FAST room signal has
+# reached the effective target, it stays suppressed until the fast signal falls
+# this far BELOW target again. Prevents setpoint/boost chatter from minor
+# measurement noise around target (e.g. alternating 20.4/20.6°C) without
+# restoring the EMA-induced overheating delay. Chosen small (one device step on
+# a 0.5°C-step TRV) so genuine cooling below target still re-enables boost
+# within one cycle.
+NEAR_TARGET_BOOST_HYSTERESIS_C = 0.3
+
+# H1-P1 fast-signal transient guard (°C).
+# The fast (unsmoothed) control signal has only the ±NOISE_FILTER_SPIKE_THRESHOLD
+# (4°C) spike guard, which is designed for the EMA and lets smaller isolated
+# measurement errors through. An isolated DOWNWARD step larger than this value
+# (which would spuriously raise heating demand) is held at the previous reading
+# for ONE cycle and only accepted once a second reading confirms it. Upward
+# excursions (which reduce heating / release boost) are never delayed, so no
+# latency is added to necessary reductions. A genuine sustained drop is accepted
+# after a single confirmation cycle. The EMA/trend/Learning signal is unaffected.
+FAST_SIGNAL_DROP_GUARD_C = 1.5
+
 # Heizmodi
 HEATING_MODE_AUTO     = "auto"
 HEATING_MODE_COMFORT  = "comfort"

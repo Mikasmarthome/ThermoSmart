@@ -797,6 +797,14 @@ class TRVControlMixin:
 
         trv_setpoint = recommendation.get("trv_setpoint", target)
         tolerance = cfg.get("temp_tolerance", 0.5)
+        # H1-P1 (§5) boost-release intent: the controller is in the at-target
+        # suppression regime (hysteresis-aware) and therefore commands no positive
+        # boost this cycle. Any device setpoint still sitting above the device-resolved
+        # control setpoint is leftover boost that must be released even within
+        # tolerance. This is the ACTUAL control state (not a target comparison), so it
+        # is correct under weather offsets, device step-snap and device-minimum clamps
+        # (all already baked into the per-device effective setpoint below).
+        _boost_release_regime = bool(recommendation.get("_at_target_boost_hold"))
 
         # Collect gather-path entities so results can be paired with entity IDs and setpoints.
         _sp_pending: list = []  # (entity_id, effective_setpoint, coro)
@@ -820,7 +828,24 @@ class TRVControlMixin:
                 entity_id, state, trv_setpoint, _profile)
             current_setpoint = to_internal_temperature_c(self.hass, state.attributes.get("temperature"))
             if current_setpoint is not None:
-                if abs(current_setpoint - effective_setpoint) < tolerance:
+                # H1-P1 (§5) corrective-reduction override: while the controller is in
+                # the boost-release regime, a DOWNWARD move to the device-RESOLVED
+                # control setpoint must dispatch even when the drop is smaller than the
+                # configured tolerance. Otherwise a large tolerance (e.g. 2.0°C) leaves
+                # an obsolete boosted setpoint stranded on the device. The test is
+                # purely against the per-device effective setpoint (no adjusted_target
+                # comparison), so it is correct under weather offsets, step-snap and
+                # device-minimum clamps. It is strictly downward (never forces an upward
+                # write) and self-terminates: once the device echoes the resolved
+                # setpoint the condition is False, so an already-satisfied corrective
+                # command is not resent. A failed write leaves the device high, so the
+                # next cycle re-attempts (retry preserved).
+                _corrective_release = (
+                    _boost_release_regime
+                    and effective_setpoint < current_setpoint - 0.1
+                )
+                if (not _corrective_release
+                        and abs(current_setpoint - effective_setpoint) < tolerance):
                     # D5a: the device already holds the requested setpoint within
                     # tolerance — the requested control state is already satisfied,
                     # so no new write is issued. M1: record the device's ACTUAL
@@ -1025,11 +1050,19 @@ class TRVControlMixin:
         Regelung eines TRV beeinflussen, der noch von seinem eigenen Controller
         gesteuert wird. Learning liest die konfigurierten HA-Temperatursensoren,
         nicht diese Entity, und ist davon nicht betroffen.
+
+        H1: the device regulates on the value written here, so it must receive the
+        validated FAST room signal (``fast_room_temp``) rather than the EMA-smoothed
+        ``current_temp`` — otherwise the device's own loop would track a lagging
+        room temperature and keep heating past target. Falls back to the smoothed
+        value only when no fast signal is available this cycle.
         """
         if not self._active_control:
             return
 
-        room_temp = recommendation.get("current_temp")
+        room_temp = recommendation.get("fast_room_temp")
+        if room_temp is None:
+            room_temp = recommendation.get("current_temp")
         if room_temp is None:
             return
 

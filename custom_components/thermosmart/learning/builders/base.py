@@ -126,6 +126,10 @@ class BuilderInput:
     ts: datetime
     regime: Optional[RegimeResult] = None
     indoor_temp: Optional[float] = None
+    # Afterheat defect B: validated FAST room temperature (unsmoothed), carried
+    # alongside the EMA ``indoor_temp``. Only the Afterheat builder reads it (via the
+    # ``_signal_temp`` hook); all other builders use the EMA ``indoor_temp`` unchanged.
+    fast_indoor_temp: Optional[float] = None
     target: Optional[float] = None
     trv_setpoint: Optional[float] = None
     controller_demand: Optional[bool] = None
@@ -450,12 +454,23 @@ class EpisodeBuilder:
     def _offset_ms(self, ts: datetime) -> int:
         return int((ts - self._start_ts).total_seconds() * 1000)
 
+    def _signal_temp(self, inp: BuilderInput) -> Optional[float]:
+        """Temperature signal this builder measures with.
+
+        Base/default is the EMA ``indoor_temp`` — the historical, control-wide
+        signal every builder has always used. The Afterheat builder overrides this
+        to prefer the validated FAST signal so residual-rise measurement is not
+        contaminated by EMA filter-lag catch-up (defect B). No other builder is
+        affected.
+        """
+        return inp.indoor_temp
+
     def _open(self, inp: BuilderInput, cap: int) -> None:
         self._seq += 1
         self._active = True
         self._episode_id = f"{self._zone}:{self.episode_type.value}:{self._seq}"
         self._start_ts = inp.ts
-        self._start_temp = inp.indoor_temp
+        self._start_temp = self._signal_temp(inp)
         self._traj = TrajectoryAccumulator(cap, self._params.downsample_policy)
         self._reliabilities = []
         self._confounders = set()
@@ -466,8 +481,9 @@ class EpisodeBuilder:
     def _accumulate(self, inp: BuilderInput) -> None:
         if self._traj is None:
             return
-        gap = inp.indoor_temp is None
-        self._traj.add(self._offset_ms(inp.ts), inp.indoor_temp,
+        _temp = self._signal_temp(inp)
+        gap = _temp is None
+        self._traj.add(self._offset_ms(inp.ts), _temp,
                        inp.indoor_temp_quality, gap)
         # D2-A: capture this cycle's outdoor reading (plausibility/quality gated inside).
         self._outdoor.observe(self._offset_ms(inp.ts), inp.outdoor_temp,
@@ -479,8 +495,8 @@ class EpisodeBuilder:
             self._last_regime = inp.regime.regime
         if inp.target is not None:
             self._extra["target"] = inp.target
-        if inp.indoor_temp is not None:
-            self._extra["last_temp"] = inp.indoor_temp
+        if _temp is not None:
+            self._extra["last_temp"] = _temp
         self._note_confounders(inp)
 
     def _note_confounders(self, inp: BuilderInput) -> None:

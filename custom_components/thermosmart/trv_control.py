@@ -441,6 +441,19 @@ class TRVControlMixin:
         if room_temp is None:
             return
 
+        # PB1 defect 1: calibration needs a valid INDEPENDENT room-temperature
+        # reference. When no external sensor is available, current_temp is the TRV's
+        # own current_temperature fallback (see _compute_recommendation); calibrating a
+        # TRV against its own sensor is circular, so skip. room_reference_available is
+        # False in that case (and when the key is absent, e.g. summer/other paths, we
+        # also skip conservatively rather than risk a fallback calibration).
+        if not recommendation.get("room_reference_available"):
+            _LOGGER.debug(
+                "ThermoSmart '%s': calibration skipped – no independent room-temperature "
+                "reference (TRV fallback in use)", self.zone_name,
+            )
+            return
+
         climate_entities = cfg.get("climate_entities", [])
         manual_cal = cfg.get(CONF_CALIBRATION_ENTITIES, [])
 
@@ -527,13 +540,26 @@ class TRVControlMixin:
             smoothed = round(0.25 * raw_offset + 0.75 * prev, 1)
             self._calibration_offsets[cal_entity] = smoothed
 
+            # PB1 defect 2: do not calibrate when the existing calibration value cannot
+            # be reliably read. The change-threshold below compares against this value,
+            # so a guessed 0.0 (the previous behaviour on an unreadable state) could
+            # write a wrong offset over an unknown real one. Skip instead. A legitimate
+            # numeric value — including 0 / 0.0 — is readable and still proceeds.
             cal_state = self.hass.states.get(cal_entity)
-            if cal_state is None:
+            if cal_state is None or cal_state.state in ("unavailable", "unknown", "None"):
+                _LOGGER.debug(
+                    "ThermoSmart '%s': calibration skipped for %s – current value "
+                    "unavailable/unknown", self.zone_name, cal_entity,
+                )
                 continue
             try:
                 current_cal = float(cal_state.state)
             except (TypeError, ValueError):
-                current_cal = 0.0
+                _LOGGER.debug(
+                    "ThermoSmart '%s': calibration skipped for %s – current value "
+                    "'%s' not numeric", self.zone_name, cal_entity, cal_state.state,
+                )
+                continue
 
             if abs(smoothed - current_cal) < 0.5:
                 continue

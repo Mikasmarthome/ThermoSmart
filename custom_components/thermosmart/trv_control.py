@@ -1068,7 +1068,7 @@ class TRVControlMixin:
         Das macht die TRV-eigene Regelung deutlich präziser und vermeidet
         Konflikte zwischen TRV-interner Logik und ThermoSmart-Kalibrierung.
 
-        Schreibt nur wenn Wert sich um mehr als 0.5°C geändert hat.
+        Schreibt nur wenn Wert sich um mindestens 0.3°C geändert hat (PB3).
         Klemmt auf 0–99.9°C (TRVZB-Wertebereich).
 
         Nur bei aktiver Steuerung (Active Control): Im Beobachtungsmodus schreibt
@@ -1115,7 +1115,12 @@ class TRVControlMixin:
             ext_unit = state.attributes.get("unit_of_measurement")
             current_val = to_internal_temperature_c(self.hass, state.state, unit=ext_unit)
 
-            if current_val is not None and abs(current_val - room_temp) < 0.5:
+            # PB3: transmission threshold reduced 0.5°C → 0.3°C (write when the absolute
+            # difference reaches/exceeds 0.3°C). The `- 1e-9` keeps the inclusive
+            # boundary robust against 0.1°C-quantized floating-point deltas (e.g. a
+            # genuine 0.3°C change computing as 0.2999…) without rounding arbitrary
+            # device-side differences. Still a skip condition.
+            if current_val is not None and abs(current_val - room_temp) < 0.3 - 1e-9:
                 continue
 
             clamped = round(max(0.0, min(99.9, room_temp)), 1)

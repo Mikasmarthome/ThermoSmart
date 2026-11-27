@@ -228,45 +228,48 @@ class TestRecommendationWindowOpen:
 
 
 class TestRecommendationWeatherOffset:
-    async def test_positive_offset_applied_in_auto_mode(self):
+    """PB2: the outdoor-temperature offset no longer modifies the desired room target.
+
+    compute_temperature_offset may return any value — it is ignored for the target:
+    weather_offset is always 0.0 and effective_target equals the base target (comfort
+    window). The former negative-offset guard is gone. The diagnostic attribute/sensor
+    remain, reporting zero.
+    """
+
+    async def test_positive_offset_not_applied_in_auto_mode(self):
         coord = make_coordinator()
         coord._resolve_base_target = MagicMock(return_value=21.0)
-        coord.weather_engine.compute_temperature_offset.return_value = 1.5
-        # Sensor not below base_target – positive offset applies unconditionally
+        coord.weather_engine.compute_temperature_offset.return_value = 1.5  # ignored
         set_hass_states(coord, {"sensor.test_temp": make_state("22.0")})
         result = await coord._compute_recommendation(_CFG, _WEATHER, HEATING_MODE_AUTO)
-        assert result["weather_offset"] == 1.5
-        assert result["effective_target"] == pytest_approx(21.0 + 1.5, abs=0.2)
+        assert result["weather_offset"] == 0.0
+        assert result["effective_target"] == pytest_approx(21.0, abs=0.01)
 
-    async def test_negative_offset_suppressed_while_below_comfort(self):
-        """v1.1.0 fix: negative offset zeroed when current_temp < base_target in AUTO mode."""
+    async def test_negative_offset_not_applied_below_comfort(self):
         coord = make_coordinator()
         coord._resolve_base_target = MagicMock(return_value=21.0)
-        coord.weather_engine.compute_temperature_offset.return_value = -1.0
-        # Indoor below comfort target → guard activates
+        coord.weather_engine.compute_temperature_offset.return_value = -1.0  # ignored
         set_hass_states(coord, {"sensor.test_temp": make_state("19.0")})
         result = await coord._compute_recommendation(_CFG, _WEATHER, HEATING_MODE_AUTO)
         assert result["weather_offset"] == 0.0
+        assert result["effective_target"] == pytest_approx(21.0, abs=0.01)
 
-    async def test_negative_offset_applied_when_above_comfort(self):
-        """Negative offset is NOT suppressed once current_temp >= base_target."""
+    async def test_negative_offset_not_applied_above_comfort(self):
         coord = make_coordinator()
         coord._resolve_base_target = MagicMock(return_value=21.0)
-        coord.weather_engine.compute_temperature_offset.return_value = -1.0
-        # Indoor at or above target → guard does NOT activate
+        coord.weather_engine.compute_temperature_offset.return_value = -1.0  # ignored
         set_hass_states(coord, {"sensor.test_temp": make_state("21.5")})
         result = await coord._compute_recommendation(_CFG, _WEATHER, HEATING_MODE_AUTO)
-        assert result["weather_offset"] == -1.0
+        assert result["weather_offset"] == 0.0
+        assert result["effective_target"] == pytest_approx(21.0, abs=0.01)
 
-    async def test_negative_offset_with_no_sensor_is_suppressed(self):
-        """Without current_temp the guard condition is False → offset NOT suppressed."""
+    async def test_offset_not_applied_with_no_sensor(self):
         coord = make_coordinator()
         cfg = {**_CFG, "temp_sensors": [], "climate_entities": []}
         coord._resolve_base_target = MagicMock(return_value=21.0)
-        coord.weather_engine.compute_temperature_offset.return_value = -1.0
+        coord.weather_engine.compute_temperature_offset.return_value = -1.0  # ignored
         result = await coord._compute_recommendation(cfg, _WEATHER, HEATING_MODE_AUTO)
-        # current_temp is None → guard condition False → offset is applied
-        assert result["weather_offset"] == -1.0
+        assert result["weather_offset"] == 0.0
 
 
 # ── TestRecommendationPreheat ─────────────────────────────────────────────────

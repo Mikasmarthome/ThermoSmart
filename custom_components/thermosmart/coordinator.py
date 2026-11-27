@@ -2191,9 +2191,13 @@ class ThermoSmartCoordinator(
         night_temp_cfg = cfg.get("night_temp", TEMP_NIGHT)
         base_target = self._resolve_base_target(mode, cfg)
 
+        # PB2: the outdoor-temperature-dependent offset to the desired ROOM TARGET is
+        # removed. Outdoor temperature still drives heating EFFORT (the TPI outdoor
+        # term) and preheat duration, but it no longer silently redefines the user's
+        # intended room target. weather_offset is held at 0.0 so the diagnostic
+        # attribute and the weather_offset sensor stay compatible (reporting zero).
+        # Forecast-based suppression (below) is a separate behaviour and is unchanged.
         weather_offset = 0.0
-        if mode == HEATING_MODE_AUTO:
-            weather_offset = self.weather_engine.compute_temperature_offset(weather_data)
 
         # ── Preheat duration: Learning is the sole adaptive source ────────────
         # LE v1 is NEVER read for preheat; the frozen LE v1 store is historical.
@@ -2282,25 +2286,13 @@ class ThermoSmartCoordinator(
             adjusted_target = override
             override_active = True
         elif not window_open:
-            # Guard: a negative weather offset must not pull the effective target
-            # below the configured comfort temperature while the room hasn't
-            # reached it yet — otherwise the corrected target can converge with
-            # current_temp and stall active heating during an active comfort
-            # window. Positive offsets (boost) remain unaffected; negative
-            # offsets are still allowed once current_temp >= base_target.
-            if (
-                mode == HEATING_MODE_AUTO
-                and base_target >= comfort_temp
-                and weather_offset < 0
-                and current_temp is not None
-                and current_temp < base_target
-            ):
-                _LOGGER.debug(
-                    "ThermoSmart '%s': negative weather offset %.1f°C suppressed – "
-                    "comfort target %.1f°C not yet reached (current=%.1f°C)",
-                    self.zone_name, weather_offset, base_target, current_temp,
-                )
-                weather_offset = 0.0
+            # PB2: weather_offset is always 0.0 (the room-target offset was removed),
+            # so raw_target is the configured/scheduled base target. The former
+            # negative-weather-offset guard — which existed only to stop that offset
+            # from pulling the target below comfort and stalling heating, and which
+            # itself caused warm-weather target oscillation and reset the H1 boost-hold —
+            # is now obsolete and removed. raw_target may still be adjusted below by the
+            # separate forecast-bias / suppression path in the night/transition window.
             raw_target = round(base_target + weather_offset, 1)
             if mode == HEATING_MODE_AUTO:
                 if preheat_active:

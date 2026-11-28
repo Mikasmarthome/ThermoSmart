@@ -23,12 +23,12 @@ ThermoSmart observes how your building heats and cools, then uses that data — 
 
 ## Why ThermoSmart?
 
-- **Learns your building** — heating rate, heat loss and weather sensitivity derived from real observations in your home, not factory defaults
+- **Learns your building** — heating rate, heat loss and thermal response derived from real observations in your home, not factory defaults
 - **Adapts to conditions** — outdoor temperature, wind, solar radiation and forecasts feed into heating control decisions
 - **Starts passively** — Observation mode collects data and sends no commands to your heating devices
 - **Fully local** — no cloud, no subscription
 
-**Features:** automatic pre-heating · TPI control with learned coefficients · weather-aware setpoints · slope-based window detection · outcome scoring to improve learning quality
+**Features:** automatic pre-heating · TPI duty-cycle control · weather-aware heating effort · slope-based window detection · outcome scoring to improve learning quality
 
 ---
 
@@ -252,11 +252,15 @@ ThermoSmart combines two independent switches:
 
 - **Learning enabled + Active Control off** — ThermoSmart observes and learns, but sends no commands to your heating devices.
 - **Learning disabled + Active Control on** — ThermoSmart controls deterministically using TPI, without any adaptive learning adjustments.
-- **Learning enabled + Active Control on** — ThermoSmart controls adaptively: the Learning runtime supplies the TPI coefficients, preheat timing and boost it has learned for the zone, falling back to deterministic defaults until there is enough evidence.
+- **Learning enabled + Active Control on** — ThermoSmart controls adaptively: the Learning runtime supplies the preheat timing and boost it has learned for the zone, falling back to deterministic defaults until there is enough evidence. The TPI control coefficients themselves stay the configured/default deterministic values.
 - **Both off** — ThermoSmart remains inactive for that zone.
 
+**Does ThermoSmart still use the outdoor temperature?**
+
+Yes. The configured/default TPI coefficients are always authoritative — the learned values are observed and shown in diagnostics but are not applied to the TPI coefficients. Outdoor temperature still influences heating effort through TPI's built-in outdoor term and shortens or lengthens pre-heating, and the separate weather-forecast suppression still trims heating when a warm day is coming. ThermoSmart no longer applies a hidden outdoor-dependent offset to your desired room temperature; the number written to a TRV can still be a temporary *boosted setpoint* (a control signal to drive the valve harder), which is distinct from the room temperature you asked for.
+
 **How long until the learning algorithm is effective?**  
-Learning builds from active heating observations and works in both Observation mode and Active Control. The `sensor.*_confidence` value (0–100%) is a calibrated combination of how much data has accumulated, how diverse and clean it is, and how well outcomes have been validated — not a simple observation count. Early on, built-in physical defaults carry more weight; confidence rises steadily and learning takes over more of the decision as real heating cycles accumulate. How quickly this happens depends on how often your heating runs.
+Learning builds from active heating observations and works in both Observation mode and Active Control. The `sensor.*_confidence` value (0–100%) is a calibrated combination of how much data has accumulated, how diverse and clean it is, and how well outcomes have been validated — not a simple observation count. It measures how mature and trustworthy the collected data is; it is **not** a percentage of energy saved, of optimization achieved, or of guaranteed comfort, and it does not mean every learned model is driving your heating (some models are observational or feed diagnostics only). Early on, built-in physical defaults carry more weight; as real heating cycles accumulate the learned pre-heating and boost increasingly inform control. How quickly this happens depends on how often your heating runs.
 
 **A sensor goes offline — what happens?**  
 ThermoSmart averages the remaining sensors. Temperature decisions pause only if all sensors in a zone are unavailable simultaneously.
@@ -274,7 +278,7 @@ ThermoSmart auto-detects a direct-valve entity on each TRV device and writes the
 | `heating_demand` | Alternative name for the above |
 | `level` | Homematic IP (hahomematic, 0.0–1.0 scaled) |
 
-TRVs without a recognised pattern — including **SONOFF TRVZB** — are controlled via setpoint boost (`climate.set_temperature`). On SONOFF TRVZB, ThermoSmart additionally writes the room temperature to `external_temperature_input` while Active Control is on, which feeds the TRV's own internal controller for better accuracy. `valve_opening_degree` is intentionally not written: on this device it configures a maximum-opening limit, not the live valve position.
+TRVs without a recognised pattern — including **SONOFF TRVZB** — are controlled via setpoint boost (`climate.set_temperature`). On SONOFF TRVZB, ThermoSmart additionally writes the room temperature to `external_temperature_input` while Active Control is on, which feeds the TRV's own internal controller for better accuracy (re-sent only when the room temperature changes by at least 0.3 °C, to avoid needless TRV writes). `valve_opening_degree` is intentionally not written: on this device it configures a maximum-opening limit, not the live valve position.
 
 **SONOFF TRVZB via Zigbee2MQTT — `heat` vs `auto` mode and internal weekly schedule**  
 Zigbee2MQTT exposes two HVAC modes on the SONOFF TRVZB:

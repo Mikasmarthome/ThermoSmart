@@ -200,7 +200,7 @@ that already cover part of it.
 
 | Contract | Private files | Public coverage today | Needed |
 |---|---|---|---|
-| Heat Loss (learned loss feeds TPI) | `test_le2_heat_loss_authority`, `test_le2_heatloss_storage` | `test_learned_state_golden`, `test_learning_control_golden`, `test_le2_storage_serialization` | restore authority/fallback cases |
+| Heat Loss (learned, observational/diagnostic — PB4 disabled its TPI-coefficient application) | `test_le2_heat_loss_authority`, `test_le2_heatloss_storage` | `test_learned_state_golden`, `test_learning_control_golden`, `test_le2_storage_serialization` | restore authority/fallback cases |
 | Preheat | `test_le2_preheat_authority`, `test_le2_preheat_golden`, `test_le2_onset_*` | `test_learned_state_golden` (4 cases), `test_onset_delay_scope_contract` | restore baseline-vs-learned edge cases |
 | Boost | `test_le2_adaptive_boost_*`, `test_le2_boost_*`, `test_le2_b1b_dispatch_truth` | `test_model_construction_contract` only | restore lifecycle, activation, zero-emission |
 | Persistence / Restore | `test_le2_ha_restart_survival`, `test_le2_ha_store_integration`, `test_s1a_item6_storage` | `test_learning_switch_restore_ordering`, `test_le2_storage_serialization`, `test_storage_*`, `test_unload_session_state` | restart survival of learned models |

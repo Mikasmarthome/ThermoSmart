@@ -911,35 +911,49 @@ class ThermoSmartCoordinator(
                 # When the Learning shadow is not attached, deterministic TPI
                 # defaults are used — never any legacy engine coefficients.
                 if _learning_mode_on and self._learning_shadow is not None:
-                    # Learning is authoritative for TPI coefficients (Phase 19D).
-                    # read_tpi_coefficients_safe() returns the blended *candidate* coef_int.
-                    # The coordinator applies step-limiting to produce the *used* value so
-                    # valid→stale and stale→valid transitions never cause abrupt duty jumps.
-                    _coef_cand, coef_ext, _tpi_hl_rate, _tpi_src, _tpi_diag = (
+                    # PB4: the learned TPI coef_int OVERRIDE is DISABLED for actual control.
+                    # The learned coef_int (heat_loss_rate / heat_rate, clamped and blended;
+                    # see read_tpi_coefficients_safe) is a dimensionless rate ratio, not a
+                    # proportional error-correction gain, and its application was found to
+                    # weaken the proportional heating response with no demonstrated benefit.
+                    # The configured/default coefficients are now authoritative regardless of
+                    # Learning maturity or confidence. read_tpi_coefficients_safe() is still
+                    # called — a pure read — so the learned value stays OBSERVABLE in
+                    # diagnostics, but it NEVER reaches compute_tpi(). coef_ext was already
+                    # always the static default (Variante A), so the outdoor contribution is
+                    # unchanged. The step-limiting smoother is pinned to the default so the
+                    # learned value cannot reach control indirectly through it either.
+                    _coef_learned_obs, _coef_ext_obs, _tpi_hl_rate, _tpi_src_obs, _tpi_diag = (
                         self._learning_shadow.read_tpi_coefficients_safe()
                     )
-                    # Step-limiting: used approaches candidate by at most one step per cycle.
-                    _prev = self._tpi_coef_int_smoothed
-                    _delta = _coef_cand - _prev
-                    _step = max(-_TPI_COEF_INT_MAX_STEP_DOWN,
-                                min(_TPI_COEF_INT_MAX_STEP_UP, _delta))
-                    coef_int = max(_TPI_COEF_INT_CLAMP_MIN,
-                                   min(_TPI_COEF_INT_CLAMP_MAX, _prev + _step))
-                    self._tpi_coef_int_smoothed = coef_int
-                    # Enrich diag with candidate/previous/transition for trace
+                    coef_int = TPI_COEF_INT_DEFAULT      # authoritative — never the learned override
+                    coef_ext = TPI_COEF_EXT_DEFAULT
+                    self._tpi_coef_int_smoothed = TPI_COEF_INT_DEFAULT
+                    # Diagnostics must stay TRUTHFUL: control uses the deterministic baseline,
+                    # so report that as the source and as the selected/candidate coefficient —
+                    # never claim the learned override was applied. The learned model output
+                    # (coef_int_learned, blend_weight, heat_rate/heat_loss rates, confidences)
+                    # is preserved from the read for pure observability, with an explicit
+                    # ``learned_tpi_override_disabled`` marker so a consumer can tell the
+                    # learned data exists but is deliberately not applied.
                     _tpi_diag = dict(_tpi_diag)
                     _tpi_diag.update({
-                        "coef_int_candidate": round(_coef_cand, 4),
-                        "coef_int_previous": round(_prev, 4),
-                        "transition_applied": abs(_step) > 1e-5,
-                        "transition_reason": (
-                            "step_limited" if abs(_step) < abs(_delta) - 1e-5 else "converged"
-                        ),
+                        "coef_int_candidate": TPI_COEF_INT_DEFAULT,
+                        "coef_int_previous": TPI_COEF_INT_DEFAULT,
+                        "transition_applied": False,
+                        "transition_reason": "learned_tpi_override_disabled",
                         "coef_int_max_step_up": _TPI_COEF_INT_MAX_STEP_UP,
                         "coef_int_max_step_down": _TPI_COEF_INT_MAX_STEP_DOWN,
+                        "learned_tpi_override_disabled": True,   # PB4
+                        # Preserve the learned read status (cold_start / valid_learning /
+                        # low_confidence / …) for observability — it is NOT the control
+                        # source (which is the deterministic baseline).
+                        "read_status": _tpi_src_obs,
                     })
-                    recommendation["tpi_coef_source"] = _tpi_src
-                    recommendation["tpi_hl_rate"] = _tpi_hl_rate
+                    # tpi_coef_source reflects what DRIVES control (the deterministic
+                    # baseline), not the learned read status (which is observability only).
+                    recommendation["tpi_coef_source"] = "deterministic_baseline"
+                    recommendation["tpi_hl_rate"] = _tpi_hl_rate   # observability only; no control effect
                     recommendation["tpi_coef_int"] = coef_int
                     recommendation["tpi_coef_ext"] = coef_ext
                     recommendation["tpi_coef_diag"] = _tpi_diag

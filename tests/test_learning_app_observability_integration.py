@@ -255,9 +255,11 @@ class TestRealTpi:
         assert tpi["is_selection_only"] is True
 
     async def test_coef_step_limit_progression_across_cycles(self):
-        # A learned zone's coefficients converge under the real step-limit guard
-        # over successive cycles; the diagnostic reports each cycle's SELECTED
-        # (post-step-limit) coefficient, matching the zone's own value.
+        # PB4: the learned TPI coef_int override is disabled for control. A trained zone's
+        # SELECTED coefficient stays at the configured/default value on every cycle (no
+        # learned convergence), the control source is always the deterministic baseline, and
+        # the diagnostic never claims the learned override was applied — while the learned
+        # read status remains observable in the diag (read_status).
         clock = FakeClock(_START)
         coord = make_dispatching_coordinator({"schedule_enabled": False}, indoor="20.4")
         coord._clock = clock
@@ -266,15 +268,20 @@ class TestRealTpi:
                                store=FakeStore(), clock=clock)
         await shadow.async_setup()
         inject_learned_thermal_state(shadow)
+        from custom_components.thermosmart.const import TPI_COEF_INT_DEFAULT
         seen = []
+        read_states = []
         for _ in range(4):
             zone = (await coord._async_update_data())["zone"]
             coord.data = {"zone": zone}
             tpi = _learning_application_export(coord)["tpi"]
-            assert tpi["coef_int_selected"] == zone["tpi_coef_int"]   # selected, post step-limit
+            assert tpi["coef_int_selected"] == zone["tpi_coef_int"]   # still mirrors the zone
+            assert zone["tpi_coef_int"] == TPI_COEF_INT_DEFAULT        # default, not learned
             seen.append(tpi["coef_source"])
+            read_states.append((zone.get("tpi_coef_diag") or {}).get("read_status"))
             clock.advance(300)
-        assert any(s == "valid_learning" for s in seen)      # learning engaged at least once
+        assert all(s == "deterministic_baseline" for s in seen)   # override never applied
+        assert any(rs == "valid_learning" for rs in read_states)  # learning still observable
 
 
 # ── I4: diagnostics must not mutate control / ledger / counters ───────────────

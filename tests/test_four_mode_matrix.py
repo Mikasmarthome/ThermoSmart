@@ -188,22 +188,22 @@ class TestTPIAuthorityPerMode:
 
     @pytest.mark.asyncio
     async def test_shadow_only_reads_le2_coefficients(self):
-        """SHADOW_ONLY: tpi_coef_source comes from Learning shadow (not baseline)."""
+        """PB4 SHADOW_ONLY: the learned TPI coef override is DISABLED for control, so the
+        control source is the deterministic baseline; the learned read stays observable via
+        the ``learned_tpi_override_disabled`` diagnostic marker."""
         coord, _ = await _coord_with_shadow(True, False)
         zone = await _cycle(coord)
-        # Learning shadow is attached and learning is on → coef source must NOT be baseline
-        src = zone.get("tpi_coef_source")
-        assert src != "deterministic_baseline", (
-            f"SHADOW_ONLY should use Learning TPI source, got: {src!r}")
+        assert zone.get("tpi_coef_source") == "deterministic_baseline"
+        assert (zone.get("tpi_coef_diag") or {}).get("learned_tpi_override_disabled") is True
 
     @pytest.mark.asyncio
     async def test_adaptive_reads_le2_coefficients(self):
-        """ADAPTIVE: tpi_coef_source comes from Learning shadow."""
+        """PB4 ADAPTIVE: learned TPI override disabled — control source is the deterministic
+        baseline, with the override-disabled marker present (learning still read)."""
         coord, _ = await _coord_with_shadow(True, True)
         zone = await _cycle(coord)
-        src = zone.get("tpi_coef_source")
-        assert src != "deterministic_baseline", (
-            f"ADAPTIVE should use Learning TPI source, got: {src!r}")
+        assert zone.get("tpi_coef_source") == "deterministic_baseline"
+        assert (zone.get("tpi_coef_diag") or {}).get("learned_tpi_override_disabled") is True
 
     @pytest.mark.asyncio
     async def test_tpi_smoothed_resets_on_deterministic(self):
@@ -475,8 +475,10 @@ class TestModeTransitions:
         _, zone_b, coord, _ = await self._transition(True, False, True, True)
         assert zone_b.get("adaptation_mode") == ControlAdaptationMode.ADAPTIVE
         assert coord.control_calls
-        src = zone_b.get("tpi_coef_source")
-        assert src != "deterministic_baseline"
+        # PB4: control still dispatches in ADAPTIVE, but the TPI coef is the deterministic
+        # baseline (learned override disabled), not a learned source.
+        assert zone_b.get("tpi_coef_source") == "deterministic_baseline"
+        assert (zone_b.get("tpi_coef_diag") or {}).get("learned_tpi_override_disabled") is True
 
     # ── Transitions from DETERMINISTIC ───────────────────────────────────────
 
@@ -735,11 +737,14 @@ class TestDiagnosticsPerMode:
 
     @pytest.mark.asyncio
     async def test_adaptive_diagnostics_shows_le2_source(self):
-        """ADAPTIVE: TPI source comes from Learning (not baseline), mode is 'adaptive'."""
+        """PB4 ADAPTIVE: mode is 'adaptive' and control still dispatches, but the TPI coef
+        source is the deterministic baseline (learned override disabled), with the
+        override-disabled marker present so the learned read is still observable."""
         coord, shadow = await _coord_with_shadow(True, True)
         zone = await _cycle(coord)
         assert zone.get("adaptation_mode") == "adaptive"
-        assert zone.get("tpi_coef_source") != "deterministic_baseline"
+        assert zone.get("tpi_coef_source") == "deterministic_baseline"
+        assert (zone.get("tpi_coef_diag") or {}).get("learned_tpi_override_disabled") is True
 
     @pytest.mark.asyncio
     async def test_le2_shadow_diagnostics_reports_mode(self):

@@ -151,24 +151,18 @@ async def run_early_cutoff_case() -> list:
 
 # ── expected values ──────────────────────────────────────────────────────────
 
-_EXPECTED_TPI = {True: {'cycles': [('prediction_missing', 0.6, 0.01, 47.0, 24.8),
-                   ('valid_learning', 0.5, 0.01, 41.0, 24.3),
-                   ('valid_learning', 0.4, 0.01, 35.0, 23.8),
-                   ('valid_learning', 0.4, 0.01, 35.0, 23.8),
-                   ('valid_learning', 0.4, 0.01, 35.0, 23.8),
-                   ('valid_learning', 0.4, 0.01, 35.0, 23.8),
-                   ('valid_learning', 0.4, 0.01, 35.0, 23.8),
-                   ('valid_learning', 0.4, 0.01, 35.0, 23.8)],
+# PB4: the learned TPI coef_int OVERRIDE is disabled for control. TPI no longer "follows"
+# the learned heat state — the configured/default coefficient (0.6) is authoritative on
+# EVERY cycle regardless of Learning maturity, so the control tuple
+# (source, coef_int, coef_ext, duty, setpoint) is identical for learned=True and False:
+# always ('deterministic_baseline', 0.6, 0.01, 47.0, 24.8). The learned models still LEARN
+# and remain observable — heat_rate/heat_loss below differ between True (4.0/0.8 valid) and
+# False (0.0 cold_start), proving prediction/observation behavior is preserved while control
+# ignores the learned coefficient.
+_EXPECTED_TPI = {True: {'cycles': [('deterministic_baseline', 0.6, 0.01, 47.0, 24.8)] * 8,
         'heat_rate': (4.0, 'valid'),
         'heat_loss': (0.8, 'valid')},
- False: {'cycles': [('prediction_missing', 0.6, 0.01, 47.0, 24.8),
-                    ('cold_start', 0.6, 0.01, 47.0, 24.8),
-                    ('cold_start', 0.6, 0.01, 47.0, 24.8),
-                    ('cold_start', 0.6, 0.01, 47.0, 24.8),
-                    ('cold_start', 0.6, 0.01, 47.0, 24.8),
-                    ('cold_start', 0.6, 0.01, 47.0, 24.8),
-                    ('cold_start', 0.6, 0.01, 47.0, 24.8),
-                    ('cold_start', 0.6, 0.01, 47.0, 24.8)],
+ False: {'cycles': [('deterministic_baseline', 0.6, 0.01, 47.0, 24.8)] * 8,
          'heat_rate': (0.0, 'cold_start'),
          'heat_loss': (0.0, 'cold_start')}}
 # D3: preheat durations below are the CORRECTED values — HeatRate is the observed NET
@@ -217,7 +211,19 @@ _EXPECTED_EARLY_CUTOFF = [(18.4, 'active_heating', 21.0),
 
 @pytest.mark.parametrize("learned", [True, False])
 async def test_tpi_follows_the_learned_heat_state(learned):
+    # PB4: despite the name, TPI control no longer follows the learned state — the override
+    # is disabled, so the control tuple matches the default on every cycle.
     assert await run_tpi_case(learned=learned) == _EXPECTED_TPI[learned]
+
+
+async def test_pb4_learned_tpi_override_does_not_change_control():
+    # PB4 regression: the learned heat state must NOT change the applied TPI control. The
+    # per-cycle control tuple (source, coef_int, coef_ext, duty, setpoint) is identical
+    # whether or not the models are trained, even though the learned predictions differ.
+    trained = await run_tpi_case(learned=True)
+    untrained = await run_tpi_case(learned=False)
+    assert trained["cycles"] == untrained["cycles"]
+    assert trained["heat_rate"] != untrained["heat_rate"]   # learning still observable
 
 
 @pytest.mark.parametrize("name", sorted(_PREHEAT_CASES))

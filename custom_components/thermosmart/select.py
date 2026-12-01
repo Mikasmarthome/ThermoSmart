@@ -16,7 +16,7 @@ from .const import (
     HEATING_MODES,
     DOMAIN_GLOBAL_SUMMER,
 )
-from .coordinator import ThermoSmartCoordinator
+from .coordinator import ThermoSmartCoordinator, async_apply_to_all_zones
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -73,6 +73,13 @@ async def async_setup_entry(
     if not has_system and "global_summer_select_created" not in hass.data[DOMAIN]:
         hass.data[DOMAIN]["global_summer_select_created"] = True
         entities.append(ThermoSmartGlobalSummerSelect(hass, entry))
+
+        @callback
+        def _release_ownership() -> None:
+            hass.data[DOMAIN].pop("global_summer_select_created", None)
+
+        # Release ownership with the entry, so a reload recreates the select.
+        entry.async_on_unload(_release_ownership)
 
     async_add_entities(entities)
 
@@ -178,9 +185,10 @@ class ThermoSmartGlobalSummerSelect(SelectEntity, RestoreEntity):
 
         # Override sofort auf alle bereits geladenen Coordinatoren anwenden
         override_val = _SUMMER_OVERRIDE_MAP[self._current_option]
-        for coord in _all_coordinators(self._hass):
-            coord.set_summer_override(override_val)
-            await coord.async_request_refresh()
+        await async_apply_to_all_zones(
+            _all_coordinators(self._hass),
+            lambda coord: coord.set_summer_override(override_val),
+        )
 
         # Als Listener auf alle Coordinatoren registrieren
         # → async_write_ha_state() aktualisiert extra_state_attributes (effective_summer)
@@ -224,9 +232,11 @@ class ThermoSmartGlobalSummerSelect(SelectEntity, RestoreEntity):
         self._current_option = option
         self._hass.data[DOMAIN]["global_summer_override"] = option
         override_val = _SUMMER_OVERRIDE_MAP[option]
-        for coord in _all_coordinators(self._hass):
-            coord.set_summer_override(override_val)
-            await coord.async_request_refresh()
+        self.async_write_ha_state()
+        await async_apply_to_all_zones(
+            _all_coordinators(self._hass),
+            lambda coord: coord.set_summer_override(override_val),
+        )
         self.async_write_ha_state()
         _LOGGER.info(
             "ThermoSmart GlobalSummerSelect: '%s' gesetzt (override=%s)",

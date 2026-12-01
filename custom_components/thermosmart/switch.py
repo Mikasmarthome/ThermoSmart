@@ -4,13 +4,13 @@ import logging
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import DOMAIN, VERSION, DOMAIN_GLOBAL_VACATION, DOMAIN_GLOBAL_DEBUG
-from .coordinator import ThermoSmartCoordinator
+from .coordinator import ThermoSmartCoordinator, async_apply_to_all_zones
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,6 +45,13 @@ async def async_setup_entry(
         hass.data[DOMAIN]["global_switches_created"] = True
         entities.append(ThermoSmartGlobalVacationSwitch(hass, entry))
 
+        @callback
+        def _release_ownership() -> None:
+            hass.data[DOMAIN].pop("global_switches_created", None)
+
+        # Release ownership with the entry, so a reload recreates the switch.
+        entry.async_on_unload(_release_ownership)
+
     async_add_entities(entities)
 
 
@@ -70,34 +77,38 @@ class ThermoSmartActiveSwitch(SwitchEntity, RestoreEntity):
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}_active_control"
         self._attr_device_info = _device_info(entry)
-        self._is_on = False
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        # The switch persists the state across restarts; the coordinator owns it.
         last = await self.async_get_last_state()
-        self._is_on = last is not None and last.state == "on"
-        self._coordinator.set_active_control(self._is_on)
+        self._coordinator.set_active_control(last is not None and last.state == "on")
+        self.async_on_remove(
+            self._coordinator.async_add_listener(self._handle_coordinator_update)
+        )
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self.async_write_ha_state()
 
     @property
     def is_on(self) -> bool:
-        return self._is_on
+        return self._coordinator._active_control
 
     @property
     def extra_state_attributes(self) -> dict:
         return {
-            "mode": "active_control" if self._is_on else "observation",
+            "mode": "active_control" if self.is_on else "observation",
         }
 
     async def async_turn_on(self, **kwargs) -> None:
-        self._is_on = True
-        self.async_write_ha_state()
         self._coordinator.set_active_control(True)
+        self.async_write_ha_state()
         await self._coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs) -> None:
-        self._is_on = False
-        self.async_write_ha_state()
         self._coordinator.set_active_control(False)
+        self.async_write_ha_state()
         await self._coordinator.async_request_refresh()
 
 
@@ -176,9 +187,13 @@ class ThermoSmartGlobalVacationSwitch(SwitchEntity, RestoreEntity):
         # Store for coordinators that load after this entity (race condition fix)
         self._hass.data[DOMAIN]["global_vacation_override"] = self._is_on
         if self._is_on:
-            for coord in _all_coordinators(self._hass):
-                coord.set_vacation_override(True)
-                await coord.async_request_refresh()
+            await self._async_apply(True)
+
+    async def _async_apply(self, active: bool) -> None:
+        await async_apply_to_all_zones(
+            _all_coordinators(self._hass),
+            lambda coord: coord.set_vacation_override(active),
+        )
 
     @property
     def is_on(self) -> bool:
@@ -193,17 +208,13 @@ class ThermoSmartGlobalVacationSwitch(SwitchEntity, RestoreEntity):
         self._is_on = True
         self._hass.data[DOMAIN]["global_vacation_override"] = True
         self.async_write_ha_state()
-        for coord in _all_coordinators(self._hass):
-            coord.set_vacation_override(True)
-            await coord.async_request_refresh()
+        await self._async_apply(True)
 
     async def async_turn_off(self, **kwargs) -> None:
         self._is_on = False
         self._hass.data[DOMAIN]["global_vacation_override"] = False
         self.async_write_ha_state()
-        for coord in _all_coordinators(self._hass):
-            coord.set_vacation_override(False)
-            await coord.async_request_refresh()
+        await self._async_apply(False)
 
 
 _THERMOSMART_LOGGER_NAME = "custom_components.thermosmart"

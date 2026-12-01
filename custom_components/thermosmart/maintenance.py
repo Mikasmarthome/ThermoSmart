@@ -14,6 +14,7 @@ from .const import (
     VALVE_MAINTENANCE_DURATION_SUMMER_SEC,
     HEATING_MODE_VACATION,
 )
+from .device_commands import async_device_command, is_shutting_down
 from .temperature_units import from_internal_temperature_c
 
 _LOGGER = logging.getLogger(__name__)
@@ -40,7 +41,7 @@ class MaintenanceMixin:
             return
         if self._maintenance_running:
             return
-        if not self._active_control:
+        if not self._active_control or is_shutting_down(self):
             return
 
         in_vacation = recommendation.get("mode") == HEATING_MODE_VACATION
@@ -104,8 +105,8 @@ class MaintenanceMixin:
         async def _run_maintenance() -> None:
             try:
                 tasks = [
-                    self.hass.services.async_call(
-                        "climate", "set_temperature", payload, blocking=True,
+                    async_device_command(
+                        self, "climate", "set_temperature", payload,
                     )
                     for payload in _dispatch_payloads(VALVE_MAINTENANCE_BOOST_TEMP)
                 ]
@@ -115,8 +116,8 @@ class MaintenanceMixin:
                 await asyncio.sleep(duration)
 
                 tasks = [
-                    self.hass.services.async_call(
-                        "climate", "set_temperature", payload, blocking=True,
+                    async_device_command(
+                        self, "climate", "set_temperature", payload,
                     )
                     for payload in _dispatch_payloads(target_after)
                 ]

@@ -20,7 +20,7 @@ import logging
 import os
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import restore_state
@@ -292,15 +292,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # between unload and shutdown. A single awaited flush bounds the shutdown delay.
         from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 
+        stop_fired = False
+
         async def _async_flush_learning_on_stop(_event) -> None:
+            nonlocal stop_fired
+            stop_fired = True
             try:
                 await learning_shadow.async_flush()
             except Exception:  # shutdown flush is best-effort; never block HA stop
                 pass
 
-        entry.async_on_unload(
-            hass.bus.async_listen_once(
-                EVENT_HOMEASSISTANT_STOP, _async_flush_learning_on_stop))
+        unsub_stop = hass.bus.async_listen_once(
+            EVENT_HOMEASSISTANT_STOP, _async_flush_learning_on_stop)
+
+        @callback
+        def _remove_stop_listener() -> None:
+            # A one-time listener removes itself when it fires; removing it a
+            # second time makes Home Assistant log an error.
+            if not stop_fired:
+                unsub_stop()
+
+        entry.async_on_unload(_remove_stop_listener)
         # NOTE: the flush/unload happens via the awaited call in async_unload_entry
         # (block-on-finish), never as a fire-and-forget task, so pending state is
         # guaranteed written by the time the unload completes.
@@ -327,9 +339,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     platforms = SYSTEM_PLATFORMS if cfg.get("entry_type") == "system" else ZONE_PLATFORMS
 
     # Best-effort restore of temperature_sensor selects before entity teardown
+    coordinator = None
     if cfg.get("entry_type") != "system":
         entry_data = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         if coordinator := entry_data.get("coordinator"):
+            # From here on only the temperature-source restore may reach devices.
+            coordinator.async_begin_shutdown()
             await coordinator._async_restore_temp_source()
             # cancel any in-flight valve-maintenance task (guarded — must never
             # block unload, and a maintenance cycle must never outlive its entry)
@@ -346,6 +361,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, platforms):
         hass.data[DOMAIN].pop(entry.entry_id, {})
+    elif coordinator is not None:
+        coordinator.async_abort_shutdown()
     return unload_ok
 
 

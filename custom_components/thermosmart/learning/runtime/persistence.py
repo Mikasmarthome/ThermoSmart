@@ -22,6 +22,17 @@ class SaveTrigger(Enum):
     NONE = "none"
 
 
+class LoadOutcome(Enum):
+    """PBH1: the DISTINCT outcomes of a storage load, so a confirmed-missing file (a fresh
+    install, safe to persist over) is never conflated with a temporary read failure or an
+    incompatible payload (both of which must preserve the original)."""
+
+    NOT_LOADED = "not_loaded"   # load() has not run yet
+    MISSING = "missing"         # read succeeded, nothing stored -> fresh install
+    LOADED = "loaded"           # read succeeded, payload present
+    READ_FAILED = "read_failed"  # read raised -> original must be preserved
+
+
 @dataclass(frozen=True)
 class SavePolicy:
     debounce_s: float = 30.0
@@ -60,6 +71,14 @@ class PersistenceOrchestrator:
         self._policy = policy or SavePolicy()
         self._s = _DirtyState()
         self._warnings: list[str] = []
+        # PBH1 (L2): session write-safety gate. Once blocked, NO save path (periodic,
+        # important, forced flush, unload, shutdown) may persist — the gate is checked in
+        # _do_save, which every path funnels through, so ``force`` never bypasses it. This
+        # preserves the original on-disk payload after a failed/incompatible load or restore.
+        self._writes_blocked: bool = False
+        self._block_reason: Optional[str] = None
+        self._blocked_save_attempts: int = 0
+        self._load_outcome: LoadOutcome = LoadOutcome.NOT_LOADED
 
     @property
     def dirty(self) -> bool:
@@ -72,6 +91,36 @@ class PersistenceOrchestrator:
     @property
     def save_count(self) -> int:
         return self._s.save_count
+
+    @property
+    def writes_blocked(self) -> bool:
+        return self._writes_blocked
+
+    @property
+    def block_reason(self) -> Optional[str]:
+        return self._block_reason
+
+    @property
+    def load_outcome(self) -> LoadOutcome:
+        return self._load_outcome
+
+    @property
+    def blocked_save_attempts(self) -> int:
+        return self._blocked_save_attempts
+
+    def block_writes(self, reason: str) -> None:
+        """PBH1 (L2): block all persistence for this session (preserve the original payload).
+        Idempotent — the FIRST reason is kept (the earliest, most-specific cause). Pure flag
+        set; never raises, never touches heating control."""
+        if not self._writes_blocked:
+            self._writes_blocked = True
+            self._block_reason = reason
+            self._warnings.append(f"writes_blocked:{reason}")
+            self._trim_warnings()
+
+    def _trim_warnings(self) -> None:
+        if len(self._warnings) > self._MAX_WARNINGS:
+            self._warnings = self._warnings[-self._MAX_WARNINGS:]
 
     def mark_dirty(self, now_iso: str, *, important: bool = False) -> None:
         if not self._s.dirty:
@@ -122,14 +171,23 @@ class PersistenceOrchestrator:
         return await self._do_save(now_iso, payload_builder)
 
     async def _do_save(self, now_iso: str, payload_builder) -> bool:
+        # PBH1 (L2): the session write gate. Checked BEFORE building or writing the payload,
+        # so EVERY save path — periodic, important, authoritative, and a forced flush on
+        # unload/reload/shutdown — is covered and ``force`` cannot bypass it. The dirty flag
+        # is deliberately left set so a later clean session (new orchestrator) still sees
+        # pending state; it simply is not persisted over the preserved original now.
+        if self._writes_blocked:
+            self._blocked_save_attempts += 1
+            self._warnings.append(f"write_blocked:{self._block_reason}")
+            self._trim_warnings()
+            return False
         try:
             payload = payload_builder()
             await self._store.async_save(payload)
         except Exception as err:  # storage failure must not break heating
             self._s.failed_saves += 1
             self._warnings.append(f"save_failed:{type(err).__name__}")
-            if len(self._warnings) > self._MAX_WARNINGS:
-                self._warnings = self._warnings[-self._MAX_WARNINGS:]
+            self._trim_warnings()
             return False
         self._s.dirty = False
         self._s.important = False
@@ -139,18 +197,28 @@ class PersistenceOrchestrator:
         return True
 
     async def load(self) -> Optional[Mapping[str, Any]]:
+        # PBH1 (L2): distinguish a confirmed-missing file (fresh install, MISSING) from a
+        # temporary read failure (READ_FAILED). A read failure must NOT look like "nothing
+        # stored yet" — the caller preserves the original and blocks writes in that case.
         try:
-            return await self._store.async_load()
+            data = await self._store.async_load()
         except Exception as err:
+            self._load_outcome = LoadOutcome.READ_FAILED
             self._warnings.append(f"load_failed:{type(err).__name__}")
-            if len(self._warnings) > self._MAX_WARNINGS:
-                self._warnings = self._warnings[-self._MAX_WARNINGS:]
+            self._trim_warnings()
             return None
+        self._load_outcome = LoadOutcome.LOADED if data else LoadOutcome.MISSING
+        return data
 
     def health(self) -> dict:
         return {"dirty": self._s.dirty, "important": self._s.important,
                 "last_save": self._s.last_save_iso, "save_count": self._s.save_count,
-                "failed_saves": self._s.failed_saves, "policy_version": self._policy.policy_version}
+                "failed_saves": self._s.failed_saves, "policy_version": self._policy.policy_version,
+                # PBH1 (L2) persistence-safety observability (privacy-safe slugs only).
+                "writes_blocked": self._writes_blocked,
+                "block_reason": self._block_reason,
+                "load_outcome": self._load_outcome.value,
+                "blocked_save_attempts": self._blocked_save_attempts}
 
 
 def _parse(value: Optional[str]) -> Optional[datetime]:

@@ -10,6 +10,7 @@ an injected store + clock; there are no HA imports here.
 from __future__ import annotations
 
 import math
+import re
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -41,6 +42,19 @@ from .shadow import (
 )
 
 RUNTIME_SCHEMA_VERSION = 1
+
+# PBH1 (L2): the ONLY restore-error shape that does NOT block writes — the D2-C1a per-bucket
+# quarantine, which drops a single corrupt conditioned bucket while PRESERVING the model's
+# general learning (a known-safe fine-grained isolation). Matched by its exact, strict format
+# ``<model>:quarantine:<reason>:<count>`` so no unrelated or future restore-failure string
+# (e.g. ``<model>:quarantine_summary:<ExcType>``, ``...:restore:<ExcType>``, an unsupported
+# future format) can be misclassified as benign. Any error that is NOT this shape blocks
+# writes to preserve the original payload.
+_BENIGN_QUARANTINE_RE = re.compile(r"^[a-z0-9_]+:quarantine:[a-z0-9_]+:\d+$")
+
+
+def _is_benign_quarantine_error(err: str) -> bool:
+    return isinstance(err, str) and _BENIGN_QUARANTINE_RE.match(err) is not None
 
 
 def _offset_range_malformed(lo, hi) -> bool:
@@ -160,6 +174,21 @@ class RuntimeHealth:
     restore_errors: int = 0
     restore_schema_mismatch: bool = False
     restore_error_reasons: tuple = ()
+    # PBH1 (L2): persistence-safety observability. ``persistence_writes_blocked`` is True
+    # when the original payload is being preserved and NO save will occur this session;
+    # ``persistence_block_reason`` is a privacy-safe slug (load_failed / schema_incompatible
+    # / invalid_zones / restore_malformed) or None; ``storage_load_outcome`` is
+    # missing / loaded / read_failed / not_loaded; ``restore_outcome`` is fresh_missing /
+    # ok / read_failed / schema_incompatible / malformed / none; ``learning_without_
+    # persistence`` is True when Learning keeps running in-memory but cannot persist;
+    # ``failed_saves`` counts genuine write failures. No raw payloads/paths/ids.
+    persistence_writes_blocked: bool = False
+    persistence_block_reason: Optional[str] = None
+    storage_load_outcome: str = "not_loaded"
+    restore_outcome: str = "none"
+    learning_without_persistence: bool = False
+    failed_saves: int = 0
+    blocked_save_attempts: int = 0
 
 
 class _ZoneRuntime:
@@ -423,6 +452,10 @@ class LearningRuntime:
         # D6: restore-error observability (session-scoped, set once at load).
         self._restore_errors: list[str] = []
         self._restore_schema_mismatch: bool = False
+        # PBH1 (L2): the distinct restore outcome for this session, set once at load.
+        # "none" until setup runs; one of fresh_missing / ok / read_failed /
+        # schema_incompatible / malformed afterwards.
+        self._restore_outcome: str = "none"
         self._policy = ControlPolicy(
             self._config.control_policy,
             runtime_is_control=self._mode is LearningRuntimeMode.CONTROL)
@@ -1186,23 +1219,70 @@ class LearningRuntime:
         for w in self._persistence.warnings[_warn_before:]:
             if w.startswith("load_failed:"):
                 self._restore_errors.append(f"store:{w}")
-        if data:
-            self._restore_payload(data)
+        from .persistence import LoadOutcome
+        outcome = self._persistence.load_outcome
+        if outcome is LoadOutcome.READ_FAILED:
+            # PBH1 (L2): a temporary/failed read is NOT a fresh install. Preserve the
+            # original payload — block all writes for this session — and keep deterministic
+            # heating running on a fresh in-memory runtime (non-persistent this session).
+            self._restore_outcome = "read_failed"
+            self._block_writes("load_failed")
+            return True
+        if not data:
+            # Confirmed MISSING (read succeeded, nothing stored) -> fresh install. Writes
+            # are permitted so a genuinely new zone can persist what it learns.
+            self._restore_outcome = "fresh_missing"
+            return True
+        self._restore_outcome = self._restore_payload(data)
         return True
 
-    def _restore_payload(self, data: Mapping[str, Any]) -> None:
+    def _restore_payload(self, data: Mapping[str, Any]) -> str:
         # D6: record restore problems for observability WITHOUT changing the
         # restore/isolation semantics — a schema mismatch still discards the
         # payload, and per-segment restore still isolates/reinitialises.
+        #
+        # PBH1 (L2): classify the restore outcome and BLOCK writes for this session whenever
+        # the original payload could not be safely and fully restored — an incompatible
+        # runtime schema, an invalid zones structure, or any genuine per-segment restore
+        # failure. The ONLY restore error that does NOT block is the D2-C1a per-bucket
+        # quarantine (``...:quarantine:...``), a known-safe fine-grained isolation that
+        # preserves the model's general learning by design. Returns a privacy-safe outcome
+        # slug.
         if data.get("runtime_schema_version") != RUNTIME_SCHEMA_VERSION:
             self._restore_schema_mismatch = True
             self._restore_errors.append("schema_version_mismatch")
-            return
-        for zid, zdata in data.get("zones", {}).items():
-            errs = self._zone(zid).restore(zdata)
+            self._block_writes("schema_incompatible")
+            return "schema_incompatible"
+        try:
+            zones = data.get("zones", {})
+            zone_items = list(zones.items())   # invalid zones structure raises here
+        except Exception as err:
+            self._restore_errors.append(f"zones:structure:{type(err).__name__}")
+            self._block_writes("invalid_zones")
+            return "malformed"
+        for zid, zdata in zone_items:
+            try:
+                errs = self._zone(zid).restore(zdata)
+            except Exception as err:
+                # A whole-zone restore failure (e.g. a non-mapping zone payload) is a
+                # genuine failure: isolate it, report it, and block writes.
+                errs = (f"zone:restore:{type(err).__name__}",)
             if errs:
-                # Only privacy-safe "segment:op:ExceptionType" strings are added.
+                # Only privacy-safe "segment:op:ExceptionType" / "...:quarantine:..." strings.
                 self._restore_errors.extend(errs)
+        # Any restore error that is NOT a benign D2-C1a bucket quarantine means the original
+        # was not fully restored -> preserve it (block writes).
+        if any(not _is_benign_quarantine_error(e) for e in self._restore_errors):
+            self._block_writes("restore_malformed")
+            return "malformed"
+        return "ok"
+
+    def _block_writes(self, reason: str) -> None:
+        # PBH1 (L2): block persistence for this session when present. A runtime with no
+        # injected store (``_persistence is None``) has NO save path at all, so there is
+        # nothing to block — the preserve-the-original contract is trivially satisfied.
+        if self._persistence is not None:
+            self._persistence.block_writes(reason)
 
     def _build_payload(self) -> dict:
         return {
@@ -1262,7 +1342,22 @@ class LearningRuntime:
             reversion_count=self._reversion_count,
             restore_errors=len(self._restore_errors),
             restore_schema_mismatch=self._restore_schema_mismatch,
-            restore_error_reasons=tuple(self._restore_errors))
+            restore_error_reasons=tuple(self._restore_errors),
+            persistence_writes_blocked=(self._persistence.writes_blocked
+                                        if self._persistence else False),
+            persistence_block_reason=(self._persistence.block_reason
+                                      if self._persistence else None),
+            storage_load_outcome=(self._persistence.load_outcome.value
+                                  if self._persistence else "not_loaded"),
+            restore_outcome=self._restore_outcome,
+            # Learning keeps collecting in-memory but cannot persist this session.
+            learning_without_persistence=bool(
+                self._persistence is not None and self._persistence.writes_blocked
+                and self._initialized),
+            failed_saves=(self._persistence.health().get("failed_saves", 0)
+                          if self._persistence else 0),
+            blocked_save_attempts=(self._persistence.blocked_save_attempts
+                                   if self._persistence else 0))
 
     def pending_attribution_summary(self, zone_id: str) -> dict:
         """Return a compact, privacy-safe summary of pending attribution for one zone.

@@ -282,6 +282,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await learning_shadow.async_setup()
         coordinator.attach_learning_shadow(learning_shadow)
         entry_store["learning_shadow"] = learning_shadow
+        # PBH1 R4: flush dirty Learning state on a full Home Assistant shutdown (a STOP that
+        # never calls async_unload_entry). The flush goes through async_flush ->
+        # PersistenceOrchestrator, so the L2 write-safety gate still applies — a session that
+        # blocked writes after a failed/incompatible load will NOT flush (no new overwrite
+        # path). async_listen_once auto-unsubscribes after firing, and registering the
+        # unsubscribe via entry.async_on_unload removes the listener on unload/reload — so
+        # there is no listener leak and no duplicate/conflicting save across reload or
+        # between unload and shutdown. A single awaited flush bounds the shutdown delay.
+        from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+
+        async def _async_flush_learning_on_stop(_event) -> None:
+            try:
+                await learning_shadow.async_flush()
+            except Exception:  # shutdown flush is best-effort; never block HA stop
+                pass
+
+        entry.async_on_unload(
+            hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_STOP, _async_flush_learning_on_stop))
         # NOTE: the flush/unload happens via the awaited call in async_unload_entry
         # (block-on-finish), never as a fire-and-forget task, so pending state is
         # guaranteed written by the time the unload completes.

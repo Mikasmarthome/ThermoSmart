@@ -5,6 +5,7 @@ import asyncio
 import logging
 
 from .const import SUMMER_THRESHOLD, WINTER_THRESHOLD, TEMP_FROST_PROTECTION
+from .device_commands import async_device_command
 from .temperature_units import from_internal_temperature_c, to_internal_temperature_c
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,11 +71,10 @@ class SeasonMixin:
             if current_setpoint is not None and abs(current_setpoint - TEMP_FROST_PROTECTION) < 0.5:
                 continue
             self._last_written_setpoints[entity_id] = TEMP_FROST_PROTECTION
-            tasks.append(self.hass.services.async_call(
-                "climate", "set_temperature",
+            tasks.append(async_device_command(
+                self, "climate", "set_temperature",
                 {"entity_id": entity_id,
                  "temperature": from_internal_temperature_c(self.hass, TEMP_FROST_PROTECTION)},
-                blocking=True,
             ))
             task_ids.append(entity_id)
 

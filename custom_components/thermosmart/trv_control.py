@@ -11,6 +11,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
+from .device_commands import async_device_command, is_shutting_down
 from .device_profiles import DeviceProfile, get_profile, SETPOINT_HVAC_FIRST
 from .temperature_units import from_internal_temperature_c, to_internal_temperature_c
 from .const import (
@@ -423,6 +424,8 @@ class TRVControlMixin:
                 "ThermoSmart Watchdog '%s': %s ist im Modus '%s' → erzwinge 'heat'",
                 self.zone_name, entity_id, state.state,
             )
+            if is_shutting_down(self):
+                return
             await self.hass.services.async_call(
                 "climate", "set_hvac_mode",
                 {"entity_id": entity_id, "hvac_mode": "heat"},
@@ -569,6 +572,8 @@ class TRVControlMixin:
                 "ThermoSmart '%s': TRV-Kalibrierung %s → %.1f°C (Raum=%.1f°C, TRV=%.1f°C)",
                 self.zone_name, cal_entity, clamped, room_temp, trv_temp,
             )
+            if is_shutting_down(self):
+                return
             self.hass.async_create_task(self.hass.services.async_call(
                 "number", "set_value",
                 {"entity_id": cal_entity, "value": clamped},
@@ -581,7 +586,7 @@ class TRVControlMixin:
         """TRV-interne Logiken deaktivieren die mit ThermoSmart konkurrieren."""
         manual = cfg.get(CONF_QUIRK_ENTITIES, [])
         quirk_entities = list(dict.fromkeys(manual + self._auto_quirk_entities))
-        if not quirk_entities:
+        if not quirk_entities or is_shutting_down(self):
             return
         tasks = []
         for entity_id in quirk_entities:
@@ -789,11 +794,10 @@ class TRVControlMixin:
                         # the requested frost value.
                         stats.record_held(effective_c=current_setpoint_c, entity_id=entity_id)
                         continue
-                    _frost_pending.append((entity_id, frost_temp, self.hass.services.async_call(
-                        "climate", "set_temperature",
+                    _frost_pending.append((entity_id, frost_temp, async_device_command(
+                        self, "climate", "set_temperature",
                         {"entity_id": entity_id,
                          "temperature": from_internal_temperature_c(self.hass, frost_temp)},
-                        blocking=True,
                     )))
                 if _frost_pending:
                     _results = await asyncio.gather(
@@ -894,10 +898,9 @@ class TRVControlMixin:
                 mode = _profile.hvac_mode_before_write or "heat"
                 if state.state != mode:
                     try:
-                        await self.hass.services.async_call(
-                            "climate", "set_hvac_mode",
+                        await async_device_command(
+                            self, "climate", "set_hvac_mode",
                             {"entity_id": entity_id, "hvac_mode": mode},
-                            blocking=True,
                         )
                     except Exception as err:
                         _LOGGER.warning(
@@ -908,11 +911,10 @@ class TRVControlMixin:
                         await asyncio.sleep(_profile.setpoint_delay_seconds)
                 _hvac_first_exc = None
                 try:
-                    await self.hass.services.async_call(
-                        "climate", "set_temperature",
+                    await async_device_command(
+                        self, "climate", "set_temperature",
                         {"entity_id": entity_id,
                          "temperature": from_internal_temperature_c(self.hass, effective_setpoint)},
-                        blocking=True,
                     )
                     self._last_written_setpoints[entity_id] = effective_setpoint  # success only
                 except Exception as err:
@@ -925,11 +927,10 @@ class TRVControlMixin:
                              effective_c=effective_setpoint if _hvac_first_exc is None else None,
                              entity_id=entity_id)
             else:
-                _sp_pending.append((entity_id, effective_setpoint, self.hass.services.async_call(
-                    "climate", "set_temperature",
+                _sp_pending.append((entity_id, effective_setpoint, async_device_command(
+                    self, "climate", "set_temperature",
                     {"entity_id": entity_id,
                      "temperature": from_internal_temperature_c(self.hass, effective_setpoint)},
-                    blocking=True,
                 )))
 
         if _sp_pending:
@@ -984,6 +985,8 @@ class TRVControlMixin:
         target_pct = max(0, min(100, round(duty_cycle)))
 
         for climate_id in cfg.get("climate_entities", []):
+            if is_shutting_down(self):
+                break
             valve_entity = valve_map.get(climate_id)
             if not valve_entity:
                 continue
@@ -1026,6 +1029,8 @@ class TRVControlMixin:
                 except Exception:
                     pass  # bump is a transient motor-unstick; not tracked in stats
                 await asyncio.sleep(TPI_VALVE_BUMP_DELAY)
+                if is_shutting_down(self):
+                    break
 
             if current_pct == target_pct:
                 # Already at target — no write needed; counts as a "no-op success".
@@ -1132,6 +1137,8 @@ class TRVControlMixin:
                 "ThermoSmart '%s': TRVZB external_temperature_input → %.1f°C (%s)",
                 self.zone_name, clamped, ext_entity,
             )
+            if is_shutting_down(self):
+                return
             self.hass.async_create_task(
                 self.hass.services.async_call(
                     "number", "set_value",
@@ -1291,6 +1298,8 @@ class TRVControlMixin:
             "ThermoSmart '%s': temperature_sensor %s → '%s' (TRV: %s)",
             self.zone_name, select_entity, option, climate_id,
         )
+        if is_shutting_down(self):
+            return
         self.hass.async_create_task(
             self.hass.services.async_call(
                 "select", "select_option",
@@ -1341,10 +1350,10 @@ class TRVControlMixin:
                 self.zone_name, select_entity,
             )
             try:
-                await self.hass.services.async_call(
-                    "select", "select_option",
+                await async_device_command(
+                    self, "select", "select_option",
                     {"entity_id": select_entity, "option": "internal"},
-                    blocking=True,
+                    allow_during_shutdown=True,
                 )
             except Exception as err:
                 _LOGGER.warning(

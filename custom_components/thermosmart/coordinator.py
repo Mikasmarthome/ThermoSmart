@@ -1,6 +1,7 @@
 """ThermoSmart Coordinator – Hauptkoordinator für eine Heizzone."""
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 from collections import deque
@@ -109,6 +110,27 @@ class ControlAdaptationMode:
         return ControlAdaptationMode.INACTIVE
 
 
+async def async_apply_to_all_zones(coordinators, apply) -> None:
+    """Apply one global change to every zone, then refresh them independently.
+
+    All zones take over the new state before any device is contacted, so a slow
+    or failing zone cannot delay or block the others.
+    """
+    zones = list(coordinators)
+    for zone in zones:
+        apply(zone)
+    results = await asyncio.gather(
+        *(zone.async_refresh_after_change() for zone in zones),
+        return_exceptions=True,
+    )
+    for zone, result in zip(zones, results):
+        if isinstance(result, Exception):
+            _LOGGER.warning(
+                "ThermoSmart '%s': refresh after global change failed: %s",
+                zone.zone_name, result,
+            )
+
+
 class ThermoSmartCoordinator(
     DataUpdateCoordinator,
     TRVControlMixin,
@@ -143,6 +165,9 @@ class ThermoSmartCoordinator(
 
         # Steuerungszustand
         self._active_control: bool = False
+        self._shutting_down: bool = False
+        self._cycle_running: bool = False
+        self._followup_pending: bool = False
         # Effective-learning switch state. The coordinator is the single runtime
         # owner: the Learning switch entity, integration setup (restore before
         # the first refresh) and the status sensor all read/write it here, not a
@@ -368,6 +393,11 @@ class ThermoSmartCoordinator(
     # ── Setter ──────────────────────────────────────────────────────
 
     def set_active_control(self, active: bool) -> None:
+        """The single owner of the control-enabled state.
+
+        The climate entity and the Active Control switch both read it from here
+        and are notified so neither can drift from the other.
+        """
         self._active_control = active
         self._active_control_initialized = True
         _LOGGER.info(
@@ -375,6 +405,52 @@ class ThermoSmartCoordinator(
             self.zone_name,
             "AN – Thermostat wird gesteuert" if active else "AUS – Beobachtungsmodus",
         )
+        self.async_update_listeners()
+
+    # ── Lifecycle and follow-up refresh ─────────────────────────────
+
+    def async_begin_shutdown(self) -> None:
+        """Stop issuing device commands; called before the entry is unloaded.
+
+        Commands already handed to Home Assistant cannot be recalled.
+        """
+        self._shutting_down = True
+        self._followup_pending = False
+
+    def async_abort_shutdown(self) -> None:
+        """Resume normal operation when the unload did not succeed."""
+        self._shutting_down = False
+
+    async def async_refresh_after_change(self) -> None:
+        """Refresh so that an external change (window, global control) is applied.
+
+        A debounced request made while a cycle is running can be dropped by
+        Home Assistant when that cycle outlives the debounce cooldown. In that
+        case remember it and run exactly one follow-up after the cycle.
+        """
+        if self._shutting_down:
+            return
+        if self._cycle_running:
+            self._followup_pending = True
+            return
+        await self.async_request_refresh()
+
+    @callback
+    def _request_window_refresh(self) -> None:
+        if self._shutting_down:
+            return
+        if self._cycle_running:
+            self._followup_pending = True
+            return
+        self.hass.async_create_task(self.async_request_refresh())
+
+    def _finish_cycle(self) -> None:
+        self._cycle_running = False
+        if self._followup_pending and not self._shutting_down:
+            self._followup_pending = False
+            # async_refresh waits for the running cycle to release the
+            # coordinator lock, so cycles never overlap.
+            self.hass.async_create_task(self.async_refresh())
 
     def set_mode(self, mode: str) -> None:
         if mode != self._mode and self._override is not None:
@@ -524,7 +600,7 @@ class ThermoSmartCoordinator(
                         @callback
                         def _open_delay_expired(_now, _eid=entity_id):
                             self._window_delay_cancel.pop(_eid, None)
-                            self.hass.async_create_task(self.async_request_refresh())
+                            self._request_window_refresh()
 
                         self._window_delay_cancel[entity_id] = async_call_later(
                             self.hass, open_delay_secs, _open_delay_expired
@@ -550,7 +626,7 @@ class ThermoSmartCoordinator(
                                 @callback
                                 def _close_delay_expired(_now, _eid=entity_id):
                                     self._window_delay_cancel.pop(_eid, None)
-                                    self.hass.async_create_task(self.async_request_refresh())
+                                    self._request_window_refresh()
 
                                 self._window_delay_cancel[entity_id] = async_call_later(
                                     self.hass, close_delay_secs, _close_delay_expired
@@ -565,7 +641,10 @@ class ThermoSmartCoordinator(
                     "ThermoSmart '%s': %s geändert (%s → %s) – Sofort-Update",
                     self.zone_name, entity_id, old.state, new.state,
                 )
-                self.hass.async_create_task(self.async_request_refresh())
+                if entity_id in window_sensors:
+                    self._request_window_refresh()
+                else:
+                    self.hass.async_create_task(self.async_request_refresh())
 
             cancel = async_track_state_change_event(
                 self.hass, list(all_tracked), _handle_state_change
@@ -826,6 +905,9 @@ class ThermoSmartCoordinator(
     # ── Hauptschleife ────────────────────────────────────────────────
 
     async def _async_update_data(self) -> dict:
+        if self._shutting_down:
+            return self.data
+        self._cycle_running = True
         try:
             # Reset per-cycle live decision record — prevents cross-cycle staleness
             # when the shadow is absent or removed between cycles.
@@ -1276,6 +1358,11 @@ class ThermoSmartCoordinator(
                 await self._apply_frost_protection(cfg)
                 recommendation["trv_setpoint"] = TEMP_FROST_PROTECTION
 
+            # An unload that started during dispatch ends the cycle here: a zone
+            # being torn down records nothing and starts nothing new.
+            if self._shutting_down:
+                return self.data
+
             # ── Post-dispatch dispatch truth (before LiveDecisionRecord) ─────────────
             # Compute dispatch status now so both the per-device applied truth and the
             # LiveDecisionRecord completion can use the same authoritative values.
@@ -1613,6 +1700,8 @@ class ThermoSmartCoordinator(
             }
         except Exception as err:
             raise UpdateFailed(f"ThermoSmart '{self.zone_name}': {err}") from err
+        finally:
+            self._finish_cycle()
 
     # ── Präsenz ──────────────────────────────────────────────────────
 

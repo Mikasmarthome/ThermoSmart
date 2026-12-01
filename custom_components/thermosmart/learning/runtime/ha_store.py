@@ -63,6 +63,7 @@ class HomeAssistantStoreAdapter:
     """
 
     def __init__(self, hass: Any, zone_segment: str, *, store: Any = None) -> None:
+        self._hass = hass
         pair = store_key_pair(zone_segment)
         self._key = pair.current
         self._legacy_key = pair.legacy
@@ -93,8 +94,28 @@ class HomeAssistantStoreAdapter:
         await self.async_save(legacy_data)
         return legacy_data
 
+    @property
+    def write_in_flight(self) -> bool:
+        """A write to this key is running (possibly started by an earlier session)."""
+        if self._hass is None:
+            return False
+        from .write_guard import write_in_flight
+        return write_in_flight(self._hass, self._key)
+
     async def async_save(self, data: Mapping[str, Any]) -> None:
         await self._store.async_save(dict(data))
+
+    async def async_save_guarded(self, data: Mapping[str, Any], *, flush: bool = False):
+        """One write per key, bounded wait, honest status (see ``write_guard``)."""
+        if self._hass is None:
+            await self.async_save(data)
+            return None
+        from .write_guard import FLUSH_WAIT_SECONDS, PERIODIC_WAIT_SECONDS, guarded_save
+        return await guarded_save(
+            self._hass, self._key, self._store, dict(data),
+            wait=FLUSH_WAIT_SECONDS if flush else PERIODIC_WAIT_SECONDS,
+            wait_running=FLUSH_WAIT_SECONDS if flush else 0.0,
+        )
 
     async def async_delete(self) -> None:
         """Delete this zone's shadow-state store (both key variants) via HA's

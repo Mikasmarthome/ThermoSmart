@@ -45,6 +45,7 @@ from tests.test_pbh2_ha_real_lifecycle import (
 )
 
 SHORT = 0.2
+_RUNTIME_KEY = __import__("re").compile(r"^thermosmart_learning__[0-9a-f]{16}$")
 
 
 @pytest.fixture(autouse=True)
@@ -351,7 +352,8 @@ async def test_unload_is_bounded_and_never_overlaps_writes(
     assert "not confirmed saved" in caplog.text
     assert storage.written == []  # nothing is claimed to be on disk ...
     assert old.runtime._persistence.save_count == saves_before
-    assert len(storage.waiting) == 1
+    runtime_keys = [k for k in storage.waiting if _RUNTIME_KEY.match(k)]
+    assert len(runtime_keys) == 1
 
     # ... and a new session must not write while that write is still running.
     # (async_block_till_done would wait for the pending write, so it is avoided.)
@@ -367,13 +369,15 @@ async def test_unload_is_bounded_and_never_overlaps_writes(
     new.runtime.mark_dirty(important=True)
     await asyncio.wait_for(coordinator.async_refresh(), 5)
     await asyncio.wait_for(new.async_flush(), 5)
-    assert len(storage.waiting) == 1
+    assert [k for k in storage.waiting if _RUNTIME_KEY.match(k)] == runtime_keys
+    assert len(storage.waiting) == len(set(storage.waiting))  # no key written twice
     assert trv.target_temperature != 15.0
 
     # The write was not cancelled: it completes once storage answers.
     storage.gate.set()
     await hass.async_block_till_done()
-    assert old.runtime._persistence.save_count == saves_before + 1
+    # (the unconfirmed write is not counted as a confirmed save by the old session)
+    assert old.runtime._persistence.save_count == saves_before
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     healthy = hass.data[DOMAIN][entry.entry_id]["learning_shadow"]

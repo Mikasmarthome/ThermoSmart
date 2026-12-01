@@ -400,6 +400,10 @@ class LearningShadowController:
         self._episode_history: dict = {}  # episode_id -> flat serialized episode entry
         self._episode_save_needed: bool = False
         self._episode_last_error: Optional[str] = None
+        # PBH1 (L2, related store): a FAILED READ of this store blocks its saves for the
+        # session, so a later append does not overwrite the original with a near-empty
+        # buffer. A confirmed-missing (None) or a malformed-entry-skip load does NOT block.
+        self._episode_store_blocked: bool = False
         # Support Critical Events — in-memory with persistent backing store, reached
         # via the same LearningCaptureStores facade (SupportCriticalEventStore).
         # Storage/setup landmark events (store loaded/empty/load-failed,
@@ -409,6 +413,8 @@ class LearningShadowController:
         # record_support_critical_event_safe() below every cycle.
         self._support_critical_events: dict = {}  # event_id -> flat serialized support event entry
         self._support_critical_events_save_needed: bool = False
+        # PBH1 (L2, related store): read-failure save block (see episode store above).
+        self._support_events_store_blocked: bool = False
         # First time this dirty streak began (ISO ts); gates the debounce in
         # _async_save_support_critical_events_safe() so a bare setup-time
         # landmark doesn't immediately hit real storage. Cleared on save.
@@ -431,6 +437,8 @@ class LearningShadowController:
         # still no runtime/control path involved.
         self._research_daily_buckets: dict = {}  # bucket_date -> flat serialized bucket entry
         self._research_daily_save_needed: bool = False
+        # PBH1 (L2, related store): read-failure save block (see episode store above).
+        self._research_store_blocked: bool = False
         # First time this dirty streak began (ISO ts); gates the debounce in
         # _async_save_research_daily_safe() — same rationale as the support
         # critical events counterpart above. Cleared on save.
@@ -518,7 +526,19 @@ class LearningShadowController:
             return
         try:
             store = self._capture_stores.episodes_store()
+        except Exception as err:
+            self._episode_last_error = str(err)
+            return
+        # PBH1 (L2): isolate the READ so a read failure blocks this store's saves for the
+        # session (preventing a later append from overwriting the original) — distinct from a
+        # confirmed-missing (None) or a malformed-entry-skip load, neither of which blocks.
+        try:
             raw = await store.load()
+        except Exception as err:
+            self._episode_last_error = str(err)
+            self._episode_store_blocked = True
+            return
+        try:
             if raw is None:
                 return
             raw_entries = raw.get("episodes") if isinstance(raw, Mapping) else None
@@ -545,6 +565,11 @@ class LearningShadowController:
         already-tested save path via the existing periodic save trigger.
         """
         if self._capture_stores is None or not self._episode_save_needed:
+            return
+        if self._episode_store_blocked:
+            # PBH1 (L2): a failed read preserves the original — never overwrite it with the
+            # (near-empty) in-memory buffer this session.
+            self._episode_last_error = "writes_blocked:load_failed"
             return
         try:
             from datetime import datetime
@@ -812,7 +837,13 @@ class LearningShadowController:
         load_error: Optional[Exception] = None
         try:
             store = self._capture_stores.support_critical_events_store()
-            raw = await store.load()
+            # PBH1 (L2): isolate the READ — a read failure blocks this store's saves for the
+            # session so a later append cannot overwrite the original with a near-empty buffer.
+            try:
+                raw = await store.load()
+            except Exception:
+                self._support_events_store_blocked = True
+                raise
             if raw is not None:
                 raw_entries = raw.get("events") if isinstance(raw, Mapping) else None
                 if isinstance(raw_entries, Mapping):
@@ -874,6 +905,11 @@ class LearningShadowController:
         the NEXT periodic save opportunity, exactly like any other append.
         """
         if self._capture_stores is None or not self._support_critical_events_save_needed:
+            return
+        if self._support_events_store_blocked:
+            # PBH1 (L2): a failed read preserves the original — never overwrite it (even on a
+            # forced unload/shutdown flush) with the near-empty in-memory buffer this session.
+            self._support_critical_events_last_error = "writes_blocked:load_failed"
             return
         if not force and not self._save_debounce_elapsed(
                 self._support_critical_events_first_dirty_ts):
@@ -1099,7 +1135,18 @@ class LearningShadowController:
             return
         try:
             store = self._capture_stores.research_daily_store()
+        except Exception as err:
+            self._research_daily_last_error = str(err)
+            return
+        # PBH1 (L2): isolate the READ — a read failure blocks this store's saves for the
+        # session so a later aggregation cannot overwrite the original with a near-empty buffer.
+        try:
             raw = await store.load()
+        except Exception as err:
+            self._research_daily_last_error = str(err)
+            self._research_store_blocked = True
+            return
+        try:
             if raw is None:
                 return
             raw_entries = raw.get("buckets") if isinstance(raw, Mapping) else None
@@ -1131,6 +1178,11 @@ class LearningShadowController:
         Never raises.
         """
         if self._capture_stores is None or not self._research_daily_save_needed:
+            return
+        if self._research_store_blocked:
+            # PBH1 (L2): a failed read preserves the original — never overwrite it (even on a
+            # forced flush) with the near-empty in-memory buffer this session.
+            self._research_daily_last_error = "writes_blocked:load_failed"
             return
         if not force and not self._save_debounce_elapsed(self._research_daily_first_dirty_ts):
             return
@@ -3929,10 +3981,18 @@ class LearningShadowController:
                 "available": True,
                 "dirty": dirty,
                 "dirty_age_s": dirty_age_s,
+                # save_count/last_save reflect writes that RETURNED without raising; Home
+                # Assistant's Store may swallow a write error, so these are "save attempted,
+                # no error surfaced" — not a durability guarantee.
                 "save_count": int(h.get("save_count", 0) or 0),
                 "failed_saves": int(h.get("failed_saves", 0) or 0),
                 "last_save_age_s": self._iso_age_s(h.get("last_save"), now_iso),
                 "warnings_count": len(warnings) if warnings is not None else 0,
+                # PBH1 (L2): persistence-safety gate (privacy-safe slugs only).
+                "writes_blocked": bool(h.get("writes_blocked", False)),
+                "block_reason": h.get("block_reason"),
+                "load_outcome": h.get("load_outcome", "not_loaded"),
+                "blocked_save_attempts": int(h.get("blocked_save_attempts", 0) or 0),
             }
         except Exception as err:
             self._record_error("persistence_detail", err)

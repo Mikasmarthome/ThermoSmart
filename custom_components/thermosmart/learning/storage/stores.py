@@ -6,6 +6,7 @@ fake store factory so no real Home Assistant instance is required.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional, Protocol, runtime_checkable
@@ -70,7 +71,44 @@ class HomeAssistantStoreFactory:
         self._hass = hass
 
     def create(self, key: str, version: int) -> StoreLike:
-        return Store(self._hass, version, key)
+        return GuardedStore(self._hass, key, Store(self._hass, version, key))
+
+
+class GuardedStore:
+    """A Home Assistant ``Store`` whose saves go through ``runtime.write_guard``.
+
+    Loads and removals are passed through. ``async_save`` returns a ``SaveStatus``
+    instead of ``None`` so the caller can tell a confirmed save from a queued,
+    deferred or unconfirmed one; a failed write still raises.
+    """
+
+    def __init__(self, hass: Any, key: str, store: Any) -> None:
+        self._hass = hass
+        self._key = key
+        self._store = store
+
+    @property
+    def key(self) -> str:
+        return self._key
+
+    @property
+    def write_in_flight(self) -> bool:
+        from ..runtime.write_guard import write_in_flight
+        return write_in_flight(self._hass, self._key)
+
+    async def async_load(self) -> Any:
+        return await self._store.async_load()
+
+    async def async_save(self, data: Any, *, flush: bool = False) -> Any:
+        from ..runtime.write_guard import FLUSH_WAIT_SECONDS, PERIODIC_WAIT_SECONDS, guarded_save
+        return await guarded_save(
+            self._hass, self._key, self._store, data,
+            wait=FLUSH_WAIT_SECONDS if flush else PERIODIC_WAIT_SECONDS,
+            wait_running=FLUSH_WAIT_SECONDS if flush else 0.0,
+        )
+
+    async def async_remove(self) -> None:
+        await self._store.async_remove()
 
 
 class _VersionedStore:
@@ -136,7 +174,8 @@ class _VersionedStore:
         await self.save(legacy_data)
         return legacy_data
 
-    async def save(self, data: Any, *, now_utc: Optional[datetime] = None) -> None:
+    async def save(self, data: Any, *, now_utc: Optional[datetime] = None,
+                   flush: bool = False) -> Any:
         """Save ``data`` under the schema-version envelope.
 
         ``now_utc``, if given, additionally stamps ``created_at_utc``/
@@ -153,14 +192,18 @@ class _VersionedStore:
         if now_utc is not None:
             created = _iso_utc_z(now_utc)
             try:
-                existing_raw = await self._store.async_load()
+                # Bounded: the creation time is best-effort and must never wait on storage.
+                existing_raw = await asyncio.wait_for(self._store.async_load(), timeout=1.0)
                 if isinstance(existing_raw, dict) and existing_raw.get("created_at_utc"):
                     created = existing_raw["created_at_utc"]
             except Exception:
                 pass  # best-effort only — a read failure here must never block the save
             envelope["created_at_utc"] = created
             envelope["updated_at_utc"] = _iso_utc_z(now_utc)
-        await self._store.async_save(envelope)
+        if isinstance(self._store, GuardedStore):
+            # None for plain stores (tests); a SaveStatus for the guarded Home Assistant store.
+            return await self._store.async_save(envelope, flush=flush)
+        return await self._store.async_save(envelope)
 
     async def delete(self) -> None:
         try:

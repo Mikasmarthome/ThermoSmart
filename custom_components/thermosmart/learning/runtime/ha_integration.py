@@ -16,6 +16,7 @@ pure runtime stays importable without HA.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import math
@@ -559,7 +560,16 @@ class LearningShadowController:
         except Exception as err:
             self._episode_last_error = str(err)
 
-    async def _async_save_episode_history_safe(self) -> None:
+    @staticmethod
+    def _save_confirmed(status: Any) -> bool:
+        """A store save counts as done only when it completed (``None`` for plain test stores).
+
+        Queued, deferred to the Home Assistant final write, unconfirmed and dropped saves
+        leave the data dirty so the next opportunity retries.
+        """
+        return status is None or getattr(status, "value", None) == "completed"
+
+    async def _async_save_episode_history_safe(self, *, flush: bool = False) -> None:
         """Persist episode history best-effort. Non-fatal on error.
 
         Dirty flag remains True when save fails, ensuring the next opportunity
@@ -580,11 +590,17 @@ class LearningShadowController:
             from ..storage.stores import StorageWriteReason
             store = self._capture_stores.episodes_store()
             now_utc = datetime.fromisoformat(self._utcnow_iso())
-            await store.save({"episodes": dict(self._episode_history)}, now_utc=now_utc)
+            # Optimistic: an episode appended while the write runs sets the flag again.
             self._episode_save_needed = False
+            status = await store.save(
+                {"episodes": dict(self._episode_history)}, now_utc=now_utc, flush=flush)
+            if not self._save_confirmed(status):
+                self._episode_save_needed = True
+                return
             await self._async_mark_storage_written_safe(
                 "episodes", StorageWriteReason.EPISODE_CLOSED)
         except Exception as err:
+            self._episode_save_needed = True
             self._episode_last_error = str(err)
             # dirty flag remains — will retry on next save opportunity
 
@@ -769,8 +785,12 @@ class LearningShadowController:
             from datetime import datetime
             from ..storage.stores import StorageKeyState
             now_utc = datetime.fromisoformat(self._utcnow_iso())
-            await self._storage_metadata_store.mark_store_written(
-                store_name, reason, now_utc, storage_key_state=StorageKeyState.CURRENT,
+            # Bounded: descriptive bookkeeping must never hold up a control cycle on storage.
+            await asyncio.wait_for(
+                self._storage_metadata_store.mark_store_written(
+                    store_name, reason, now_utc, storage_key_state=StorageKeyState.CURRENT,
+                ),
+                timeout=2.0,
             )
         except Exception:
             pass  # bookkeeping only — must never affect the real save path
@@ -929,9 +949,15 @@ class LearningShadowController:
             from ..storage.stores import StorageWriteReason
             store = self._capture_stores.support_critical_events_store()
             now_utc = datetime.fromisoformat(self._utcnow_iso())
-            await store.save({"events": dict(self._support_critical_events)}, now_utc=now_utc)
+            # Optimistic: an event appended while the write runs sets the flag again.
             self._support_critical_events_save_needed = False
-            self._support_critical_events_first_dirty_ts = None
+            status = await store.save(
+                {"events": dict(self._support_critical_events)}, now_utc=now_utc, flush=force)
+            if not self._save_confirmed(status):
+                self._support_critical_events_save_needed = True
+                return
+            if not self._support_critical_events_save_needed:
+                self._support_critical_events_first_dirty_ts = None
             await self._async_mark_storage_written_safe(
                 "support_critical_events", StorageWriteReason.SUPPORT_EVENT_APPEND)
             if self._support_critical_events_save_failure_notified:
@@ -944,6 +970,7 @@ class LearningShadowController:
                     details={},
                 )
         except Exception as err:
+            self._support_critical_events_save_needed = True
             self._support_critical_events_last_error = str(err)
             # dirty flag remains — will retry on next save opportunity
             if not self._support_critical_events_save_failure_notified:
@@ -1204,12 +1231,19 @@ class LearningShadowController:
             from ..storage.stores import StorageWriteReason
             store = self._capture_stores.research_daily_store()
             now_utc = datetime.fromisoformat(self._utcnow_iso())
-            await store.save({"buckets": dict(self._research_daily_buckets)}, now_utc=now_utc)
+            # Optimistic: a bucket updated while the write runs sets the flag again.
             self._research_daily_save_needed = False
-            self._research_daily_first_dirty_ts = None
+            status = await store.save(
+                {"buckets": dict(self._research_daily_buckets)}, now_utc=now_utc, flush=force)
+            if not self._save_confirmed(status):
+                self._research_daily_save_needed = True
+                return
+            if not self._research_daily_save_needed:
+                self._research_daily_first_dirty_ts = None
             await self._async_mark_storage_written_safe(
                 "research_daily", StorageWriteReason.RESEARCH_DAILY_UPDATE)
         except Exception as err:
+            self._research_daily_save_needed = True
             self._research_daily_last_error = str(err)
             # dirty flag remains — will retry on next save opportunity
 
@@ -3569,7 +3603,7 @@ class LearningShadowController:
         except Exception as err:
             self._record_error("unload", err)
         # Flush episode history (best-effort; saves if dirty)
-        await self._async_save_episode_history_safe()
+        await self._async_save_episode_history_safe(flush=True)
         # Flush support critical events (best-effort; saves if dirty).
         # force=True: unload must not lose genuinely accumulated data
         # just because the debounce window hasn't elapsed yet.

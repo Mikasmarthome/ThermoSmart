@@ -307,7 +307,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             mode=LearningRuntimeMode.CONTROL,
         )
         previous = hass.data[DOMAIN].get(_UNFINISHED_UNLOADS, {}).get(entry.entry_id)
-        if previous is not None and not previous.done():
+        from .learning.runtime.write_guard import in_flight_keys
+        from .learning.storage.naming import zone_segment as _segment
+        if (previous is not None and not previous.done()) or in_flight_keys(
+                hass, entry.entry_id, _segment(entry.entry_id)):
+            # An earlier session's write to one of this zone's stores is still running:
+            # it may still change what is on disk, so this session must not write over it.
             learning_shadow.block_all_persistence("previous_write_pending")
         await learning_shadow.async_setup()
         coordinator.attach_learning_shadow(learning_shadow)
@@ -416,6 +421,12 @@ async def _async_purge_learning_zone_storage(
     from .learning.runtime.ha_store import HomeAssistantStoreAdapter
     from .learning.storage.stores import HomeAssistantStoreFactory
 
+    from .learning.runtime.write_guard import close_keys
+    from .learning.storage.naming import zone_segment as _segment_for_close
+
+    # No new write for this zone from now on, and a write that is still running is
+    # followed by one more delete so it cannot bring the file back.
+    close_keys(hass, entry_id, _segment_for_close(entry_id))
     factory = HomeAssistantStoreFactory(hass)
     result = await async_purge_zone_storage(factory, entry_id)
     if result.errors:

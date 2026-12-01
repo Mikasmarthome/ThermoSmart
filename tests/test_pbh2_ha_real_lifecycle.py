@@ -223,6 +223,60 @@ async def test_cancelling_a_single_command_raises(hass):
     await _unload_all(hass, trv)
 
 
+async def test_hvac_first_sequence_is_bounded_per_step(hass, short_timeout):
+    from custom_components.thermosmart.device_profiles.capabilities import (
+        SETPOINT_HVAC_FIRST,
+        DeviceProfile,
+    )
+
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    coordinator._device_profiles["climate.trv_a"] = DeviceProfile(
+        identifier="t", display_name="t", setpoint_method=SETPOINT_HVAC_FIRST,
+        hvac_mode_before_write="heat", hvac_watchdog=False)
+    modes = []
+
+    async def hang_mode(hvac_mode):
+        modes.append(hvac_mode)
+        await asyncio.Event().wait()
+
+    trv.async_set_hvac_mode = hang_mode
+    trv._attr_hvac_mode = HVACMode.OFF
+    trv.hang = True
+    _stale(trv)
+    writes = len(trv.calls)
+    await asyncio.wait_for(coordinator.async_refresh(), 5)
+    assert modes == ["heat"] and len(trv.calls) == writes + 1
+    assert coordinator._dispatch_consecutive_failures["climate.trv_a"] == 1
+    await _unload_all(hass, trv)
+
+
+async def test_valve_maintenance_writes_are_bounded(hass, short_timeout, monkeypatch):
+    from datetime import datetime
+
+    from custom_components.thermosmart import maintenance
+
+    monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_DURATION_SUMMER_SEC", 0)
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    sunday = datetime(2026, 1, 4, maintenance.VALVE_MAINTENANCE_HOUR)
+    assert sunday.weekday() == maintenance.VALVE_MAINTENANCE_WEEKDAY
+    coordinator._now_local = lambda: sunday
+    coordinator._is_summer = True
+    trv.hang = True
+    writes = len(trv.calls)
+    await coordinator._async_valve_maintenance(
+        coordinator.zone_cfg, {"adjusted_target": 12.0})
+    await asyncio.wait_for(coordinator._maintenance_task, 5)
+    assert len(trv.calls) == writes + 2 and trv.cancelled == 2
+    assert not coordinator._maintenance_running
+    await _unload_all(hass, trv)
+
+
 async def test_summer_frost_write_is_bounded(hass, short_timeout):
     (trv,) = await add_trvs(hass, "trv_a")
     entry = zone_entry(hass, "a")

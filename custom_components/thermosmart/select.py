@@ -17,6 +17,7 @@ from .const import (
     DOMAIN_GLOBAL_SUMMER,
 )
 from .coordinator import ThermoSmartCoordinator, async_apply_to_all_zones
+from .global_entities import async_host_global_entity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -65,23 +66,16 @@ async def async_setup_entry(
     coordinator: ThermoSmartCoordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
     entities: list = [ThermoSmartModeSelect(coordinator, entry)]
 
-    # Backward-Compat: globaler Sommer-Select an erste Zone anhängen wenn kein System-Entry
-    has_system = any(
-        e.data.get("entry_type") == "system"
-        for e in hass.config_entries.async_entries(DOMAIN)
-    )
-    if not has_system and "global_summer_select_created" not in hass.data[DOMAIN]:
-        hass.data[DOMAIN]["global_summer_select_created"] = True
-        entities.append(ThermoSmartGlobalSummerSelect(hass, entry))
-
-        @callback
-        def _release_ownership() -> None:
-            hass.data[DOMAIN].pop("global_summer_select_created", None)
-
-        # Release ownership with the entry, so a reload recreates the select.
-        entry.async_on_unload(_release_ownership)
-
     async_add_entities(entities)
+
+    # Backward-Compat: globaler Sommer-Select an eine Zone anhängen wenn kein System-Entry
+    async_host_global_entity(
+        hass, entry, async_add_entities, "global_summer_select_created",
+        lambda: ThermoSmartGlobalSummerSelect(
+            hass, entry,
+            session_value=hass.data[DOMAIN].get("global_summer_override"),
+        ),
+    )
 
 
 class ThermoSmartModeSelect(SelectEntity, RestoreEntity):
@@ -156,8 +150,10 @@ class ThermoSmartGlobalSummerSelect(SelectEntity, RestoreEntity):
     _attr_unique_id = DOMAIN_GLOBAL_SUMMER
     _attr_options = _SUMMER_OPTS
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry,
+                 session_value: str | None = None) -> None:
         self._hass = hass
+        self._session_value = session_value
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, "global")},
             name="ThermoSmart System",
@@ -173,7 +169,9 @@ class ThermoSmartGlobalSummerSelect(SelectEntity, RestoreEntity):
 
         # Zustand aus letzter HA-Session wiederherstellen
         last = await self.async_get_last_state()
-        if last and last.state:
+        if self._session_value is not None:
+            self._current_option = self._session_value
+        elif last and last.state:
             # Migrate legacy capitalized values (pre-beta.24: "Automatic"/"On"/"Off")
             restored = _LEGACY_SUMMER_MAP.get(last.state, last.state)
             self._current_option = restored if restored in _SUMMER_OPTS else SUMMER_OPT_AUTOMATIC
@@ -185,8 +183,13 @@ class ThermoSmartGlobalSummerSelect(SelectEntity, RestoreEntity):
 
         # Override sofort auf alle bereits geladenen Coordinatoren anwenden
         override_val = _SUMMER_OVERRIDE_MAP[self._current_option]
+        zones = _all_coordinators(self._hass)
+        if self._session_value is not None:
+            # Recreated while running: apply only where the mode is missing,
+            # because applying it again discards a manual override.
+            zones = [z for z in zones if z._summer_override is not override_val]
         await async_apply_to_all_zones(
-            _all_coordinators(self._hass),
+            zones,
             lambda coord: coord.set_summer_override(override_val),
         )
 

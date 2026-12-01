@@ -168,6 +168,8 @@ class ThermoSmartCoordinator(
         self._shutting_down: bool = False
         self._cycle_running: bool = False
         self._followup_pending: bool = False
+        # TRVs whose setpoint changed while a cycle was running.
+        self._trv_changes_in_cycle: set[str] = set()
         # Effective-learning switch state. The coordinator is the single runtime
         # owner: the Learning switch entity, integration setup (restore before
         # the first refresh) and the status sensor all read/write it here, not a
@@ -436,7 +438,7 @@ class ThermoSmartCoordinator(
         await self.async_request_refresh()
 
     @callback
-    def _request_window_refresh(self) -> None:
+    def _request_event_refresh(self) -> None:
         if self._shutting_down:
             return
         if self._cycle_running:
@@ -444,8 +446,21 @@ class ThermoSmartCoordinator(
             return
         self.hass.async_create_task(self.async_request_refresh())
 
+    def _trv_differs_from_command(self, entity_id: str) -> bool:
+        state = self.hass.states.get(entity_id)
+        written = self._last_written_setpoints.get(entity_id)
+        if state is None or written is None:
+            return False
+        try:
+            return abs(float(state.attributes.get("temperature")) - written) > 0.4
+        except (TypeError, ValueError):
+            return False
+
     def _finish_cycle(self) -> None:
         self._cycle_running = False
+        changed, self._trv_changes_in_cycle = self._trv_changes_in_cycle, set()
+        if any(map(self._trv_differs_from_command, changed)):
+            self._followup_pending = True
         if self._followup_pending and not self._shutting_down:
             self._followup_pending = False
             # async_refresh waits for the running cycle to release the
@@ -600,7 +615,7 @@ class ThermoSmartCoordinator(
                         @callback
                         def _open_delay_expired(_now, _eid=entity_id):
                             self._window_delay_cancel.pop(_eid, None)
-                            self._request_window_refresh()
+                            self._request_event_refresh()
 
                         self._window_delay_cancel[entity_id] = async_call_later(
                             self.hass, open_delay_secs, _open_delay_expired
@@ -626,7 +641,7 @@ class ThermoSmartCoordinator(
                                 @callback
                                 def _close_delay_expired(_now, _eid=entity_id):
                                     self._window_delay_cancel.pop(_eid, None)
-                                    self._request_window_refresh()
+                                    self._request_event_refresh()
 
                                 self._window_delay_cancel[entity_id] = async_call_later(
                                     self.hass, close_delay_secs, _close_delay_expired
@@ -641,10 +656,7 @@ class ThermoSmartCoordinator(
                     "ThermoSmart '%s': %s geändert (%s → %s) – Sofort-Update",
                     self.zone_name, entity_id, old.state, new.state,
                 )
-                if entity_id in window_sensors:
-                    self._request_window_refresh()
-                else:
-                    self.hass.async_create_task(self.async_request_refresh())
+                self._request_event_refresh()
 
             cancel = async_track_state_change_event(
                 self.hass, list(all_tracked), _handle_state_change
@@ -677,12 +689,17 @@ class ThermoSmartCoordinator(
                     return
                 try:
                     if abs(float(new_setpoint) - last_written) > 0.4:
+                        if self._cycle_running:
+                            # May be the echo of the command being sent right
+                            # now; decide once the cycle has recorded it.
+                            self._trv_changes_in_cycle.add(entity_id)
+                            return
                         _LOGGER.info(
                             "ThermoSmart '%s': Manuelle TRV-Änderung erkannt %s "
                             "(%.1f°C statt %.1f°C) – Sofort-Korrektur",
                             self.zone_name, entity_id, float(new_setpoint), last_written,
                         )
-                        self.hass.async_create_task(self.async_request_refresh())
+                        self._request_event_refresh()
                 except (TypeError, ValueError):
                     pass
 
@@ -738,7 +755,7 @@ class ThermoSmartCoordinator(
     @callback
     def _presence_delay_expired(self, _now) -> None:
         self._presence_delay_cancel = None
-        self.hass.async_create_task(self.async_request_refresh())
+        self._request_event_refresh()
 
     def _resolve_presence_all_away(
         self, raw_all_away: bool, *, states_known: bool = True

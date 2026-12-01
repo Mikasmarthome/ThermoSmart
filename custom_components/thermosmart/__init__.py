@@ -16,6 +16,7 @@ Modulstruktur:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 
@@ -185,6 +186,32 @@ def _validate_sensors(hass: HomeAssistant, cfg: dict) -> None:
                 )
 
 
+# Upper bound for the Learning flush during entry unload. Home Assistant bounds
+# its own shutdown stages but not the unload of a single entry.
+LEARNING_UNLOAD_TIMEOUT_SECONDS: float = 30
+_UNFINISHED_UNLOADS = "unfinished_learning_unloads"
+
+
+async def _async_unload_learning(hass: HomeAssistant, entry_id: str, shadow) -> None:
+    """Flush and unload Learning without letting storage block the entry forever.
+
+    A write that is still running is never cancelled (the storage thread would
+    keep going and a later write could overlap it). It is left to finish, and
+    until it has, a new runtime for this zone must not write.
+    """
+    task = hass.async_create_task(shadow.async_unload())
+    done, _ = await asyncio.wait({task}, timeout=LEARNING_UNLOAD_TIMEOUT_SECONDS)
+    if done:
+        task.result()
+        return
+    hass.data[DOMAIN].setdefault(_UNFINISHED_UNLOADS, {})[entry_id] = task
+    _LOGGER.warning(
+        "ThermoSmart: Learning data not confirmed saved after %s s; "
+        "unload continues and the write keeps running",
+        LEARNING_UNLOAD_TIMEOUT_SECONDS,
+    )
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})
     cfg = {**entry.data, **entry.options}
@@ -279,6 +306,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             clock=coordinator._clock,
             mode=LearningRuntimeMode.CONTROL,
         )
+        previous = hass.data[DOMAIN].get(_UNFINISHED_UNLOADS, {}).get(entry.entry_id)
+        if previous is not None and not previous.done():
+            learning_shadow.block_all_persistence("previous_write_pending")
         await learning_shadow.async_setup()
         coordinator.attach_learning_shadow(learning_shadow)
         entry_store["learning_shadow"] = learning_shadow
@@ -355,7 +385,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # flush + unload the Learning learning runtime (guarded)
         if learning_shadow := entry_data.get("learning_shadow"):
             try:
-                await learning_shadow.async_unload()
+                await _async_unload_learning(hass, entry.entry_id, learning_shadow)
             except Exception:  # never block unload on learning
                 pass
 

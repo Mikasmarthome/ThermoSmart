@@ -9,8 +9,12 @@ from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .const import DOMAIN, VERSION, DOMAIN_GLOBAL_VACATION, DOMAIN_GLOBAL_DEBUG
+from .const import (
+    DOMAIN, VERSION, DOMAIN_GLOBAL_VACATION, DOMAIN_GLOBAL_DEBUG,
+    HEATING_MODE_VACATION,
+)
 from .coordinator import ThermoSmartCoordinator, async_apply_to_all_zones
+from .global_entities import async_host_global_entity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,23 +40,16 @@ async def async_setup_entry(
         ThermoSmartLearningSwitch(coordinator, entry),
     ]
 
-    # Backward-Compat: globaler Urlaubsschalter an die erste Zone anhängen wenn kein System-Entry
-    has_system = any(
-        e.data.get("entry_type") == "system"
-        for e in hass.config_entries.async_entries(DOMAIN)
-    )
-    if not has_system and "global_switches_created" not in hass.data[DOMAIN]:
-        hass.data[DOMAIN]["global_switches_created"] = True
-        entities.append(ThermoSmartGlobalVacationSwitch(hass, entry))
-
-        @callback
-        def _release_ownership() -> None:
-            hass.data[DOMAIN].pop("global_switches_created", None)
-
-        # Release ownership with the entry, so a reload recreates the switch.
-        entry.async_on_unload(_release_ownership)
-
     async_add_entities(entities)
+
+    # Backward-Compat: globaler Urlaubsschalter an eine Zone anhängen wenn kein System-Entry
+    async_host_global_entity(
+        hass, entry, async_add_entities, "global_switches_created",
+        lambda: ThermoSmartGlobalVacationSwitch(
+            hass, entry,
+            session_value=hass.data[DOMAIN].get("global_vacation_override"),
+        ),
+    )
 
 
 def _device_info(entry: ConfigEntry) -> DeviceInfo:
@@ -175,23 +172,33 @@ class ThermoSmartGlobalVacationSwitch(SwitchEntity, RestoreEntity):
     _attr_icon = "mdi:airplane"
     _attr_unique_id = DOMAIN_GLOBAL_VACATION
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry):
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry,
+                 session_value: bool | None = None):
         self._hass = hass
         self._attr_device_info = _global_device_info()
+        self._session_value = session_value
         self._is_on = False
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         last = await self.async_get_last_state()
-        self._is_on = last is not None and last.state == "on"
+        if self._session_value is not None:
+            self._is_on = self._session_value
+        else:
+            self._is_on = last is not None and last.state == "on"
         # Store for coordinators that load after this entity (race condition fix)
         self._hass.data[DOMAIN]["global_vacation_override"] = self._is_on
         if self._is_on:
-            await self._async_apply(True)
+            zones = _all_coordinators(self._hass)
+            if self._session_value is not None:
+                # Recreated while running: apply only where the mode is missing,
+                # because applying it again discards a manual override.
+                zones = [z for z in zones if z._mode != HEATING_MODE_VACATION]
+            await self._async_apply(True, zones)
 
-    async def _async_apply(self, active: bool) -> None:
+    async def _async_apply(self, active: bool, zones=None) -> None:
         await async_apply_to_all_zones(
-            _all_coordinators(self._hass),
+            _all_coordinators(self._hass) if zones is None else zones,
             lambda coord: coord.set_vacation_override(active),
         )
 

@@ -116,6 +116,8 @@ class _VersionedStore:
             raise StoreVersionError(
                 f"store '{key_for_error}' schema version {found} != expected {self._version}"
             )
+        if raw.get("data") is None:
+            raise StoreError(f"store '{key_for_error}' has no data")
         return raw.get("data")
 
     async def load(self) -> Optional[Any]:

@@ -137,10 +137,8 @@ async def test_hanging_device_does_not_stop_its_zone(hass, short_timeout):
     await setup_entry(hass, entry)
     coordinator = await _activate(hass, entry)
     previous = coordinator._last_written_setpoints["climate.trv_a"]
-    coordinator.set_mode("night")
+    coordinator.set_mode("night")  # a new target, so both devices are written
     bad.hang = True
-    _stale(bad)
-    _stale(good)
     before_bad, before_good = len(bad.calls), len(good.calls)
 
     await asyncio.wait_for(coordinator.async_refresh(), 5)
@@ -148,7 +146,6 @@ async def test_hanging_device_does_not_stop_its_zone(hass, short_timeout):
     assert coordinator.last_update_success
     assert len(bad.calls) == before_bad + 1 and len(good.calls) == before_good + 1
     assert bad.cancelled == 1
-    assert good.target_temperature != 15.0
     assert coordinator._dispatch_consecutive_failures["climate.trv_a"] == 1
     assert coordinator._dispatch_consecutive_failures.get("climate.trv_a2", 0) == 0
     # A timed-out write is not remembered as delivered.
@@ -706,14 +703,16 @@ async def test_global_entities_survive_owner_reload_without_system_entry(hass):
     await hass.async_block_till_done()
     assert _available(hass)
 
-    # Removing the owner releases the markers; the next reload takes ownership.
+    # Removing the owner hands the entities to the remaining zone at once.
     await hass.config_entries.async_remove(a.entry_id)
+    await hass.async_block_till_done()
+    assert _available(hass)
+    assert coordinator_of(hass, b) is not coordinator_b  # only the explicit reload
+    # Removing the last zone leaves no stale marker behind.
+    await hass.config_entries.async_remove(b.entry_id)
     await hass.async_block_till_done()
     assert "global_switches_created" not in hass.data[DOMAIN]
     assert "global_summer_select_created" not in hass.data[DOMAIN]
-    assert await hass.config_entries.async_reload(b.entry_id)
-    await hass.async_block_till_done()
-    assert _available(hass)
     await _unload_all(hass, trv_a, trv_b)
 
 

@@ -543,6 +543,9 @@ class LearningShadowController:
                 return
             raw_entries = raw.get("episodes") if isinstance(raw, Mapping) else None
             if not isinstance(raw_entries, Mapping):
+                # Readable but not an episode store: keep the original untouched.
+                self._episode_last_error = "invalid_structure"
+                self._episode_store_blocked = True
                 return
             from ..storage.episode_serialization import deserialize_episode
             rebuilt: dict = {}
@@ -569,7 +572,8 @@ class LearningShadowController:
         if self._episode_store_blocked:
             # PBH1 (L2): a failed read preserves the original — never overwrite it with the
             # (near-empty) in-memory buffer this session.
-            self._episode_last_error = "writes_blocked:load_failed"
+            if self._episode_last_error != "invalid_structure":
+                self._episode_last_error = "writes_blocked:load_failed"
             return
         try:
             from datetime import datetime
@@ -846,7 +850,11 @@ class LearningShadowController:
                 raise
             if raw is not None:
                 raw_entries = raw.get("events") if isinstance(raw, Mapping) else None
-                if isinstance(raw_entries, Mapping):
+                if not isinstance(raw_entries, Mapping):
+                    # Readable but not an event store: keep the original untouched.
+                    self._support_events_store_blocked = True
+                    raise ValueError("invalid_structure")
+                else:
                     from ..storage.support_event_serialization import deserialize_support_event
                     rebuilt: dict = {}
                     for eid, entry in raw_entries.items():
@@ -909,7 +917,8 @@ class LearningShadowController:
         if self._support_events_store_blocked:
             # PBH1 (L2): a failed read preserves the original — never overwrite it (even on a
             # forced unload/shutdown flush) with the near-empty in-memory buffer this session.
-            self._support_critical_events_last_error = "writes_blocked:load_failed"
+            if self._support_critical_events_last_error != "invalid_structure":
+                self._support_critical_events_last_error = "writes_blocked:load_failed"
             return
         if not force and not self._save_debounce_elapsed(
                 self._support_critical_events_first_dirty_ts):
@@ -1151,6 +1160,9 @@ class LearningShadowController:
                 return
             raw_entries = raw.get("buckets") if isinstance(raw, Mapping) else None
             if not isinstance(raw_entries, Mapping):
+                # Readable but not a research store: keep the original untouched.
+                self._research_daily_last_error = "invalid_structure"
+                self._research_store_blocked = True
                 return
             from ..storage.research_daily_serialization import deserialize_research_daily_bucket
             rebuilt: dict = {}
@@ -1182,7 +1194,8 @@ class LearningShadowController:
         if self._research_store_blocked:
             # PBH1 (L2): a failed read preserves the original — never overwrite it (even on a
             # forced flush) with the near-empty in-memory buffer this session.
-            self._research_daily_last_error = "writes_blocked:load_failed"
+            if self._research_daily_last_error != "invalid_structure":
+                self._research_daily_last_error = "writes_blocked:load_failed"
             return
         if not force and not self._save_debounce_elapsed(self._research_daily_first_dirty_ts):
             return
@@ -3541,6 +3554,13 @@ class LearningShadowController:
             await self._runtime.async_flush()
         except Exception as err:
             self._record_error("flush", err)
+
+    def block_all_persistence(self, reason: str) -> None:
+        """Run without writing any Learning store for the rest of this session."""
+        self._runtime._block_writes(reason)
+        self._episode_store_blocked = True
+        self._support_events_store_blocked = True
+        self._research_store_blocked = True
 
     async def async_unload(self) -> None:
         self._enabled = False

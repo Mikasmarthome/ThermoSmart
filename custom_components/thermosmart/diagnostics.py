@@ -105,6 +105,10 @@ async def _zone_diagnostics(
         runtime_state = {
             "active_control": getattr(coord, "_active_control", None),
             "learning_enabled": coord._learning_mode_enabled(coord.zone_cfg),
+            # Training and learned influence need BOTH switches; this is the actual state.
+            "learning_effective": coord._learning_effective(),
+            # Result of returning the devices when Active Control was switched off.
+            "handover": coord.handover_snapshot() or {"status": "none"},
             "current_mode": getattr(coord, "_mode", None),
             "confidence": round(
                 float(((coord.data or {}).get("learning_confidence") or 0.0)), 3

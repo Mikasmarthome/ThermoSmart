@@ -11,7 +11,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
-from .device_commands import async_device_command, is_shutting_down
+from .device_commands import async_device_command, is_dispatch_revoked, is_shutting_down
 from .device_profiles import DeviceProfile, get_profile, SETPOINT_HVAC_FIRST
 from .temperature_units import (
     finite_float,
@@ -428,7 +428,7 @@ class TRVControlMixin:
                 "ThermoSmart Watchdog '%s': %s ist im Modus '%s' → erzwinge 'heat'",
                 self.zone_name, entity_id, state.state,
             )
-            if is_shutting_down(self):
+            if is_dispatch_revoked(self):
                 return
             await self.hass.services.async_call(
                 "climate", "set_hvac_mode",
@@ -580,7 +580,7 @@ class TRVControlMixin:
                 "ThermoSmart '%s': TRV-Kalibrierung %s → %.1f°C (Raum=%.1f°C, TRV=%.1f°C)",
                 self.zone_name, cal_entity, clamped, room_temp, trv_temp,
             )
-            if is_shutting_down(self):
+            if is_dispatch_revoked(self):
                 return
             self.hass.async_create_task(self.hass.services.async_call(
                 "number", "set_value",
@@ -594,7 +594,7 @@ class TRVControlMixin:
         """TRV-interne Logiken deaktivieren die mit ThermoSmart konkurrieren."""
         manual = cfg.get(CONF_QUIRK_ENTITIES, [])
         quirk_entities = list(dict.fromkeys(manual + self._auto_quirk_entities))
-        if not quirk_entities or is_shutting_down(self):
+        if not quirk_entities or is_dispatch_revoked(self):
             return
         tasks = []
         for entity_id in quirk_entities:
@@ -999,7 +999,7 @@ class TRVControlMixin:
         target_pct = max(0, min(100, round(duty_cycle)))
 
         for climate_id in cfg.get("climate_entities", []):
-            if is_shutting_down(self):
+            if is_dispatch_revoked(self):
                 break
             valve_entity = valve_map.get(climate_id)
             if not valve_entity:
@@ -1044,6 +1044,8 @@ class TRVControlMixin:
                 except Exception:
                     pass  # bump is a transient motor-unstick; not tracked in stats
                 await asyncio.sleep(TPI_VALVE_BUMP_DELAY)
+                # A switch change does not end the move here: it would leave the valve
+                # wider open than before. The closing half of a started move is sent.
                 if is_shutting_down(self):
                     break
 
@@ -1161,8 +1163,9 @@ class TRVControlMixin:
                 "ThermoSmart '%s': TRVZB external_temperature_input → %.1f°C (%s)",
                 self.zone_name, clamped, ext_entity,
             )
-            if is_shutting_down(self):
+            if is_dispatch_revoked(self):
                 return
+            self._external_temp_written.add(climate_id)
             self.hass.async_create_task(
                 self.hass.services.async_call(
                     "number", "set_value",
@@ -1210,6 +1213,10 @@ class TRVControlMixin:
             and st.state not in ("unavailable", "unknown", "None")
             for sid in temp_sensors
         )
+
+        # While a handover is pending it owns the release (awaited, with confirmation).
+        if (self._handover or {}).get("status") == "pending":
+            return
 
         # Effective active state: exclude summer mode (no heating, temp source irrelevant)
         is_summer = recommendation.get("is_summer", False)
@@ -1322,7 +1329,7 @@ class TRVControlMixin:
             "ThermoSmart '%s': temperature_sensor %s → '%s' (TRV: %s)",
             self.zone_name, select_entity, option, climate_id,
         )
-        if is_shutting_down(self):
+        if is_dispatch_revoked(self):
             return
         self.hass.async_create_task(
             self.hass.services.async_call(

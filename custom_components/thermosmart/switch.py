@@ -101,12 +101,12 @@ class ThermoSmartActiveSwitch(SwitchEntity, RestoreEntity):
     async def async_turn_on(self, **kwargs) -> None:
         self._coordinator.set_active_control(True)
         self.async_write_ha_state()
-        await self._coordinator.async_request_refresh()
+        await self._coordinator.async_refresh_after_change()
 
     async def async_turn_off(self, **kwargs) -> None:
         self._coordinator.set_active_control(False)
         self.async_write_ha_state()
-        await self._coordinator.async_request_refresh()
+        await self._coordinator.async_refresh_after_change()
 
 
 class ThermoSmartLearningSwitch(SwitchEntity, RestoreEntity):
@@ -137,13 +137,13 @@ class ThermoSmartLearningSwitch(SwitchEntity, RestoreEntity):
         self._is_on = True
         self.async_write_ha_state()
         self._coordinator.set_learning_switch(True)
-        await self._coordinator.async_request_refresh()
+        await self._coordinator.async_refresh_after_change()
 
     async def async_turn_off(self, **kwargs) -> None:
         self._is_on = False
         self.async_write_ha_state()
         self._coordinator.set_learning_switch(False)
-        await self._coordinator.async_request_refresh()
+        await self._coordinator.async_refresh_after_change()
 
 
 # ── Globale Schalter (domain-weit, steuern alle Zonen) ───────────────────────

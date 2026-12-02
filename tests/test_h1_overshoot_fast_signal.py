@@ -200,7 +200,7 @@ class TestExternalTempWriteUsesFastSignal:
         coord._device_profiles = {}
         # Device currently holds 18.0 (diff vs fast 21.4 > 0.5 → a write occurs).
         set_hass_states(coord, {"number.ext": make_state(18.0, {"unit_of_measurement": "°C"})})
-        rec = {"fast_room_temp": 21.4, "current_temp": 19.0}
+        rec = {"fast_room_temp": 21.4, "current_temp": 19.0, "room_reference_available": True}
         await coord._async_write_external_temp(_CFG, rec)
         assert coord.hass.services.async_call.called
         _args, _kwargs = coord.hass.services.async_call.call_args
@@ -215,7 +215,7 @@ class TestExternalTempWriteUsesFastSignal:
         coord._auto_ext_temp_map = {_TRV: "number.ext"}
         coord._device_profiles = {}
         set_hass_states(coord, {"number.ext": make_state(18.0, {"unit_of_measurement": "°C"})})
-        rec = {"fast_room_temp": None, "current_temp": 20.6}
+        rec = {"fast_room_temp": None, "current_temp": 20.6, "room_reference_available": True}
         await coord._async_write_external_temp(_CFG, rec)
         _args, _kwargs = coord.hass.services.async_call.call_args
         assert float(_args[2]["value"]) == 20.6

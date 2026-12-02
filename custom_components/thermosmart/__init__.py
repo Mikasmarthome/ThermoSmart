@@ -307,8 +307,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             mode=LearningRuntimeMode.CONTROL,
         )
         previous = hass.data[DOMAIN].get(_UNFINISHED_UNLOADS, {}).get(entry.entry_id)
-        from .learning.runtime.write_guard import in_flight_keys
+        from .learning.runtime.write_guard import in_flight_keys, reopen_keys
         from .learning.storage.naming import zone_segment as _segment
+        # A zone re-created with the id of a removed one may write again (unless a write
+        # of the removed zone is still running; then its keys stay closed).
+        reopen_keys(hass, entry.entry_id, _segment(entry.entry_id))
         if (previous is not None and not previous.done()) or in_flight_keys(
                 hass, entry.entry_id, _segment(entry.entry_id)):
             # An earlier session's write to one of this zone's stores is still running:

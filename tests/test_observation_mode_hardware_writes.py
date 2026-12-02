@@ -43,7 +43,7 @@ class TestExternalTemperatureInputGating:
     async def test_observation_mode_writes_nothing(self):
         coord = _coordinator_with_ext_temp(active_control=False)
 
-        await coord._async_write_external_temp(coord.zone_cfg, {"current_temp": 21.3})
+        await coord._async_write_external_temp(coord.zone_cfg, {"current_temp": 21.3, "room_reference_available": True})
 
         coord.hass.services.async_call.assert_not_called()
         coord.hass.async_create_task.assert_not_called()
@@ -51,7 +51,7 @@ class TestExternalTemperatureInputGating:
     async def test_active_control_still_writes_the_room_temperature(self):
         coord = _coordinator_with_ext_temp(active_control=True)
 
-        await coord._async_write_external_temp(coord.zone_cfg, {"current_temp": 21.3})
+        await coord._async_write_external_temp(coord.zone_cfg, {"current_temp": 21.3, "room_reference_available": True})
 
         coord.hass.services.async_call.assert_called_once_with(
             "number", "set_value",
@@ -61,11 +61,11 @@ class TestExternalTemperatureInputGating:
 
     async def test_switching_active_control_off_stops_the_writes(self):
         coord = _coordinator_with_ext_temp(active_control=True)
-        await coord._async_write_external_temp(coord.zone_cfg, {"current_temp": 21.3})
+        await coord._async_write_external_temp(coord.zone_cfg, {"current_temp": 21.3, "room_reference_available": True})
         assert coord.hass.services.async_call.call_count == 1
 
         coord.set_active_control(False)
-        await coord._async_write_external_temp(coord.zone_cfg, {"current_temp": 24.0})
+        await coord._async_write_external_temp(coord.zone_cfg, {"current_temp": 24.0, "room_reference_available": True})
 
         assert coord.hass.services.async_call.call_count == 1
 

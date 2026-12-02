@@ -55,12 +55,14 @@ class SaveStatus(Enum):
 
 
 class _Slot:
-    __slots__ = ("task", "closed", "store", "scope")
+    __slots__ = ("task", "closed", "store", "scope", "stop_store")
 
     def __init__(self, scope: "_Scope") -> None:
         self.task: Optional[asyncio.Future] = None
         self.closed = False
         self.store: Any = None
+        # The ONE Store object that holds this key's data for Home Assistant's final write.
+        self.stop_store: Any = None
         self.scope = scope
 
 
@@ -176,6 +178,14 @@ async def guarded_save(
         if slot.task is not None and not slot.task.done():
             return SaveStatus.QUEUED
     stopping = _is_stopping(hass)
+    if stopping:
+        # While stopping, Store.async_save only keeps the data for the final-write stage,
+        # and every Store OBJECT writes its own copy then - concurrently, in no defined
+        # order. The Learning code builds a new Store object per save, so route every
+        # deferred save of this key through one object: its latest data is written once.
+        if slot.stop_store is None:
+            slot.stop_store = store
+        store = slot.stop_store
     slot.store = store
     task = asyncio.ensure_future(store.async_save(data))
     slot.task = task
@@ -187,6 +197,26 @@ async def guarded_save(
         return SaveStatus.UNCONFIRMED
     task.result()
     return SaveStatus.DEFERRED if stopping else SaveStatus.COMPLETED
+
+
+def reopen_keys(hass: Any, *tokens: str) -> bool:
+    """Allow writes again for a zone that is (re)created with the same id.
+
+    Not while a write of the removed zone is still running: its late cleanup must not
+    meet newer data, so the keys stay closed (writes are dropped) until it has ended.
+    Returns True when the keys are open.
+    """
+    scope = _scope(hass)
+    for key, slot in scope.slots.items():
+        if (slot.task is not None and not slot.task.done()
+                and any(token and token in key for token in tokens)):
+            return False
+    for token in tokens:
+        scope.closed_tokens.discard(token)
+    for key, slot in scope.slots.items():
+        if any(token and token in key for token in tokens):
+            slot.closed = False
+    return True
 
 
 def close_keys(hass: Any, *tokens: str) -> list[str]:

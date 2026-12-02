@@ -150,6 +150,23 @@ SEASON_HOURS = 72         # Stunden die der Schwellwert überschritten sein muss
 NOISE_FILTER_SPIKE_THRESHOLD = 4.0  # °C – Abweichung > Wert vom EMA → Messung ignorieren
 NOISE_FILTER_EMA_ALPHA = 0.2        # EMA-Glättungsfaktor (kleiner = träger/stabiler)
 
+# PBH3 (F1) sensor recovery. A reading more than NOISE_FILTER_SPIKE_THRESHOLD away from
+# the sensor's filter baseline is rejected as a spike. Without a way back, a wrong first
+# value or a long outage would reject every valid reading for ever. A rejected value
+# becomes a CANDIDATE; the baseline is re-seeded only on mutually consistent evidence:
+#   * at least SENSOR_RECOVERY_MIN_REPORTS independent reports (distinct HA last_reported
+#     timestamps - repeated coordinator reads of one state count once) that agree within
+#     SENSOR_RECOVERY_SPREAD_C, or
+#   * a change-only sensor whose single new value stays unchanged for
+#     SENSOR_RECOVERY_HOLD_S (it will not report again until the room changes).
+# In a multi-sensor zone the candidate must also agree (within twice the spike threshold)
+# with the other sensors' baselines. A sensor missing for SENSOR_STALE_GAP_S has no
+# trustworthy baseline any more and is seeded again like a new sensor.
+SENSOR_RECOVERY_MIN_REPORTS = 3
+SENSOR_RECOVERY_SPREAD_C = 1.0
+SENSOR_RECOVERY_HOLD_S = 600
+SENSOR_STALE_GAP_S = 1800
+
 # H1-P1 near-target boost hysteresis (°C).
 # Once positive boost is suppressed because the validated FAST room signal has
 # reached the effective target, it stays suppressed until the fast signal falls

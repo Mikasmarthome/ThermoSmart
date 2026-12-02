@@ -23,6 +23,9 @@ FRESHNESS_GRACE_DAYS = 14.0
 FRESHNESS_FLOOR_DAYS = 90.0
 FRESHNESS_FLOOR = 0.45
 STALE_THRESHOLD = 0.70
+# PBH4 L7: a model timestamp this far ahead of "now" is clock skew (tolerated, age 0); further
+# ahead it is invalid evidence (clock jump / corrupt data) and never counts as fresh.
+FUTURE_SKEW_TOLERANCE_S = 300.0
 
 
 def is_finite(x) -> bool:
@@ -204,6 +207,54 @@ def quarantine_buckets(raw_buckets, bucket_from, *, max_band: int, max_rate: flo
     return loaded, quarantine
 
 
+@dataclass(frozen=True)
+class FreshnessAssessment:
+    """Distinct from maturity (how much evidence) and confidence (how consistent):
+    freshness = how recently the evidence was confirmed; ``applicable`` = whether that is
+    good enough for the evidence to DRIVE ACTIVE CONTROL.
+
+    ``reason``: "fresh" | "aging" (decaying, still applicable) | "stale" (below the model's own
+    STALE_THRESHOLD) | "future" | "invalid" | "missing". Only fresh/aging are applicable. The
+    stored data is never touched; a new valid observation updates ``last_update_ts`` and the
+    evidence is applicable again.
+    """
+
+    freshness: float
+    status: Optional[str]
+    applicable: bool
+    reason: str
+
+
+def assess_freshness(now: Optional[str], last_update_ts: Optional[str]) -> FreshnessAssessment:
+    """Evaluate evidence age. ``now`` is the caller's injected-clock ISO timestamp."""
+    if last_update_ts is None:
+        return FreshnessAssessment(1.0, None, False, "missing")
+    if now is None:
+        return FreshnessAssessment(1.0, None, False, "invalid")
+    try:
+        now_dt = datetime.fromisoformat(now)
+        last_dt = datetime.fromisoformat(last_update_ts)
+        age_s = (now_dt - last_dt).total_seconds()
+    except (TypeError, ValueError, OverflowError):  # incl. naive-vs-aware mix
+        return FreshnessAssessment(FRESHNESS_FLOOR, "stale", False, "invalid")
+    if not math.isfinite(age_s):
+        return FreshnessAssessment(FRESHNESS_FLOOR, "stale", False, "invalid")
+    if age_s < -FUTURE_SKEW_TOLERANCE_S:
+        return FreshnessAssessment(FRESHNESS_FLOOR, "stale", False, "future")
+    age_days = max(0.0, age_s) / 86400.0
+    if age_days <= FRESHNESS_GRACE_DAYS:
+        return FreshnessAssessment(1.0, None, True, "fresh")
+    if age_days >= FRESHNESS_FLOOR_DAYS:
+        freshness = FRESHNESS_FLOOR
+    else:
+        span = FRESHNESS_FLOOR_DAYS - FRESHNESS_GRACE_DAYS
+        freshness = 1.0 - ((age_days - FRESHNESS_GRACE_DAYS) / span) * (1.0 - FRESHNESS_FLOOR)
+    freshness = clamp(freshness, FRESHNESS_FLOOR, 1.0)
+    if freshness < STALE_THRESHOLD:
+        return FreshnessAssessment(freshness, "stale", False, "stale")
+    return FreshnessAssessment(freshness, None, True, "aging")
+
+
 def freshness_from_age(
     now: Optional[str], last_update_ts: Optional[str],
 ) -> tuple[float, Optional[str]]:
@@ -221,20 +272,9 @@ def freshness_from_age(
     """
     if now is None or last_update_ts is None:
         return 1.0, None
-    try:
-        now_dt = datetime.fromisoformat(now)
-        last_dt = datetime.fromisoformat(last_update_ts)
-    except (TypeError, ValueError):
-        return 1.0, None
-    age_days = (now_dt - last_dt).total_seconds() / 86400.0
-    if age_days <= FRESHNESS_GRACE_DAYS:
-        freshness = 1.0
-    elif age_days >= FRESHNESS_FLOOR_DAYS:
-        freshness = FRESHNESS_FLOOR
-    else:
-        span = FRESHNESS_FLOOR_DAYS - FRESHNESS_GRACE_DAYS
-        frac = (age_days - FRESHNESS_GRACE_DAYS) / span
-        freshness = 1.0 - frac * (1.0 - FRESHNESS_FLOOR)
-    freshness = clamp(freshness, FRESHNESS_FLOOR, 1.0)
-    status = "stale" if freshness < STALE_THRESHOLD else None
-    return freshness, status
+    # PBH4 L7: a PRESENT but invalid or far-future timestamp is no longer read as "fresh"
+    # (it used to: negative age <= grace, and a naive/aware mix raised). Missing stays
+    # (1.0, None) as documented above; applicability of missing evidence is decided by
+    # ``assess_freshness`` at the control consumer, not by this confidence helper.
+    a = assess_freshness(now, last_update_ts)
+    return a.freshness, a.status

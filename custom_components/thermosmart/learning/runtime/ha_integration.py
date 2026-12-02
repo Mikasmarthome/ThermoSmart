@@ -452,6 +452,8 @@ class LearningShadowController:
         # Cache: schedule target time from last observe_safe call (one cycle lag is acceptable
         # for deescalation checks — TPI sufficiency uses this to compute remaining_time_to_target).
         self._last_comfort_time_utc: Optional[str] = None
+        # PBH4 L7: last freshness-gate verdict per model key (diagnostics only).
+        self._freshness_gate: dict = {}
         # Context snapshot at boost-apply time: compared each cycle to detect schedule transitions.
         # A change in comfort_time (same target, new period) triggers a hard schedule_change release.
         self._boost_applied_comfort_time_utc: Optional[str] = None
@@ -490,6 +492,45 @@ class LearningShadowController:
         # Load persisted research daily buckets (non-fatal)
         await self._async_load_research_daily_safe()
         return setup_ok
+
+    def note_schedule_event_safe(self, comfort_time_utc: Optional[str]) -> None:
+        """PBH4 F2: record THIS cycle's upcoming-comfort-event identity (UTC ISO, or None
+        inside comfort / schedule disabled) BEFORE the boost authority runs.
+
+        Previously the identity was only cached by ``observe_safe`` AFTER the boost decision,
+        so a boost applied in cycle N recorded cycle N-1's identity as its context and the
+        next cycle read the (correct) identity as a "schedule change". Never raises."""
+        try:
+            self._last_comfort_time_utc = comfort_time_utc
+        except Exception:
+            pass
+
+    def _schedule_context_changed(self) -> bool:
+        """True when the schedule event a boost was applied under no longer applies.
+
+        * identical identity (or none on both sides): unchanged
+        * identity replaced by a different one (schedule edit / timezone change / a
+          different event): changed
+        * identity disappeared: a normally REACHED event (``now >= applied identity``) is
+          the boundary of the comfort window, not a change — the context is adopted and the
+          boost keeps its own target/overshoot/timeout releases. A vanished event that was
+          NOT reached (schedule edited/disabled) is a change.
+        """
+        applied = self._boost_applied_comfort_time_utc
+        last = self._last_comfort_time_utc
+        if applied == last:
+            return False
+        if applied is not None and last is None:
+            try:
+                from datetime import datetime
+                ev = datetime.fromisoformat(applied.replace("Z", "+00:00"))
+                now = datetime.fromisoformat(self._utcnow_iso().replace("Z", "+00:00"))
+                if now >= ev:
+                    self._boost_applied_comfort_time_utc = None
+                    return False
+            except Exception:
+                pass
+        return True
 
     def observe_safe(self, recommendation: Mapping[str, Any], *,
                      weather: Optional[Mapping[str, Any]] = None,
@@ -1339,6 +1380,32 @@ class LearningShadowController:
     def control_enabled(self) -> bool:
         return self._enabled and self._runtime.control_enabled
 
+    def evidence_applicable(self, model_key: str) -> tuple:
+        """PBH4 L7 control gate: may ``model_key``'s learned evidence DRIVE ACTIVE CONTROL now?
+
+        Returns ``(applicable, reason)``. Applicable only when the model's own
+        ``last_update_ts`` is valid, not in the future and not past the model's STALE
+        threshold (``models.base.assess_freshness``). Missing/invalid/future/stale evidence is
+        NOT applied: the caller falls back to the deterministic path. The stored model is not
+        modified; a new valid observation makes it applicable again. Fails closed. The result
+        is also recorded for diagnostics (``freshness_gate_snapshot``). Never raises."""
+        try:
+            from ..models.base import assess_freshness
+            zr = self._runtime._zone(self._zone)
+            model = zr.orchestrator.models.get(model_key)
+            ts = getattr(getattr(model, "_state", None), "last_update_ts", None)
+            a = assess_freshness(self._utcnow_iso(), ts)
+            self._freshness_gate[model_key] = a.reason
+            return a.applicable, a.reason
+        except Exception as err:
+            self._record_error("freshness_gate", err)
+            self._freshness_gate[model_key] = "error"
+            return False, "error"
+
+    def freshness_gate_snapshot(self) -> dict:
+        """Last gate verdict per model (``fresh``/``aging`` applied; others fell back)."""
+        return dict(self._freshness_gate)
+
     def _boost_model(self):
         """Return the BoostModel for this zone, or None if unavailable."""
         try:
@@ -1648,9 +1715,15 @@ class LearningShadowController:
                 _bm_tc = self._boost_model()
                 if _bm_tc is not None and _bm_tc._state.lifecycle_base_target_c is not None:
                     if abs(float(_bm_tc._state.lifecycle_base_target_c) - float(target)) > 0.1:
-                        self._release_boost_lifecycle_safe("target_change")
-                        recommendation["_boost_rejection_reason"] = "target_change"
-                        return
+                        from ..models.boost import BoostLifecycle as _BL
+                        if _bm_tc._state.lifecycle in (_BL.APPLIED, _BL.ACTIVE):
+                            self._release_boost_lifecycle_safe("target_change")
+                            recommendation["_boost_rejection_reason"] = "target_change"
+                            return
+                        # PBH4 F3: the episode already ended (released/failed). Its old target is
+                        # stale context, not a live boost to terminate — forget it and evaluate
+                        # the new target normally in this same cycle.
+                        _bm_tc.clear_stale_target_context()
             except Exception:
                 pass
             # Hard release: schedule/comfort-time context changed with target unchanged.
@@ -1665,12 +1738,10 @@ class LearningShadowController:
                                else str(_bm_ctx._state.lifecycle))
                     if _lc_ctx in ("applied", "active"):
                         # At least one side must be non-None (both None = no schedule, no change)
-                        if (self._boost_applied_comfort_time_utc is not None
-                                or self._last_comfort_time_utc is not None):
-                            if self._last_comfort_time_utc != self._boost_applied_comfort_time_utc:
-                                self._release_boost_lifecycle_safe("schedule_change")
-                                recommendation["_boost_rejection_reason"] = "schedule_change"
-                                return
+                        if self._schedule_context_changed():
+                            self._release_boost_lifecycle_safe("schedule_change")
+                            recommendation["_boost_rejection_reason"] = "schedule_change"
+                            return
             except Exception:
                 pass
             # Release on lifecycle timeout (max_boost_duration_s elapsed)
@@ -1728,11 +1799,19 @@ class LearningShadowController:
                         "released_afterheat_sufficient",
                     })
                     _SOFT_DEESC = frozenset({"released_tpi_sufficient"})
-                    if _slc in _HARD_DEESC:
+                    # PBH4 F3: a (hard or soft) de-escalation is a TRANSITION that ends once the
+                    # offset is removed. The released state used to short-circuit every later
+                    # cycle ("deescalation_*" forever), so one early release blocked ALL future
+                    # boost until restart. Once nothing is left to remove the episode is over
+                    # (its completed-episode binding still blocks a same-episode re-boost) and
+                    # evaluation continues normally for the next episode.
+                    _off_left = float(_bm_soft._state.applied_offset_c or 0.0)
+                    if _slc in _HARD_DEESC and _off_left > 0.0:
+                        _bm_soft.update_deescalation_offset(0.0)
                         recommendation["_boost_rejection_reason"] = "deescalation_hard"
                         return  # hard: boost fully removed in this cycle, no step-down
-                    if _slc in _SOFT_DEESC:
-                        _cur_off = _bm_soft._state.applied_offset_c or 0.0
+                    if _slc in _SOFT_DEESC and _off_left > 0.0:
+                        _cur_off = _off_left
                         _step = getattr(_bm_soft._params, "deescalation_soft_step_c", 0.5)
                         _new_off = max(0.0, _cur_off - _step)
                         if _new_off > 0.0:
@@ -1743,6 +1822,7 @@ class LearningShadowController:
                             recommendation["_boost_applied_c"] = _new_off
                             recommendation["learning_boost_adjusted"] = True
                         else:
+                            _bm_soft.update_deescalation_offset(0.0)
                             recommendation["_boost_rejection_reason"] = "deescalation_soft"
                         return  # no further boost during soft deescalation
             except Exception as err:
@@ -2571,6 +2651,8 @@ class LearningShadowController:
             trust_pred = preds.get(PredictionType.FORECAST_TRUST)
             if trust_pred is not None and getattr(trust_pred, "fallback_used", True):
                 return 0.0, "cold_start"
+            if trust_pred is not None and not self.evidence_applicable("forecast")[0]:  # PBH4 L7
+                return 0.0, "stale"
             value, read_status = validated_prediction_read(
                 preds,
                 "forecast_trust",
@@ -2599,6 +2681,8 @@ class LearningShadowController:
             preds = getattr(zr, "last_predictions", {}) or {}
             bias_pred = preds.get(PredictionType.FORECAST_BIAS)
             if bias_pred is not None and getattr(bias_pred, "fallback_used", True):
+                return 0.0
+            if bias_pred is not None and not self.evidence_applicable("forecast")[0]:  # PBH4 L7
                 return 0.0
             value, status = validated_prediction_read(
                 preds,
@@ -2732,6 +2816,8 @@ class LearningShadowController:
             confidence = float(getattr(od_pred, "confidence", 0.0) or 0.0)
             if confidence < self._PREHEAT_MIN_CONFIDENCE:
                 return self._ONSET_DELAY_PRIOR_MIN, "cold_start_prior"
+            if not self.evidence_applicable("onset_delay")[0]:  # PBH4 L7
+                return self._ONSET_DELAY_PRIOR_MIN, "stale_evidence_prior"
             delay = float(od_pred.values.get("onset_delay", self._ONSET_DELAY_PRIOR_MIN) or self._ONSET_DELAY_PRIOR_MIN)
             delay = max(0.0, min(delay, self._ONSET_DELAY_MAX_MIN))
             return round(delay, 1), "valid"
@@ -2804,6 +2890,12 @@ class LearningShadowController:
                 self._cp_abort("general:hr_fallback")
                 return self.compute_deterministic_preheat_baseline(current_temp, comfort_temp)
 
+            # PBH4 L7: stale/future/invalid/missing HeatRate evidence must not drive preheat.
+            _hr_ok, _hr_reason = self.evidence_applicable("heat_rate")
+            if not _hr_ok:
+                self._cp_abort(f"general:evidence_{_hr_reason}")
+                return self.compute_deterministic_preheat_baseline(current_temp, comfort_temp)
+
             if current_temp is None:
                 self._cp_abort("unavailable")
                 return 0.0, "unavailable"
@@ -2833,6 +2925,9 @@ class LearningShadowController:
             )
             afterheat_c = float(
                 af_pred.values.get("expected_overshoot", 0.0) if af_pred else 0.0) or 0.0
+            # PBH4 L7: afterheat shortens the duration — only when its evidence is applicable.
+            if afterheat_c > 0.0 and not self.evidence_applicable("afterheat")[0]:
+                afterheat_c = 0.0
 
             # baseline_min is deterministic (independent of the learned rate); compute it
             # once so the confidence-proportional cap below is identical for the general and

@@ -37,6 +37,7 @@ from custom_components.thermosmart.const import (
 )
 from custom_components.thermosmart.tpi import compute_tpi
 
+from custom_components.thermosmart.learning.clock import FakeClock
 from tests.helpers import make_coordinator, make_state, set_hass_states
 from tests.test_coordinator_integration import _make_testable
 from tests.helpers_ha_runtime import (
@@ -134,12 +135,15 @@ def _seed_adaptive_samples(shadow, *, attribution=0.9, n=4):
     model._state = dataclasses.replace(model._state, recent_samples=samples)
 
 
-async def _mature_boost_coord():
+async def _mature_boost_coord(clock=None):
     """RecordingCoordinator (real pipeline) + CONTROL shadow whose model is mature
     enough to pass the normal readiness gates (eligible + adaptive samples)."""
     from custom_components.thermosmart.const import HEATING_MODE_AUTO
     from custom_components.thermosmart.learning.runtime.lifecycle import LearningRuntimeMode
-    coord = make_recording_coordinator({"learning_enabled": True})
+    # PBH4 F2: an explicit deterministic clock — the coordinator must never read the real
+    # wall clock (date/weekday/time-of-day) in this test.
+    coord = make_recording_coordinator({"learning_enabled": True},
+                                       clock=clock if clock is not None else FakeClock(_T0))
     # Boost runs in AUTO mode (recommendation["mode"] == "auto"); COMFORT would be
     # released as a mode_change by the boost authority.
     coord._mode = HEATING_MODE_AUTO

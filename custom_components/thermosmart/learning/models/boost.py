@@ -1734,6 +1734,20 @@ class BoostModel:
             last_failed_episode_id=last_failed,
             last_completed_episode_id=last_completed)
 
+    def clear_stale_target_context(self) -> None:
+        """PBH4 F3: forget the target an ALREADY-TERMINATED episode was bound to.
+
+        After a terminal release the base target and the completed-episode binding stay
+        in the (runtime-only) state. When the effective target later changes, that old
+        context no longer describes anything; keeping it made every later cycle read as a
+        'target change' and blocked boost until the old target returned. Failure cooldown
+        and the failed-episode binding are NOT touched (a failed TRV still has to cool
+        down); the lifecycle value stays as released.
+        """
+        self._state = replace(
+            self._state, lifecycle_base_target_c=None, lifecycle_user_target_c=None,
+            last_completed_episode_id=None)
+
     def reset_lifecycle(self) -> None:
         """Return lifecycle to INACTIVE (after cooldown expires or on clean restart)."""
         self._state = replace(

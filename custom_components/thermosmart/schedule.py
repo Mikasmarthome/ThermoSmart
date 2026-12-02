@@ -18,7 +18,8 @@ schedule disabled there are no slots, so the label is the constant
 """
 from __future__ import annotations
 
-from datetime import datetime
+import math
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 
 from .const import (
@@ -95,23 +96,68 @@ def current_schedule_period(now_local: datetime, cfg: Optional[dict]) -> str:
     return f"{'we' if yesterday_weekend else 'wd'}_night"
 
 
-def minutes_until_next_comfort(now_local: datetime, cfg: Optional[dict]) -> Optional[int]:
-    """Minutes until the next comfort window opens, or ``None`` if already inside it
-    (or if the schedule is disabled — comfort is then always active, so there is
-    no upcoming transition to pre-heat toward)."""
+def _local_instant(day: date, minutes: int, tz) -> datetime:
+    """Local wall-clock ``day`` + ``minutes`` as a real instant (PBH4 F2/F6).
+
+    DST is resolved deterministically: an AMBIGUOUS local time (fall-back, occurs
+    twice) is the FIRST occurrence (fold=0); a NONEXISTENT local time (spring-forward
+    gap) moves FORWARD by the gap, i.e. it is the first instant at/after the wall
+    time. With ``tz`` None the result is a naive wall-clock value (no DST).
+    """
+    naive = datetime.combine(day, time(minutes // 60, minutes % 60))
+    if tz is None:
+        return naive
+    aware = naive.replace(tzinfo=tz, fold=0)
+    back = aware.astimezone(timezone.utc).astimezone(tz)
+    if back.replace(tzinfo=None) != naive:  # nonexistent: normalised forward
+        return back
+    return aware
+
+
+def next_comfort_event(now_local: datetime, cfg: Optional[dict]) -> Optional[datetime]:
+    """The ACTUAL upcoming comfort-start instant, or ``None`` when inside the
+    comfort window / schedule disabled.
+
+    The result has second/microsecond 0, carries ``now_local``'s tzinfo and does not
+    depend on ``now_local``'s seconds, so it is a stable identity for the event: the
+    same value on every cycle until the event is reached.
+    """
     cfg = cfg or {}
     if not cfg.get(CONF_SCHEDULE_ENABLED, True):
         return None
     _is_weekend, cur, morning, night = _slots(now_local, cfg)
     if morning <= cur < night:
         return None
+    tz = now_local.tzinfo
+    today = now_local.date()
     if cur < morning:
-        return morning - cur
-    # cur >= night: the next comfort window is the NEXT calendar day's morning,
-    # which may be a different day-type (weekday vs weekend) than today.
-    tomorrow_weekend = ((now_local.weekday() + 1) % 7) >= 5
-    tomorrow_morning, _night = _day_slots(tomorrow_weekend, cfg)
-    return (24 * 60 - cur) + tomorrow_morning
+        return _local_instant(today, morning, tz)
+    # cur >= night: next comfort window is the NEXT calendar day's morning, which may
+    # be a different day-type (weekday vs weekend) than today.
+    tomorrow = today + timedelta(days=1)
+    tomorrow_morning, _night = _day_slots(tomorrow.weekday() >= 5, cfg)
+    return _local_instant(tomorrow, tomorrow_morning, tz)
+
+
+def minutes_until_comfort_event(now_local: datetime, event: Optional[datetime]) -> Optional[int]:
+    """Whole minutes (rounded up) from ``now_local`` to ``event`` — the remaining
+    duration is always derived from the real event instant (DST-correct)."""
+    if event is None:
+        return None
+    if event.tzinfo is not None and now_local.tzinfo is not None:
+        # Same-tzinfo aware subtraction is WALL-CLOCK arithmetic in Python (wrong across a
+        # DST change); the real remaining time is the difference of the UTC instants.
+        remaining = (event.astimezone(timezone.utc) - now_local.astimezone(timezone.utc)).total_seconds()
+    else:
+        remaining = (event - now_local).total_seconds()
+    return max(0, math.ceil(remaining / 60.0))
+
+
+def minutes_until_next_comfort(now_local: datetime, cfg: Optional[dict]) -> Optional[int]:
+    """Minutes until the next comfort window opens, or ``None`` if already inside it
+    (or if the schedule is disabled — comfort is then always active, so there is
+    no upcoming transition to pre-heat toward)."""
+    return minutes_until_comfort_event(now_local, next_comfort_event(now_local, cfg))
 
 
 def schedule_slot_target(

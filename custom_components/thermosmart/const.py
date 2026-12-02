@@ -69,6 +69,10 @@ CONF_MANAGE_TEMP_SOURCE = "manage_temp_source"
 # Patterns for temperature_sensor select entity detection
 AUTO_TEMP_SOURCE_PATTERNS = ["temperature_sensor"]
 
+# Select that switches a TRV between automatic regulation and direct valve control.
+# Only used to hand a directly controlled valve back (handover.VALVE_MODE_OPTIONS).
+AUTO_VALVE_MODE_PATTERNS = ["trv_mode"]           # Eurotronic SPZB0001 (Zigbee2MQTT)
+
 # Seconds all external temp sensors must be unavailable before switching TRV to internal
 TEMP_SOURCE_SENSOR_GRACE_SECONDS = 300
 

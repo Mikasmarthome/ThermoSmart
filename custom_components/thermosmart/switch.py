@@ -7,7 +7,9 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import (
+    ExtraStoredData, RestoredExtraData, RestoreEntity,
+)
 
 from .const import (
     DOMAIN, VERSION, DOMAIN_GLOBAL_VACATION, DOMAIN_GLOBAL_DEBUG,
@@ -80,9 +82,17 @@ class ThermoSmartActiveSwitch(SwitchEntity, RestoreEntity):
         # The switch persists the state across restarts; the coordinator owns it.
         last = await self.async_get_last_state()
         self._coordinator.set_active_control(last is not None and last.state == "on")
+        extra = await self.async_get_last_extra_data()
+        if extra is not None:
+            self._coordinator.handover_restore(extra.as_dict())
         self.async_on_remove(
             self._coordinator.async_add_listener(self._handle_coordinator_update)
         )
+
+    @property
+    def extra_restore_state_data(self) -> ExtraStoredData:
+        """Handover state, so that a restart or reload can finish or undo it."""
+        return RestoredExtraData(self._coordinator.handover_persist())
 
     @callback
     def _handle_coordinator_update(self) -> None:

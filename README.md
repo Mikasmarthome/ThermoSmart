@@ -249,12 +249,12 @@ Active Control OFF: ThermoSmart monitors and shows its recommendation, but does 
 
 ThermoSmart drives many TRVs with a temporarily raised setpoint. When you switch Active Control off, it replaces that once by the normal target temperature (or the window / frost temperature while one of those applies), so the TRV is not left heating at full power. It only ever lowers a setpoint, tries at most three times per TRV, and then sends nothing more. If a device could not be returned to normal operation you get a notification. Two cases always need your attention:
 
-- **Directly controlled valves** (see *Which TRVs use direct valve control?*) keep their last opening, because no safe position is known for every device. Return the valve to its own control.
-- **External room temperature:** ThermoSmart stops updating it. If you selected the external source on the TRV yourself, set it back to internal.
+- **Directly controlled valves** (see *Which TRVs use direct valve control?*) are returned to the TRV's automatic mode where the device documents one (Eurotronic SPZB0001 `trv_mode`). On other devices they keep their last opening, because no position is safe for every device. Return the valve to its own control.
+- **External room temperature:** ThermoSmart stops updating it, so a TRV regulating on it would use a frozen reading. If ThermoSmart supplied the reading, it switches the TRV to its own sensor — also when you selected the external source yourself — and restores your setting when you switch Active Control on again. A reading supplied by something else is not touched.
 
-Unloading, reloading or removing a zone, and stopping Home Assistant, do not trigger this handover. Switch Active Control off first if you want to stop using ThermoSmart.
+A handover interrupted by a restart or reload is continued afterwards. Unloading, reloading or removing a zone, and stopping Home Assistant, do not trigger this handover. Switch Active Control off first if you want to stop using ThermoSmart.
 
-One more thing is restored, never newly changed: if you enabled *Automatically use external room temperature* and ThermoSmart itself switched a TRV's temperature source to `external` while Active Control was on, it switches that TRV back to `internal` when Active Control is turned off, in summer mode, or when the zone is unloaded. A temperature source ThermoSmart did not set itself is never touched.
+One more thing is restored, never newly changed: if you enabled *Automatically use external room temperature* and ThermoSmart itself switched a TRV's temperature source to `external` while Active Control was on, it switches that TRV back to `internal` when Active Control is turned off, in summer mode, or when the zone is unloaded. Apart from the handover described above, a temperature source ThermoSmart did not set itself is never touched.
 
 **What do the Learning and Active Control switches actually do together?**  
 ThermoSmart combines two independent switches:

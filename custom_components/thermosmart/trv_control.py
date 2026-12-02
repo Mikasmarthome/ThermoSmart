@@ -23,6 +23,7 @@ from .const import (
     AUTO_CALIBRATION_PATTERNS,
     AUTO_EXT_TEMP_PATTERNS,
     AUTO_TEMP_SOURCE_PATTERNS,
+    AUTO_VALVE_MODE_PATTERNS,
     AUTO_VALVE_PATTERNS,
     CONF_CALIBRATION_ENTITIES,
     CONF_CALIBRATION_INVERT,
@@ -293,6 +294,7 @@ class TRVControlMixin:
         # temperature_sensor select entity (SONOFF TRVZB: switches TRV between
         # internal and external temperature source)
         temp_source_map: dict[str, str] = {}
+        valve_mode_map: dict[str, str] = {}
         for device_id, climate_id in device_to_climate.items():
             for entry in er.async_entries_for_device(ent_reg, device_id):
                 if entry.entity_id.split(".")[0] != "select":
@@ -304,6 +306,8 @@ class TRVControlMixin:
                     if pattern in eid_lower or pattern in tk or pattern in name:
                         temp_source_map[climate_id] = entry.entity_id
                         break
+                if any(p in eid_lower or p in tk or p in name for p in AUTO_VALVE_MODE_PATTERNS):
+                    valve_mode_map[climate_id] = entry.entity_id
 
         if temp_source_map:
             _LOGGER.info(
@@ -318,6 +322,7 @@ class TRVControlMixin:
         self._auto_ext_temp_map = ext_temp_map
         self._auto_valve_map = valve_map
         self._auto_temp_source_map = temp_source_map
+        self._auto_valve_mode_map = valve_mode_map
 
     # ── TRV-Offline-Tracking ─────────────────────────────────────────
 
@@ -1145,6 +1150,7 @@ class TRVControlMixin:
             # unit_of_measurement, not the HA system unit.
             ext_unit = state.attributes.get("unit_of_measurement")
             current_val = to_internal_temperature_c(self.hass, state.state, unit=ext_unit)
+            self._track_external_supply(climate_id, current_val)
 
             # PB3: transmission threshold reduced 0.5°C → 0.3°C (write when the absolute
             # difference reaches/exceeds 0.3°C). The `- 1e-9` keeps the inclusive
@@ -1165,7 +1171,7 @@ class TRVControlMixin:
             )
             if is_dispatch_revoked(self):
                 return
-            self._external_temp_written.add(climate_id)
+            self._record_external_write(climate_id, clamped)
             self.hass.async_create_task(
                 self.hass.services.async_call(
                     "number", "set_value",
@@ -1324,20 +1330,23 @@ class TRVControlMixin:
                     self._temp_source_owned[select_entity] = "external"
 
     async def _set_temp_source(self, select_entity: str, option: str, climate_id: str) -> None:
-        """Write a temperature_sensor select option (fire-and-forget)."""
+        """Write a temperature_sensor select option.
+
+        Awaited (bounded): an unfinished switch to ``external`` must not be able to arrive
+        after a handover has already returned the device to its own sensor."""
         _LOGGER.info(
             "ThermoSmart '%s': temperature_sensor %s → '%s' (TRV: %s)",
             self.zone_name, select_entity, option, climate_id,
         )
         if is_dispatch_revoked(self):
             return
-        self.hass.async_create_task(
-            self.hass.services.async_call(
-                "select", "select_option",
-                {"entity_id": select_entity, "option": option},
-                blocking=False,
-            )
-        )
+        try:
+            await async_device_command(
+                self, "select", "select_option",
+                {"entity_id": select_entity, "option": option})
+        except Exception as err:
+            _LOGGER.warning("ThermoSmart '%s': temperature source %s → '%s' failed: %s",
+                            self.zone_name, select_entity, option, err)
 
     async def _async_restore_temp_source(self) -> None:
         """Restore all owned temperature_sensor selects to 'internal' on cleanup.

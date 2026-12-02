@@ -171,3 +171,21 @@ async def test_learning_off_during_a_running_command_triggers_a_follow_up(hass):
     await hass.async_block_till_done()
     assert c.data["zone"]["learning_effective"] is False
     assert "cycle_obsolete" not in c.data["zone"], "the follow-up cycle has decided anew"
+
+
+async def test_reload_resumes_an_open_handover_with_real_restore_data(hass):
+    entry, c, (trv,) = await _zone(hass)
+    await _on(hass, entry)
+    trv.fail = True
+    await call(hass, "switch", "turn_off", _switch(hass, entry, "active_control"))
+    await _settle(hass, 1)
+    assert c.handover_snapshot()["status"] == "pending"
+    trv.fail = False
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    fresh = coordinator_of(hass, entry)
+    assert fresh is not c
+    for _ in range(3):
+        await _settle(hass)
+    assert trv.target_temperature == 21.0
+    assert fresh.handover_snapshot()["status"] == "completed"

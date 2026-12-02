@@ -102,9 +102,14 @@ def test_fall_back_remaining_from_real_instant():
 def test_nonexistent_local_time_moves_forward_deterministically():
     cfg = {**CFG, "sched_we_morning": "02:30"}
     ev = schedule.next_comfort_event(L(2026, 3, 28, 23, 30), cfg)
-    # 02:30 on 2026-03-29 does not exist -> first instant at/after it: 03:30 CEST.
-    assert ev.astimezone(BERLIN).replace(tzinfo=None) == datetime(2026, 3, 29, 3, 30)
-    assert ev.astimezone(UTC) == datetime(2026, 3, 29, 1, 30, tzinfo=UTC)
+    # 02:30 on 2026-03-29 does not exist -> the first valid instant AFTER the gap: 03:00 CEST
+    # (NOT 03:30 = 02:30 + gap). That is also when the wall-clock slot resolution flips.
+    assert ev.astimezone(BERLIN).replace(tzinfo=None) == datetime(2026, 3, 29, 3, 0)
+    assert ev.astimezone(UTC) == datetime(2026, 3, 29, 1, 0, tzinfo=UTC)
+    # consistency with schedule resolution: comfort starts exactly at that instant
+    before = (ev.astimezone(UTC) - timedelta(minutes=1)).astimezone(BERLIN)
+    assert schedule.schedule_slot_target(before, cfg, comfort_temp=21.0, night_temp=18.0) == 18.0
+    assert schedule.schedule_slot_target(ev, cfg, comfort_temp=21.0, night_temp=18.0) == 21.0
 
 
 def test_ambiguous_local_time_is_first_occurrence():

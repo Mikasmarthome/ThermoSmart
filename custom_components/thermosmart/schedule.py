@@ -100,17 +100,29 @@ def _local_instant(day: date, minutes: int, tz) -> datetime:
     """Local wall-clock ``day`` + ``minutes`` as a real instant (PBH4 F2/F6).
 
     DST is resolved deterministically: an AMBIGUOUS local time (fall-back, occurs
-    twice) is the FIRST occurrence (fold=0); a NONEXISTENT local time (spring-forward
-    gap) moves FORWARD by the gap, i.e. it is the first instant at/after the wall
-    time. With ``tz`` None the result is a naive wall-clock value (no DST).
+    twice) is the FIRST occurrence (fold=0). A NONEXISTENT local time (inside the
+    spring-forward gap, e.g. 02:30 when 02:00-03:00 is skipped) resolves to the FIRST
+    VALID INSTANT AFTER THE GAP (03:00) — NOT to "02:30 + gap" (03:30). This is
+    exactly when the wall-clock slot resolution (``current_schedule_period`` /
+    ``schedule_slot_target``: ``morning <= cur``) flips to comfort, so the event
+    identity and the actual slot change coincide. With ``tz`` None the result is a
+    naive wall-clock value (no DST).
     """
     naive = datetime.combine(day, time(minutes // 60, minutes % 60))
     if tz is None:
         return naive
     aware = naive.replace(tzinfo=tz, fold=0)
     back = aware.astimezone(timezone.utc).astimezone(tz)
-    if back.replace(tzinfo=None) != naive:  # nonexistent: normalised forward
-        return back
+    if back.replace(tzinfo=None) != naive:  # nonexistent (inside the gap)
+        # Walk back from the shifted instant to the transition: the first minute that
+        # already has the post-transition offset is the first valid instant after the gap.
+        post = back.utcoffset()
+        probe = back
+        while True:
+            earlier = (probe.astimezone(timezone.utc) - timedelta(minutes=1)).astimezone(tz)
+            if earlier.utcoffset() != post:
+                return probe
+            probe = earlier
     return aware
 
 

@@ -381,32 +381,31 @@ class TestZoneFlowScheduleValidation:
         )
         return await hass.config_entries.flow.async_configure(result["flow_id"], _DEVICES)
 
-    async def test_night_above_comfort_shows_error(self, hass, enable_custom_integrations):
+    async def test_night_above_comfort_is_accepted(self, hass, enable_custom_integrations):
         result = await self._to_schedule(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {**_SCHEDULE, "comfort_temp": 21.0, "night_temp": 22.0}
         )
-        assert result["type"] == FlowResultType.FORM
-        assert result["step_id"] == "schedule"
-        assert result["errors"].get("night_temp") == "night_temp_too_high"
+        assert result["step_id"] == "presence" and not result.get("errors")
 
-    async def test_away_above_night_shows_error(self, hass, enable_custom_integrations):
-        result = await self._to_schedule(hass)
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {**_SCHEDULE, "night_temp": 18.0, "away_temp": 19.0}
-        )
-        assert result["type"] == FlowResultType.FORM
-        assert result["errors"].get("away_temp") == "away_temp_too_high"
-
-    async def test_both_errors_shown_simultaneously(self, hass, enable_custom_integrations):
-        """night>comfort AND away>night both appear at once."""
+    async def test_away_above_night_is_accepted(self, hass, enable_custom_integrations):
         result = await self._to_schedule(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
-            {**_SCHEDULE, "comfort_temp": 20.0, "night_temp": 21.0, "away_temp": 22.0},
+            {**_SCHEDULE, "comfort_temp": 20.5, "night_temp": 18.0, "away_temp": 19.0},
         )
-        assert "night_temp" in result["errors"]
-        assert "away_temp" in result["errors"]
+        assert result["step_id"] == "presence" and not result.get("errors")
+
+    async def test_every_ordering_is_accepted(self, hass, enable_custom_integrations):
+        import itertools
+        for perm in itertools.permutations((17.0, 19.0, 21.0)):
+            result = await self._to_schedule(hass)
+            c, n, a = perm
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"],
+                {**_SCHEDULE, "comfort_temp": c, "night_temp": n, "away_temp": a},
+            )
+            assert result["step_id"] == "presence", perm
 
     async def test_valid_schedule_advances_to_presence(self, hass, enable_custom_integrations):
         result = await self._to_schedule(hass)

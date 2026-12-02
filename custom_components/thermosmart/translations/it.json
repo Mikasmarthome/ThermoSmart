@@ -97,9 +97,7 @@
     "error": {
       "entity_not_found": "Entità meteo non trovata. Seleziona un'entità valida o lascia il campo vuoto.",
       "name_required": "Inserisci un nome per la zona.",
-      "required": "È richiesto almeno un termostato / valvola TRV.",
-      "night_temp_too_high": "La temperatura notturna deve essere inferiore alla temperatura comfort.",
-      "away_temp_too_high": "La temperatura di assenza non deve essere superiore alla temperatura notturna."
+      "required": "È richiesto almeno un termostato / valvola TRV."
     },
     "abort": {
       "already_configured": "Questa zona è già configurata.",

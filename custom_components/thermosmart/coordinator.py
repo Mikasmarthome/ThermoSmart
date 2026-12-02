@@ -793,6 +793,17 @@ class ThermoSmartCoordinator(
         self._presence_delay_cancel = None
         self._request_event_refresh()
 
+    @staticmethod
+    def _presence_delay_minutes(raw) -> float:
+        """Configured delay in minutes, sanitised (U2): the options selector allows 0-60
+        min, but a stored value may be malformed (string, NaN, negative, huge). Anything
+        that is not a finite number is 0 (= immediate, the pre-feature behaviour); the
+        value is clamped to the supported 0-60 range. Never raises."""
+        value = finite_float(raw)
+        if value is None:
+            return 0.0
+        return max(0.0, min(60.0, value))
+
     def _resolve_presence_all_away(
         self, raw_all_away: bool, *, states_known: bool = True
     ) -> bool:
@@ -832,11 +843,10 @@ class ThermoSmartCoordinator(
             return self._presence_all_away_confirmed
 
         cfg = self.zone_cfg
-        delay_min = (
+        delay = timedelta(minutes=self._presence_delay_minutes(
             cfg.get(CONF_PRESENCE_DEPARTURE_DELAY, 0) if raw_all_away
             else cfg.get(CONF_PRESENCE_ARRIVAL_DELAY, 0)
-        )
-        delay = timedelta(minutes=delay_min)
+        ))
 
         if self._presence_pending_target != raw_all_away:
             # New transition (or reversal of an in-progress one) — (re)start pending.
@@ -991,7 +1001,10 @@ class ThermoSmartCoordinator(
             effective_summer = self._is_summer
             if self._is_summer and self._summer_override is None:
                 current_indoor = recommendation.get("current_temp")
-                safety_threshold = cfg.get("night_temp", TEMP_NIGHT)
+                # U1: presets are independent. The lowest of the day/night pair is the cold
+                # limit (identical to night_temp for every ordinary night <= comfort setup).
+                safety_threshold = min(cfg.get("night_temp", TEMP_NIGHT),
+                                       cfg.get("comfort_temp", TEMP_COMFORT))
                 if current_indoor is not None and current_indoor < safety_threshold:
                     effective_summer = False
                     if not self._indoor_safety_active:

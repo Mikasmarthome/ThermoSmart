@@ -52,31 +52,16 @@ class _NullableEntitySelector(selector.EntitySelector):
 # ── Validierung ─────────────────────────────────────────────────────────────
 
 def _validate_temps(data: dict) -> dict[str, str]:
-    """Cross-field temperature sanity check.
+    """Cross-field temperature check for the ordinary presets (U1).
 
-    Rules:
-      - night_temp  must be strictly less than comfort_temp
-        (night >= comfort would invert the day/night schedule)
-      - away_temp   must not exceed night_temp
-        (away > night makes no operational sense)
-
-    Error keys map to existing translations in strings.json / de.json:
-      night_temp_too_high  →  shown on the night_temp field
-      away_temp_too_high   →  shown on the away_temp field
+    Comfort, night and away temperatures are INDEPENDENT: every ordering (and equal
+    values) is valid, e.g. comfort 20.5 / away 19.0 / night 18.0. The only per-field
+    limits are the selector ranges of the schema (5-30 degC), which the schema
+    validation already enforces. Unrelated safety limits (vacation/frost, window-open,
+    device min/max) are validated elsewhere and are untouched. Kept as a function that
+    returns an (empty) error dict so both flows keep one validation seam.
     """
-    errors: dict[str, str] = {}
-    try:
-        comfort = float(data.get("comfort_temp", 21.0))
-        night   = float(data.get("night_temp",   18.0))
-        away    = float(data.get("away_temp",    17.0))
-    except (TypeError, ValueError):
-        return errors   # Schema-Validierung ist bereits vorab passiert
-
-    if night > comfort:
-        errors["night_temp"] = "night_temp_too_high"
-    if away > night:
-        errors["away_temp"] = "away_temp_too_high"
-    return errors
+    return {}
 
 
 # ── Schema-Hilfsfunktionen (eine pro Schritt) ────────────────────────────────

@@ -454,6 +454,9 @@ class RuntimeCycleInput:
     # Afterheat builder/model so residual-rise measurement is not contaminated by
     # EMA filter-lag catch-up. No other Learning consumer reads it.
     fast_indoor_temp: Optional[Measurement] = None
+    # The room signal jumped for a reason other than the room (sensor baseline re-seeded,
+    # different set of contributing sensors). Not comparable with earlier cycles.
+    indoor_discontinuity: bool = False
     schedule: Optional[ScheduleTarget] = None
     mode: Optional[str] = None
     controller_demand: Optional[bool] = None     # controller calling for heat (if known)
@@ -533,6 +536,7 @@ class CapturedSnapshot:
     outdoor_last_updated: Optional[str] = None
     # Afterheat defect B: validated FAST room temperature alongside the EMA signal.
     fast_indoor_temp: Optional[Measurement] = None
+    indoor_discontinuity: bool = False     # see RuntimeCycleInput
 
 
 # -- command ledger -----------------------------------------------------------
@@ -699,7 +703,8 @@ class CaptureCoordinator:
             device_states=dict(inp.device_states or {}),
             outdoor_source=inp.outdoor_source,
             outdoor_last_updated=inp.outdoor_last_updated,
-            fast_indoor_temp=inp.fast_indoor_temp)
+            fast_indoor_temp=inp.fast_indoor_temp,
+            indoor_discontinuity=inp.indoor_discontinuity)
 
     def serialize(self) -> dict:
         return {

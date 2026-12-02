@@ -305,6 +305,12 @@ def inject_learned_thermal_state(shadow, *, heat_rate_c_per_h: float = 4.0,
     from custom_components.thermosmart.learning.models.onset_delay import OnsetDelayBucket
 
     ts = shadow._utcnow_iso()
+    # The learned values stand for recent episodes from several days.
+    from datetime import datetime, timedelta
+    from custom_components.thermosmart.learning.models.evidence import EvidenceHistory
+    history = EvidenceHistory(log=tuple(
+        ((datetime.fromisoformat(ts) - timedelta(days=d)).isoformat(), 0.6)
+        for d in range(min(samples, 20), -1, -1)))
     models = shadow._runtime._zone(shadow._zone).orchestrator.models
     n = float(samples)
 
@@ -312,7 +318,7 @@ def inject_learned_thermal_state(shadow, *, heat_rate_c_per_h: float = 4.0,
     models["heat_rate"]._state = dataclasses.replace(
         st, general=HeatRateBucket("general", heat_rate_c_per_h, n, 0.05 * heat_rate_c_per_h,
                                    samples, ts),
-        aggregate_reliability=0.9, last_update_ts=ts)
+        aggregate_reliability=0.9, last_update_ts=ts, history=history)
 
     st = models["heat_loss"]._state
     loss = HeatLossBucket("general", heat_loss_c_per_h, n, 0.1, samples, ts)
@@ -327,9 +333,9 @@ def inject_learned_thermal_state(shadow, *, heat_rate_c_per_h: float = 4.0,
             time_to_peak=_Dim(900.0, n, 60.0, samples),
             duration=_Dim(1800.0, n, 60.0, samples),
             decay=_Dim(0.5, n, 0.05, samples), sample_count=samples),
-        aggregate_reliability=0.9, last_update_ts=ts)
+        aggregate_reliability=0.9, last_update_ts=ts, history=history)
 
     st = models["onset_delay"]._state
     models["onset_delay"]._state = dataclasses.replace(
         st, general=OnsetDelayBucket("general", onset_delay_min, n, 1.0, samples, ts),
-        aggregate_reliability=0.9, last_update_ts=ts)
+        aggregate_reliability=0.9, last_update_ts=ts, history=history)

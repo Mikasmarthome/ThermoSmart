@@ -57,14 +57,19 @@ class RobustEmaUpdate:
 
 def robust_ema_update(
     value: float, effective_n: float, dispersion: float,
-    sample: float, weight: float,
+    sample: float, weight: float, *, max_effective_n: Optional[float] = None,
 ) -> RobustEmaUpdate:
     """Conservative weighted EMA whose learning rate shrinks with evidence.
 
     ``alpha = weight / (effective_n + weight)`` → few new samples cannot
     overwrite a well-evidenced value. ``dispersion`` is an EMA of the absolute
     deviation, a robust spread proxy used for outlier scoring.
+
+    ``max_effective_n`` bounds the weight of the past, so the learning rate never falls
+    below ``weight / (max_effective_n + weight)`` and the value keeps following the room.
     """
+    if max_effective_n is not None:
+        effective_n = min(effective_n, max_effective_n)
     if effective_n <= 0:
         return RobustEmaUpdate(value=sample, effective_n=weight,
                                dispersion=0.0, alpha=1.0)
@@ -72,12 +77,18 @@ def robust_ema_update(
     new_value = value + alpha * (sample - value)
     deviation = abs(sample - value)
     new_dispersion = dispersion + alpha * (deviation - dispersion)
-    return RobustEmaUpdate(value=new_value, effective_n=effective_n + weight,
+    new_n = effective_n + weight
+    if max_effective_n is not None:
+        new_n = min(new_n, max_effective_n)
+    return RobustEmaUpdate(value=new_value, effective_n=new_n,
                            dispersion=new_dispersion, alpha=alpha)
 
 
-def outlier_z(sample: float, value: float, dispersion: float) -> float:
-    """Robust z-like score relative to the model's own dispersion (not a prior)."""
+def outlier_z(sample: float, value: float, dispersion: float, *, floor: float = 0.0) -> float:
+    """Robust z-like score relative to the model's own dispersion (not a prior).
+
+    ``floor``: smallest spread that still counts as ordinary variation."""
+    dispersion = max(dispersion, floor)
     if dispersion <= 1e-9:
         return 0.0
     return abs(sample - value) / dispersion

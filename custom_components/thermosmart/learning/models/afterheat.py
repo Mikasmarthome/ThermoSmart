@@ -31,6 +31,7 @@ from ..contracts import (
 from ..episode_schemas import AfterheatEpisode
 from ..features import FeatureExtractor, FeatureName, FeatureStatus
 from .base import clamp, freshness_from_age, is_finite, outlier_z, robust_ema_update
+from .evidence import MAX_EFFECTIVE_N, EvidenceHistory, coverage, discounted_n
 
 MODEL_VERSION = 1
 PARAMETER_VERSION = 1
@@ -138,7 +139,8 @@ class _Dim:
 
 
 def _apply_dim(dim: _Dim, sample: float, weight: float) -> _Dim:
-    upd = robust_ema_update(dim.value, dim.effective_n, dim.dispersion, sample, weight)
+    upd = robust_ema_update(dim.value, dim.effective_n, dim.dispersion, sample, weight,
+                            max_effective_n=MAX_EFFECTIVE_N)
     return _Dim(value=upd.value, effective_n=upd.effective_n, dispersion=upd.dispersion,
                 sample_count=dim.sample_count + 1)
 
@@ -262,6 +264,7 @@ class AfterheatState:
     direct_drive_end_count: int = 0
     inferred_drive_end_count: int = 0
     near_zero_count: int = 0
+    history: EvidenceHistory = field(default_factory=EvidenceHistory)
     model_version: int = MODEL_VERSION
     parameter_version: int = PARAMETER_VERSION
 
@@ -524,14 +527,32 @@ class AfterheatModel:
         del_rel = self._drive_end_reliability(episode, context)
         weight = elig.weight
 
-        # multi-dimensional outlier scoring vs the zone's own evidence
-        g = self._state.general
+        # multi-dimensional outlier scoring vs the zone's own RECENT evidence
+        ts = _iso(episode.end_ts)
+        history = self._state.history
+        g = _discount(self._state.general, self._state.last_update_ts, ts)
         outlier_status = OutlierStatus.NONE
-        if g.rise.sample_count >= self._params.min_samples_for_outlier:
-            z_rise = outlier_z(rise, g.rise.value, g.rise.dispersion)
+        if len(history.recent(ts)) >= self._params.min_samples_for_outlier:
+            # 0.05 K: half of the usual 0.1 K sensor resolution is no real spread.
+            z_rise = outlier_z(rise, g.rise.value, g.rise.dispersion, floor=0.05)
             if z_rise > self._params.outlier_mad_k_severe:
                 self._bump_outlier("severe")
-                return self._reject(AfterheatRejection.SEVERE_OUTLIER)
+                history, confirmed = history.with_candidate(
+                    ts, weight, (rise, ttp_s, duration_s, decay), g.rise.value,
+                    abs_tolerance=0.2)
+                self._state = replace(self._state, history=history)
+                if confirmed is None:
+                    return self._reject(AfterheatRejection.SEVERE_OUTLIER)
+                # Consistent episodes from several days: learn the residual rise anew.
+                fresh = _empty_bucket("general")
+                for c in confirmed:
+                    fresh = _apply_bucket(fresh, *c.values, c.weight)
+                self._state = replace(
+                    self._state, general=fresh, buckets={}, last_update_ts=ts,
+                    history=history.after_regime_change(confirmed),
+                    processed_ids=(self._state.processed_ids
+                                   + (episode.episode_id,))[-self._params.dedup_max_ids:])
+                return elig
             mild = z_rise > self._params.outlier_mad_k_mild
             for dim, val in ((g.time_to_peak, ttp_s), (g.duration, duration_s),
                              (g.decay, decay)):
@@ -577,13 +598,14 @@ class AfterheatModel:
 
         processed = (self._state.processed_ids + (episode.episode_id,))[-self._params.dedup_max_ids:]
         recent = (self._state.recent_samples + (sample,))[-self._params.research_sample_cap:]
-        n = new_general.sample_count
+        n = min(new_general.sample_count, self._params.research_sample_cap)
         agg = (self._state.aggregate_reliability * (n - 1) + episode.reliability) / n
         direct_inc = 1 if (context is not None and context.drive_end_source_reliability is not None
                            and context.drive_end_source is not None) else 0
         self._state = replace(
             self._state, general=new_general, buckets=new_buckets, processed_ids=processed,
-            recent_samples=recent, aggregate_reliability=agg, last_update_ts=_iso(episode.end_ts),
+            recent_samples=recent, aggregate_reliability=agg, last_update_ts=ts,
+            history=history.with_accepted(ts, weight),
             direct_drive_end_count=self._state.direct_drive_end_count + direct_inc,
             inferred_drive_end_count=self._state.inferred_drive_end_count + (1 - direct_inc),
             near_zero_count=self._state.near_zero_count + (1 if near_zero else 0))
@@ -651,7 +673,7 @@ class AfterheatModel:
 
     def _afterheat_prediction(self, bucket: AfterheatBucket, *, learned, fallback, reasons,
                              missing) -> AfterheatPrediction:
-        conf = self._confidence_value(bucket.sample_count, fallback)
+        conf = self._confidence_value(bucket.sample_count, fallback, bucket.rise.effective_n)
         return AfterheatPrediction(
             residual_rise_c=max(0.0, bucket.rise.value),
             time_to_peak_min=max(0.0, bucket.time_to_peak.value) / 60.0,
@@ -669,15 +691,15 @@ class AfterheatModel:
             return 0.0
         return self._state.direct_drive_end_count / total
 
-    def _confidence_value(self, sample_count: int, fallback: bool) -> float:
+    def _confidence_value(self, sample_count: int, fallback: bool, effective_n: float) -> float:
         if fallback or sample_count <= 0:
             return min(0.2, self._params.cold_start_confidence_cap)
-        coverage = min(sample_count / self._params.full_confidence_samples, 1.0)
+        covered = coverage(sample_count, self._params.full_confidence_samples, effective_n)
         disp = self._state.general.rise.dispersion
         scale = max(abs(self._state.general.rise.value), 0.2)
         spread_penalty = clamp(1.0 - (disp / scale), 0.3, 1.0)
         rel = max(self._state.aggregate_reliability, 0.1)
-        return clamp(coverage * spread_penalty * rel, 0.0, 1.0)
+        return clamp(covered * spread_penalty * rel, 0.0, 1.0)
 
     def confidence(self, *, now: Optional[str] = None) -> ConfidenceContribution:
         g = self._state.general
@@ -688,7 +710,7 @@ class AfterheatModel:
             reasons.append("near_zero_zone")
         if self._drive_end_level() < 0.5:
             reasons.append("mostly_inferred_drive_end")
-        value = self._confidence_value(g.sample_count, not g.has_evidence)
+        value = self._confidence_value(g.sample_count, not g.has_evidence, g.rise.effective_n)
         freshness, status = freshness_from_age(now, self._state.last_update_ts)
         return ConfidenceContribution(value=value, evidence_count=g.sample_count,
                                       reasons=tuple(reasons), freshness=freshness, status=status)
@@ -795,6 +817,7 @@ class AfterheatModel:
             "inferred_drive_end_count": s.inferred_drive_end_count,
             "near_zero_count": s.near_zero_count,
             "recent_samples": [_sample_dict(x) for x in s.recent_samples],
+            "evidence": s.history.to_dict(),
         }
 
     def validate_state(self, state: Mapping[str, Any]) -> list[str]:
@@ -830,7 +853,8 @@ class AfterheatModel:
             dedup_count=state.get("dedup_count", 0),
             direct_drive_end_count=state.get("direct_drive_end_count", 0),
             inferred_drive_end_count=state.get("inferred_drive_end_count", 0),
-            near_zero_count=state.get("near_zero_count", 0))
+            near_zero_count=state.get("near_zero_count", 0),
+            history=EvidenceHistory.from_dict(state.get("evidence")))
 
     def migrate_state(self, old_model_version: int, old_parameter_version: int,
                       state: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -848,6 +872,12 @@ def _apply_bucket(b: AfterheatBucket, rise, ttp, duration, decay, weight) -> Aft
         time_to_peak=_apply_dim(b.time_to_peak, ttp, weight),
         duration=_apply_dim(b.duration, duration, weight),
         decay=_apply_dim(b.decay, decay, weight), sample_count=b.sample_count + 1)
+
+
+def _discount(b: AfterheatBucket, last_ts: Optional[str], ts: Optional[str]) -> AfterheatBucket:
+    dim = lambda d: replace(d, effective_n=discounted_n(d.effective_n, last_ts, ts))
+    return replace(b, rise=dim(b.rise), time_to_peak=dim(b.time_to_peak),
+                   duration=dim(b.duration), decay=dim(b.decay))
 
 
 def _seed_bucket(key: str, general: AfterheatBucket) -> AfterheatBucket:

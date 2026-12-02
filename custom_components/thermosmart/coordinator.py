@@ -314,6 +314,9 @@ class ThermoSmartCoordinator(
         self._sensor_candidate: dict[str, dict] = {}
         self._sensor_last_seen_at: dict[str, datetime] = {}
         self._sensor_reseeded: bool = False
+        # Sensors that formed the room temperature last time (Learning continuity only).
+        self._room_sources: frozenset = frozenset()
+        self._room_sources_changed: bool = False
         # H1-P1 fast-signal transient guard state (per sensor):
         #   _sensor_fast_prev_raw   — last accepted raw reading (genuine-change ref).
         #   _sensor_fast_dip_pending — True while an unconfirmed large downward step
@@ -2434,6 +2437,7 @@ class ThermoSmartCoordinator(
         self._maybe_record_room_sensor_events(cfg, _primary_room_temp, current_temp)
 
         now = self._now_local()
+        _room_discontinuity = self._sensor_reseeded or self._room_sources_changed
         if self._sensor_reseeded:
             # A sensor baseline was re-seeded: the jump is a sensor correction, not a
             # real temperature trend, so restart slope and 1h-EMA from the new value.
@@ -2720,6 +2724,7 @@ class ThermoSmartCoordinator(
             # TRV's own fallback; Learning must not treat it as a room observation.
             "room_reference_degraded": bool(
                 [s for s in cfg.get("temp_sensors", []) if s]) and _primary_room_temp is None,
+            "room_signal_discontinuity": _room_discontinuity,
             "window_open": window_open,
             "base_target": base_target,
             "weather_offset": weather_offset,
@@ -3051,6 +3056,7 @@ class ThermoSmartCoordinator(
         """
         ema_vals: list[float] = []
         fast_vals: list[float] = []
+        sources: set[str] = set()
         seen: set[str] = set()
         readings: list[tuple[str, Any, float]] = []
         for sid in sensor_ids:
@@ -3076,8 +3082,15 @@ class ThermoSmartCoordinator(
                 sid, raw, is_temperature=True, state=state, peer_ref=peer_ref)
             if ema is not None:
                 ema_vals.append(ema)
+                sources.add(sid)
             if fast is not None:
                 fast_vals.append(fast)
+        # A different set of sensors is a different measurement: the average can step
+        # although the room did not change. A total outage is no step (nothing is read).
+        self._room_sources_changed = bool(
+            sources and self._room_sources and sources != self._room_sources)
+        if sources:
+            self._room_sources = frozenset(sources)
         ema_avg = round(sum(ema_vals) / len(ema_vals), 1) if ema_vals else None
         fast_avg = round(sum(fast_vals) / len(fast_vals), 1) if fast_vals else None
         return ema_avg, fast_avg

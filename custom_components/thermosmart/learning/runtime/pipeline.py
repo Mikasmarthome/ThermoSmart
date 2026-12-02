@@ -26,6 +26,7 @@ from ..builders import (
     OutcomeEpisodeBuilder,
     PassiveCoolingEpisodeBuilder,
 )
+from ..contracts import DataQuality
 from ..episode_schemas import ControllerKind
 from ..features import FeatureExtractor
 from ..episode_schemas import Trajectory, TrajectoryPoint
@@ -84,6 +85,15 @@ class PipelineCycleResult:
     disturbed: bool
 
 
+def _usable_indoor(m: Any) -> Optional[float]:
+    """Room temperature that is a trusted room observation, else None.
+
+    A value marked UNAVAILABLE is a TRV's own fallback reading, not the room."""
+    if m is None or m.value is None or m.quality is DataQuality.UNAVAILABLE:
+        return None
+    return m.value
+
+
 _BUILDER_MODEL = (
     ("heat_rate", "heating"),
     ("onset_delay", "heating"),   # same builder, separate model: no learning overlap
@@ -98,6 +108,13 @@ _BUILDER_MODEL = (
 # Reused unchanged for the evidence-AGE gate: an above-target setpoint captured more
 # than this long BEFORE the drive end is stale and must not be attributed to afterheat.
 _DRIVE_END_WINDOW_S = 1800
+
+
+# Longest pause between two observations that still counts as continuous observation.
+# The coordinator observes every 300 s. One missed or failed cycle (600 s plus the time
+# a slow cycle takes) is normal operation; two missed cycles are not observed time any
+# more, and an episode must not span them.
+MAX_OBSERVATION_GAP_S = 900
 
 
 class RuntimePipeline:
@@ -145,6 +162,8 @@ class RuntimePipeline:
         self._run_above_target_sp: Optional[float] = None
         self._run_above_target_ts: Optional[datetime] = None
         self._drive_end_ts: Optional[datetime] = None
+        # Last cycle that had a usable room temperature (see _observation_interrupted).
+        self._last_valid_ts: Optional[datetime] = None
 
     # -- helpers --------------------------------------------------------
 
@@ -167,6 +186,52 @@ class RuntimePipeline:
                 pts.append(TrajectoryPoint(o, float(val)))
         return Trajectory(points=tuple(pts), max_points=max(self._cap, len(pts) or 1))
 
+    def discard_open_episodes(self) -> int:
+        """Drop open episodes and the rolling observation context (not the models).
+
+        Used whenever observation was interrupted: Learning paused, a restart or a gap
+        longer than MAX_OBSERVATION_GAP_S. Returns the number of dropped episodes."""
+        dropped = 0
+        for key, builder in self._builders.items():
+            if builder.discard_open():
+                dropped += 1
+                self._builder_lifecycle[key]["interrupted"] += 1
+        self._traj = []
+        self._t0_iso = None
+        self._open_decision_id = None
+        self._previous_regime = None
+        self._prev_demand_raw = None
+        self._prev_hvac = None
+        self._prev_trv_setpoint = None
+        self._last_heating_setpoint = None
+        self._run_above_target_sp = None
+        self._run_above_target_ts = None
+        self._drive_end_ts = None
+        self._last_valid_ts = None
+        return dropped
+
+    def _observation_interrupted(self, now: datetime) -> bool:
+        """True when this cycle does not continue the previous observation.
+
+        Checks the time since the last cycle AND since the last usable room temperature,
+        so neither a pause nor a silent sensor can be bridged by an open episode."""
+        last = None
+        if self._processed_ts:
+            try:
+                last = datetime.fromisoformat(self._processed_ts[-1])
+            except (TypeError, ValueError):
+                return True
+        for ref in (last, self._last_valid_ts):
+            if ref is None:
+                continue
+            try:
+                gap = (now - ref).total_seconds()
+            except TypeError:                       # naive/aware mix in restored state
+                return True
+            if gap < 0 or gap > MAX_OBSERVATION_GAP_S:
+                return True
+        return False
+
     # -- main -----------------------------------------------------------
 
     def process(self, snapshot: CapturedSnapshot) -> PipelineCycleResult:
@@ -174,11 +239,16 @@ class RuntimePipeline:
             return PipelineCycleResult(
                 regime=self._previous_regime, previous_regime=self._previous_regime,
                 completed=(), feature_valid_points=0, deduplicated=True, disturbed=False)
+        temp = _usable_indoor(snapshot.indoor_temp)
+        _now = datetime.fromisoformat(snapshot.ts)
+        if self._observation_interrupted(_now):
+            self.discard_open_episodes()
+        if temp is not None:
+            self._last_valid_ts = _now
         self._processed_ts.append(snapshot.ts)
         if len(self._processed_ts) > self._cap * 2:
             self._processed_ts = self._processed_ts[-self._cap:]
 
-        temp = snapshot.indoor_temp.value if snapshot.indoor_temp is not None else None
         self._traj.append((self._offset_ms(snapshot.ts), temp))
         if len(self._traj) > self._cap:
             self._traj = self._traj[-self._cap:]
@@ -307,8 +377,7 @@ class RuntimePipeline:
         # (PREHEAT->NORMAL) and the decision-keyed context tracker alone would miss it.
         _boost_realized = _tracked_realized_offset(_bd)
 
-        _fast_temp = (snapshot.fast_indoor_temp.value
-                      if snapshot.fast_indoor_temp is not None else None)
+        _fast_temp = _usable_indoor(snapshot.fast_indoor_temp)
         binp = BuilderInput(
             ts=datetime.fromisoformat(snapshot.ts), regime=regime, indoor_temp=temp,
             fast_indoor_temp=_fast_temp,
@@ -429,6 +498,7 @@ class RuntimePipeline:
             "prev_trv_setpoint": self._prev_trv_setpoint,
             "last_heating_setpoint": self._last_heating_setpoint,
             "drive_end_ts": self._drive_end_ts.isoformat() if self._drive_end_ts is not None else None,
+            "last_valid_ts": self._last_valid_ts.isoformat() if self._last_valid_ts is not None else None,
             "builders": {k: b.snapshot_state() for k, b in self._builders.items()},
         }
 
@@ -447,6 +517,11 @@ class RuntimePipeline:
         self._last_heating_setpoint = data.get("last_heating_setpoint")
         _det = data.get("drive_end_ts")
         self._drive_end_ts = datetime.fromisoformat(_det) if _det is not None else None
+        _lvt = data.get("last_valid_ts")            # absent in older snapshots
+        try:
+            self._last_valid_ts = datetime.fromisoformat(_lvt) if _lvt is not None else None
+        except (TypeError, ValueError):
+            self._last_valid_ts = None
         for k, b in self._builders.items():
             bs = data.get("builders", {}).get(k)
             if bs is None:

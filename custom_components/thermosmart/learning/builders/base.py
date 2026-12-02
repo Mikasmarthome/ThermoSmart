@@ -442,6 +442,14 @@ class EpisodeBuilder:
         except (KeyError, TypeError, ValueError) as err:
             raise BuilderStateError(f"corrupted snapshot: {err}") from err
 
+    def discard_open(self) -> bool:
+        """Drop the open episode without producing one (observation was interrupted).
+
+        Sequence numbers and dedup state are kept, so ids are never reused."""
+        was_open = self._active
+        self._reset_episode()
+        return was_open
+
     def reset(self) -> None:
         self._seq = 0
         self._last_ts = None

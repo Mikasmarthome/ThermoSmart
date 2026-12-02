@@ -560,6 +560,20 @@ class LearningShadowController:
         except Exception as err:
             self._record_error("cycle", err)
 
+    def pause_safe(self) -> None:
+        """D1: Learning is no longer effective (either switch off). Never raises.
+
+        Everything in progress is discarded, because its continuation would span a period
+        nobody observed: open episodes, the observation context, pending Boost attribution
+        and the applied Boost. Trained models, their evidence and their persistence stay."""
+        try:
+            self._release_boost_lifecycle_safe(BoostBlockReason.LEARNING_MODE_OFF)
+            self._boost_applied_comfort_time_utc = None
+            self._cp_abort("general:learning_paused")
+            self._runtime.discard_in_progress(self._zone, self._utcnow_iso())
+        except Exception as err:
+            self._record_error("pause", err)
+
     async def _async_load_episode_history_safe(self) -> None:
         """Load persisted episode history via LearningCaptureStores.episodes_store().
 

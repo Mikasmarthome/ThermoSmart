@@ -240,6 +240,18 @@ class _ZoneRuntime:
         # B2b-4d: at most ONE active deferred boost finalization per zone (post-reach observer).
         self.pending_boost_outcome: Any = None
 
+    def discard_in_progress(self) -> None:
+        """Forget what only makes sense if observation continues without interruption."""
+        self.pipeline.discard_open_episodes()
+        self.capture.close_open_decision()
+        self.pending_boost_contexts.clear()
+        self.pending_dispatch_records.clear()
+        self.pending_baseline_ctx.clear()
+        self.pending_boost_outcome = None
+        self.open_comparisons.clear()
+        self.last_regime = None
+        self._last_snapshot = None
+
     def serialize(self) -> dict:
         # B2b-attribution: persist pending boost contexts and dispatch records so that a
         # real dispatch that occurred before episode-close is never silently lost on restart.
@@ -519,6 +531,15 @@ class LearningRuntime:
             zr = _ZoneRuntime(zone_id, self._config)
             self._zones[zone_id] = zr
         return zr
+
+    def discard_in_progress(self, zone_id: str, now_iso: str) -> None:
+        """Drop open episodes and pending attribution of a zone; keep every trained model.
+
+        Marks the state dirty so the discarded snapshot cannot return after a restart."""
+        zr = self._zone(zone_id)
+        zr.discard_in_progress()
+        if self._persistence is not None:
+            self._persistence.mark_dirty(now_iso)
 
     def _emit_completed_episode(self, episode: Any) -> None:
         """Best-effort hand-off of one completed episode to the optional sink.

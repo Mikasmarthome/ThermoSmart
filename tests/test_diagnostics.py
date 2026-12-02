@@ -148,6 +148,8 @@ class TestZoneEntryDiagnostics:
         coord = MagicMock()
         coord._active_control = True
         coord._learning_mode_enabled.return_value = True
+        coord._learning_effective.return_value = False
+        coord.handover_snapshot.return_value = {"status": "completed"}
         coord._mode = "auto"
         coord.data = {"learning_confidence": 0.73}
         coord._learning_shadow = None  # simplest valid state — every helper falls back safely
@@ -158,6 +160,8 @@ class TestZoneEntryDiagnostics:
         assert result["runtime_state"] == {
             "active_control": True,
             "learning_enabled": True,
+            "learning_effective": False,
+            "handover": {"status": "completed"},
             "current_mode": "auto",
             "confidence": 0.73,
         }

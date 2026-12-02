@@ -60,6 +60,7 @@ class MaintenanceMixin:
 
         self._last_maintenance = now
         self._maintenance_running = True
+        generation = self._control_generation
         duration = VALVE_MAINTENANCE_DURATION_SUMMER_SEC if self._is_summer else VALVE_MAINTENANCE_DURATION_SEC
 
         # Rückkehrtemperatur nach Wartung: aktuelle Zieltemp bevorzugt,
@@ -114,6 +115,8 @@ class MaintenanceMixin:
                     await asyncio.gather(*tasks, return_exceptions=True)
 
                 await asyncio.sleep(duration)
+                if generation != self._control_generation:
+                    return  # a switch changed meanwhile: this run no longer owns the valves
 
                 tasks = [
                     async_device_command(

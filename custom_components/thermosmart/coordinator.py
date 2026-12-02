@@ -16,6 +16,7 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .handover import HandoverMixin
 from .temperature_units import (
     finite_float,
     is_plausible_temperature_c,
@@ -99,7 +100,7 @@ class ControlAdaptationMode:
 
     Invariants (computed each cycle, never stored as state):
       INACTIVE           — Learning OFF + Active Control OFF: no ThermoSmart influence
-      SHADOW_ONLY        — Learning ON  + Active Control OFF: observe and learn, no service calls
+      SHADOW_ONLY        — Learning ON  + Active Control OFF: monitoring only, Learning PAUSED (D1)
       DETERMINISTIC      — Learning OFF + Active Control ON:  TPI control, static defaults only
       ADAPTIVE           — Learning ON  + Active Control ON:  full adaptive Learning control
     """
@@ -146,6 +147,7 @@ class ThermoSmartCoordinator(
     MaintenanceMixin,
     SeasonMixin,
     WindowMixin,
+    HandoverMixin,
 ):
     """Koordinator für eine einzelne Heizzone.
 
@@ -154,6 +156,7 @@ class ThermoSmartCoordinator(
       MaintenanceMixin   – wöchentliche Ventilübung
       SeasonMixin        – Sommer-Erkennung und Frostschutz
       WindowMixin        – Fenstererkennung mit Verzögerungslogik
+      HandoverMixin      – geordnete Übergabe der Geräte bei Active Control AUS
     """
 
     def __init__(
@@ -174,6 +177,11 @@ class ThermoSmartCoordinator(
 
         # Steuerungszustand
         self._active_control: bool = False
+        # D1: increases with every Active Control / Learning switch change. A cycle
+        # remembers the value its decision is based on; once it differs, the decision
+        # is obsolete and must neither reach a device nor a model.
+        self._control_generation: int = 0
+        self._cycle_generation: int | None = None
         self._shutting_down: bool = False
         self._cycle_running: bool = False
         self._followup_pending: bool = False
@@ -191,6 +199,10 @@ class ThermoSmartCoordinator(
         # (event identity UTC ISO, comfort target at start). Deliberately NOT persisted:
         # a restart/reload re-evaluates from the plain start condition.
         self._preheat_latch: tuple[str, float] | None = None
+        # D1: True while the latched preheat is justified ONLY by a learned duration.
+        # Cleared as soon as the deterministic rule would have started it as well.
+        self._preheat_latch_learned: bool = False
+        self._init_handover()
         self._pre_vacation_mode: str | None = None
         self._summer_override: bool | None = None
 
@@ -414,7 +426,37 @@ class ThermoSmartCoordinator(
         """Set the user-facing Learning switch state (the effective-learning
         owner). Called on restore (before the first refresh) and on every
         user toggle; combined with the config flag in _learning_mode_enabled()."""
+        was_effective = self._learning_effective()
+        if bool(on) != self._learning_switch_on:
+            self._control_generation += 1
         self._learning_switch_on = bool(on)
+        self._on_learning_effective_change(was_effective)
+
+    def _learning_effective(self, cfg: dict | None = None) -> bool:
+        """The ONE predicate for training and learned control influence (D1).
+
+        Both switches, the zone's config flag and a completed Active Control restore
+        are required. Everything that trains a model or lets a learned value influence
+        a decision asks this; ``_learning_mode_enabled`` only describes the user's
+        Learning setting (status display).
+        """
+        return (self._active_control
+                and self._active_control_initialized
+                and not self._shutting_down
+                and self._learning_mode_enabled(self.zone_cfg if cfg is None else cfg))
+
+    @property
+    def cycle_obsolete(self) -> bool:
+        """True when a switch changed after the running cycle took its decision."""
+        return (self._cycle_generation is not None
+                and self._cycle_generation != self._control_generation)
+
+    def _on_learning_effective_change(self, was_effective: bool) -> None:
+        """Learning stopped being effective: drop everything that is still in progress.
+
+        Trained models and their persistence are untouched."""
+        if was_effective and not self._learning_effective() and self._learning_shadow is not None:
+            self._learning_shadow.pause_safe()
 
     # ── Setter ──────────────────────────────────────────────────────
 
@@ -422,10 +464,22 @@ class ThermoSmartCoordinator(
         """The single owner of the control-enabled state.
 
         The climate entity and the Active Control switch both read it from here
-        and are notified so neither can drift from the other.
+        and are notified so neither can drift from the other. Switching it off
+        starts the bounded device handover, which the next cycle executes.
         """
+        active = bool(active)
+        was_active, was_effective = self._active_control, self._learning_effective()
+        if active != was_active:
+            self._control_generation += 1
         self._active_control = active
         self._active_control_initialized = True
+        if was_active and not active:
+            if self._maintenance_task is not None and not self._maintenance_task.done():
+                self._maintenance_task.cancel()
+            self._begin_handover()
+        elif active and not was_active:
+            self._supersede_handover()
+        self._on_learning_effective_change(was_effective)
         _LOGGER.info(
             "ThermoSmart '%s': Aktive Steuerung %s",
             self.zone_name,
@@ -483,6 +537,9 @@ class ThermoSmartCoordinator(
 
     def _finish_cycle(self) -> None:
         self._cycle_running = False
+        if self.cycle_obsolete:
+            self._followup_pending = True
+        self._cycle_generation = None
         changed, self._trv_changes_in_cycle = self._trv_changes_in_cycle, set()
         if any(map(self._trv_differs_from_command, changed)):
             self._followup_pending = True
@@ -782,6 +839,7 @@ class ThermoSmartCoordinator(
             cancel()
         self._window_delay_cancel.clear()
         self._cancel_presence_delay_timer()
+        self._cancel_handover_retry()
 
     def _cancel_presence_delay_timer(self) -> None:
         if self._presence_delay_cancel is not None:
@@ -978,6 +1036,8 @@ class ThermoSmartCoordinator(
             cfg = self.zone_cfg
 
             weather_data = await self.weather_engine.async_get_data()
+            # Everything from here on is decided on the switch state of this moment.
+            self._cycle_generation = self._control_generation
             self._update_summer_mode(weather_data)
 
             presence = self._get_presence_state()
@@ -1034,12 +1094,14 @@ class ThermoSmartCoordinator(
             recommendation["is_summer"] = effective_summer
 
             # Derive adaptation mode once per cycle from the two user-visible switches.
-            # All Learning adaptive reads below are gated on _learning_mode_on so that
-            # Learning OFF → only deterministic defaults influence real control.
-            _learning_mode_on = self._learning_mode_enabled(cfg)
+            # All Learning adaptive reads below are gated on _learning_mode_on (D1: BOTH
+            # switches), otherwise only deterministic defaults influence the decision.
+            _learning_mode_on = self._learning_effective(cfg)
             _active_control_on = self._active_control
-            _adaptation_mode = ControlAdaptationMode.derive(_learning_mode_on, _active_control_on)
+            _adaptation_mode = ControlAdaptationMode.derive(
+                self._learning_mode_enabled(cfg), _active_control_on)
             recommendation["adaptation_mode"] = _adaptation_mode
+            recommendation["learning_effective"] = _learning_mode_on
 
             # B2b-bootstrap: pass zone-configured device prior to the boost model so
             # it can run initial controlled trials before any adaptive evidence exists.
@@ -1332,6 +1394,8 @@ class ThermoSmartCoordinator(
             # Runs BEFORE dispatch so the approved offset flows through device guards and
             # the single setpoint dispatch path.  Never raises into heating.
             _boost_result = None  # AdaptiveBoostControlResult | None; None = not evaluated this cycle
+            if self.cycle_obsolete:
+                return self._obsolete_cycle_result(weather_data, recommendation, presence)
             if self._learning_shadow is not None and not effective_summer:
                 # Pre-dispatch device availability: if any setpoint TRV is unavailable
                 # right now, block boost for this cycle to prevent partial dispatch.
@@ -1358,7 +1422,8 @@ class ThermoSmartCoordinator(
                 try:
                     _boost_result = self._learning_shadow.resolve_adaptive_boost_control(
                         recommendation,
-                        learning_mode_on=_learning_mode_on,
+                        # The resolver needs both switches (D1) and names the one that blocks.
+                        learning_mode_on=self._learning_mode_enabled(cfg),
                         active_control_on=self._active_control,
                         restore_pending=_restore_pending,
                         boost_runtime_limit=TPI_MAX_BOOST_CELSIUS,
@@ -1420,8 +1485,9 @@ class ThermoSmartCoordinator(
                 await self._watchdog_hvac(cfg, recommendation)
                 await self._async_calibrate_trvs(cfg, recommendation)
                 _sp_stats = await self._apply_temperature(cfg, recommendation)
-                _dispatch_failure_crossed = self._update_dispatch_failure_counters(_sp_stats)
-                self._maybe_record_dispatch_failure_event(_dispatch_failure_crossed)
+                if not self.cycle_obsolete:  # a refused obsolete command is no device failure
+                    _dispatch_failure_crossed = self._update_dispatch_failure_counters(_sp_stats)
+                    self._maybe_record_dispatch_failure_event(_dispatch_failure_crossed)
                 # Direkte Ventilsteuerung nach Setpoint-Schreiben
                 duty = recommendation.get("tpi_duty_cycle", 0.0)
                 if recommendation.get("window_open"):
@@ -1431,11 +1497,18 @@ class ThermoSmartCoordinator(
                 await self._async_apply_quirks(cfg)
                 await self._apply_frost_protection(cfg)
                 recommendation["trv_setpoint"] = TEMP_FROST_PROTECTION
+            else:
+                await self._async_run_handover(cfg, recommendation)
 
             # An unload that started during dispatch ends the cycle here: a zone
             # being torn down records nothing and starts nothing new.
             if self._shutting_down:
                 return self.data
+            # So does a switch change: what was dispatched before it stays on the device,
+            # nothing else is sent, and nothing is trained from a half-executed decision.
+            # The follow-up cycle decides on the new switch state.
+            if self.cycle_obsolete:
+                return self._obsolete_cycle_result(weather_data, recommendation, presence)
 
             # ── Post-dispatch dispatch truth (before LiveDecisionRecord) ─────────────
             # Compute dispatch status now so both the per-device applied truth and the
@@ -1775,6 +1848,20 @@ class ThermoSmartCoordinator(
             raise UpdateFailed(f"ThermoSmart '{self.zone_name}': {err}") from err
         finally:
             self._finish_cycle()
+
+    def _obsolete_cycle_result(self, weather_data: dict, recommendation: dict, presence) -> dict:
+        """Result of a cycle whose decision became obsolete: display data only."""
+        recommendation["heating_failure"] = self._heating_failure_notified
+        recommendation["learning_effective"] = self._learning_effective()
+        recommendation["cycle_obsolete"] = True
+        if self._learning_shadow is not None:
+            self._learning_shadow.clear_last_trace()
+        return {
+            "weather": weather_data,
+            "zone": recommendation,
+            "active_control": self._active_control,
+            "presence": presence,
+        }
 
     # ── Präsenz ──────────────────────────────────────────────────────
 
@@ -2319,7 +2406,7 @@ class ThermoSmartCoordinator(
     # ── Berechnung ───────────────────────────────────────────────────
 
     async def _compute_recommendation(self, cfg: dict, weather_data: dict, mode: str) -> dict:
-        _learning_mode_on = self._learning_mode_enabled(cfg)
+        _learning_mode_on = self._learning_effective(cfg)
         # H1 dual room-temperature signal:
         #   ema  — EMA-smoothed; preserves the historical ``current_temp`` used for
         #          slope/trend/learning (identical to the prior
@@ -2425,13 +2512,28 @@ class ThermoSmartCoordinator(
             mins_until_comfort = self._minutes_until_next_comfort(cfg)
             _ev = self._next_comfort_event(cfg)
             _preheat_event_id = _ev.astimezone(timezone.utc).isoformat() if _ev is not None else None
+            # D1: would the deterministic rule start (or have started) this preheat too?
+            _det_minutes, _ = LearningShadowController.compute_deterministic_preheat_baseline(
+                current_temp, comfort_temp)
+            _det_start = (mins_until_comfort is not None and _det_minutes > 0
+                          and 0 < mins_until_comfort <= _det_minutes)
+            if self._preheat_latch is not None and self._preheat_latch_learned:
+                if _det_start:
+                    self._preheat_latch_learned = False   # now justified without Learning
+                elif not _learning_mode_on:
+                    # Only a learned duration started it and Learning no longer applies.
+                    self._preheat_latch = None
+                    self._preheat_latch_learned = False
             _latch = self._preheat_latch
             if (mins_until_comfort is not None and preheat_minutes > 0
                     and 0 < mins_until_comfort <= preheat_minutes):
                 base_target = comfort_temp
                 preheat_active = True
                 if _preheat_event_id is not None:
-                    self._preheat_latch = (_preheat_event_id, float(comfort_temp))
+                    _new_latch = (_preheat_event_id, float(comfort_temp))
+                    if _latch != _new_latch:
+                        self._preheat_latch_learned = not _det_start
+                    self._preheat_latch = _new_latch
             elif (_latch is not None and _preheat_event_id is not None
                     and _latch == (_preheat_event_id, float(comfort_temp))
                     and mins_until_comfort is not None and mins_until_comfort > 0):
@@ -2440,6 +2542,7 @@ class ThermoSmartCoordinator(
                 preheat_latched = True
             else:
                 self._preheat_latch = None
+                self._preheat_latch_learned = False
             if preheat_active:
                 _LOGGER.debug(
                     "ThermoSmart '%s': Vorheizen%s – %d min bis Komfortphase, %.1f min Aufheizzeit [%s]",
@@ -2448,6 +2551,7 @@ class ThermoSmartCoordinator(
                 )
         else:
             self._preheat_latch = None
+            self._preheat_latch_learned = False
 
         if self._override is not None and self._override_schedule_period is not None:
             current_period = self._current_schedule_period()
@@ -2626,6 +2730,9 @@ class ThermoSmartCoordinator(
             "preheat_minutes": preheat_minutes,
             "preheat_active": preheat_active,
             "preheat_latched": preheat_latched,
+            # D1: what justifies the running preheat ("learned" | "deterministic").
+            "preheat_source": (("learned" if self._preheat_latch_learned else "deterministic")
+                               if preheat_active else None),
             "preheat_event_utc": _preheat_event_id if preheat_active else None,
             "preheat_status": preheat_status,
             # D2-C1b: additive, Preheat-ONLY conditioned-activation diagnostics for the

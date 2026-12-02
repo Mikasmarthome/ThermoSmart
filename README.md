@@ -75,7 +75,7 @@ Restart Home Assistant, then: **Settings → Integrations → Add Integration �
 
 Add **ThermoSmart System** first (Summer mode select + Vacation switch), then add each heating zone.
 
-**Observation mode is recommended to start.** With Active Control off, ThermoSmart watches your existing TRVs and builds an initial thermal model without sending any commands to your heating devices. Use the first day or two to verify that sensors, temperatures, and schedules are configured correctly — then enable Active Control whenever you're ready. Learning continues in both modes; Observation mode is not a prerequisite.
+**Observation mode is recommended to start.** With Active Control off, ThermoSmart shows what it would do without sending any commands to your heating devices. Use the first day or two to verify that sensors, temperatures, and schedules are configured correctly — then enable Active Control whenever you're ready. Learning needs Active Control: it is paused in Observation mode, and Observation mode is not a prerequisite.
 
 ### Zone Configuration (4 steps)
 
@@ -164,7 +164,7 @@ These devices have a named profile. Autodetection of valve, calibration, and qui
 
 ### Warning profiles — observation only recommended
 
-ThermoSmart can observe these devices and record learning data, but active setpoint control is not recommended. Cloud-based devices periodically override setpoints from external sources — ThermoSmart would learn the cloud's behaviour rather than your building's.
+ThermoSmart can monitor these devices, but active setpoint control is not recommended. Cloud-based devices periodically override setpoints from external sources — ThermoSmart would learn the cloud's behaviour rather than your building's.
 
 | Device | Reason |
 |---|---|
@@ -224,7 +224,7 @@ Sets all zones to the configured vacation temperature (default 12 °C). Takes pr
 
 | Status | Meaning |
 |---|---|
-| `observation_mode` | Active Control OFF, learning ON |
+| `observation_mode` | Active Control OFF, learning ON (paused) |
 | `heating` | Actively heating toward target |
 | `idle` | Target reached, maintaining |
 | `preheating` | Heating before scheduled comfort time |
@@ -243,24 +243,33 @@ Sets all zones to the configured vacation temperature (default 12 °C). Takes pr
 HACS → Integrations → ThermoSmart → **Update** → Restart Home Assistant. Learning data is preserved across updates.
 
 **What is Observation mode?**  
-Active Control OFF: ThermoSmart reads what your existing controller does and learns from it — it sends no commands to your heating devices (no setpoints, no `external_temperature_input`, no `valve_opening_degree`, no calibration). Switch to Active Control when you're ready.
+Active Control OFF: ThermoSmart monitors and shows its recommendation, but does not regulate — no setpoints, no `external_temperature_input`, no `valve_opening_degree`, no calibration — and it does not learn. Switch to Active Control when you're ready.
 
-One thing is restored, never newly changed: if you enabled *Automatically use external room temperature* and ThermoSmart itself switched a TRV's temperature source to `external` while Active Control was on, it switches that TRV back to `internal` when Active Control is turned off, in summer mode, or when the zone is unloaded. A temperature source ThermoSmart did not set itself is never touched.
+**What happens when I switch Active Control off?**
+
+ThermoSmart drives many TRVs with a temporarily raised setpoint. When you switch Active Control off, it replaces that once by the normal target temperature (or the window / frost temperature while one of those applies), so the TRV is not left heating at full power. It only ever lowers a setpoint, tries at most three times per TRV, and then sends nothing more. If a device could not be returned to normal operation you get a notification. Two cases always need your attention:
+
+- **Directly controlled valves** (see *Which TRVs use direct valve control?*) keep their last opening, because no safe position is known for every device. Return the valve to its own control.
+- **External room temperature:** ThermoSmart stops updating it. If you selected the external source on the TRV yourself, set it back to internal.
+
+Unloading, reloading or removing a zone, and stopping Home Assistant, do not trigger this handover. Switch Active Control off first if you want to stop using ThermoSmart.
+
+One more thing is restored, never newly changed: if you enabled *Automatically use external room temperature* and ThermoSmart itself switched a TRV's temperature source to `external` while Active Control was on, it switches that TRV back to `internal` when Active Control is turned off, in summer mode, or when the zone is unloaded. A temperature source ThermoSmart did not set itself is never touched.
 
 **What do the Learning and Active Control switches actually do together?**  
 ThermoSmart combines two independent switches:
 
-- **Learning enabled + Active Control off** — ThermoSmart observes and learns, but sends no commands to your heating devices.
+- **Learning enabled + Active Control off** — ThermoSmart only monitors. Learning is paused and resumes with Active Control; everything learned so far is kept.
 - **Learning disabled + Active Control on** — ThermoSmart controls deterministically using TPI, without any adaptive learning adjustments.
 - **Learning enabled + Active Control on** — ThermoSmart controls adaptively: the Learning runtime supplies the preheat timing and boost it has learned for the zone, falling back to deterministic defaults until there is enough evidence. The TPI control coefficients themselves stay the configured/default deterministic values.
-- **Both off** — ThermoSmart remains inactive for that zone.
+- **Both off** — ThermoSmart only monitors that zone.
 
 **Does ThermoSmart still use the outdoor temperature?**
 
 Yes. The configured/default TPI coefficients are always authoritative — the learned values are observed and shown in diagnostics but are not applied to the TPI coefficients. Outdoor temperature still influences heating effort through TPI's built-in outdoor term and shortens or lengthens pre-heating, and the separate weather-forecast suppression still trims heating when a warm day is coming. ThermoSmart no longer applies a hidden outdoor-dependent offset to your desired room temperature; the number written to a TRV can still be a temporary *boosted setpoint* (a control signal to drive the valve harder), which is distinct from the room temperature you asked for.
 
 **How long until the learning algorithm is effective?**  
-Learning builds from active heating observations and works in both Observation mode and Active Control. The `sensor.*_confidence` value (0–100%) is a calibrated combination of how much data has accumulated, how diverse and clean it is, and how well outcomes have been validated — not a simple observation count. It measures how mature and trustworthy the collected data is; it is **not** a percentage of energy saved, of optimization achieved, or of guaranteed comfort, and it does not mean every learned model is driving your heating (some models are observational or feed diagnostics only). Early on, built-in physical defaults carry more weight; as real heating cycles accumulate the learned pre-heating and boost increasingly inform control. How quickly this happens depends on how often your heating runs.
+Learning builds from active heating observations while Active Control is on. The `sensor.*_confidence` value (0–100%) is a calibrated combination of how much data has accumulated, how diverse and clean it is, and how well outcomes have been validated — not a simple observation count. It measures how mature and trustworthy the collected data is; it is **not** a percentage of energy saved, of optimization achieved, or of guaranteed comfort, and it does not mean every learned model is driving your heating (some models are observational or feed diagnostics only). Early on, built-in physical defaults carry more weight; as real heating cycles accumulate the learned pre-heating and boost increasingly inform control. How quickly this happens depends on how often your heating runs.
 
 **A sensor goes offline — what happens?**  
 ThermoSmart averages the remaining sensors. Temperature decisions pause only if all sensors in a zone are unavailable simultaneously.
@@ -290,7 +299,7 @@ When ThermoSmart is in **Active Control**, it calls `climate.set_temperature` on
 
 **You do not need to delete the internal schedule.** It has no effect while the TRV is in `heat` mode. If Active Control is ever disabled and the TRV is switched back to `auto` manually, the internal schedule becomes active again.
 
-In **Observation mode** ThermoSmart does not write setpoints, so the TRV stays in whatever mode it was last set to (typically `auto` after initial pairing). Observations and learning are recorded correctly regardless of the TRV's active mode.
+In **Observation mode** ThermoSmart does not write setpoints, so the TRV stays in whatever mode it was last set to (typically `auto` after initial pairing). Monitoring works regardless of the TRV's active mode.
 
 ---
 

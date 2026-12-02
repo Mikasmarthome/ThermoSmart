@@ -4,7 +4,7 @@ Proves that the two public switches (Learning / Active Control) produce exactly
 four deterministic operating modes across all subsystems:
 
   INACTIVE      — Learning OFF + Active OFF  → no influence, no dispatch, no learning
-  SHADOW_ONLY   — Learning ON  + Active OFF  → learning/observation, zero service calls
+  SHADOW_ONLY   — Learning ON  + Active OFF  → monitoring only, Learning paused (D1)
   DETERMINISTIC — Learning OFF + Active ON   → real dispatch, static defaults only
   ADAPTIVE      — Learning ON  + Active ON   → real dispatch + Learning adaptive values
 
@@ -187,14 +187,12 @@ class TestTPIAuthorityPerMode:
         assert zone.get("tpi_coef_source") == "deterministic_baseline"
 
     @pytest.mark.asyncio
-    async def test_shadow_only_reads_le2_coefficients(self):
-        """PB4 SHADOW_ONLY: the learned TPI coef override is DISABLED for control, so the
-        control source is the deterministic baseline; the learned read stays observable via
-        the ``learned_tpi_override_disabled`` diagnostic marker."""
+    async def test_shadow_only_reads_no_learned_coefficients(self):
+        """D1 SHADOW_ONLY: no learned read at all while Active Control is off."""
         coord, _ = await _coord_with_shadow(True, False)
         zone = await _cycle(coord)
         assert zone.get("tpi_coef_source") == "deterministic_baseline"
-        assert (zone.get("tpi_coef_diag") or {}).get("learned_tpi_override_disabled") is True
+        assert "learned_tpi_override_disabled" not in (zone.get("tpi_coef_diag") or {})
 
     @pytest.mark.asyncio
     async def test_adaptive_reads_le2_coefficients(self):
@@ -291,12 +289,12 @@ class TestObservationStoragePerMode:
         assert not spy.called, "observe_safe must not be called in DETERMINISTIC mode"
 
     @pytest.mark.asyncio
-    async def test_shadow_only_observe_safe_called(self):
-        """SHADOW_ONLY: observe_safe IS called (Learning ON)."""
+    async def test_shadow_only_observe_safe_not_called(self):
+        """D1 SHADOW_ONLY: no training observation while Active Control is off."""
         coord, shadow = await _coord_with_shadow(True, False)
         with _patch.object(shadow, "observe_safe", wraps=shadow.observe_safe) as spy:
             await _cycle(coord)
-        assert spy.called, "observe_safe must be called in SHADOW_ONLY mode"
+        assert not spy.called, "D1: training needs both switches"
 
     @pytest.mark.asyncio
     async def test_adaptive_observe_safe_called(self):
@@ -319,12 +317,13 @@ class TestObservationStoragePerMode:
         assert True  # verified by test_deterministic_observe_safe_not_called above
 
     @pytest.mark.asyncio
-    async def test_shadow_only_no_service_call_but_observation_runs(self):
-        """SHADOW_ONLY: both invariants hold in the same cycle."""
+    async def test_shadow_only_monitors_without_dispatch_or_training(self):
+        """SHADOW_ONLY: the recommendation is still computed, nothing is sent or trained."""
         coord, shadow = await _coord_with_shadow(True, False)
         with _patch.object(shadow, "observe_safe", wraps=shadow.observe_safe) as spy:
-            await _cycle(coord)
-        assert spy.called, "observation must run"
+            zone = await _cycle(coord)
+        assert zone.get("effective_target") is not None, "monitoring must run"
+        assert not spy.called
         assert not coord.control_calls, "no dispatch may occur"
 
 

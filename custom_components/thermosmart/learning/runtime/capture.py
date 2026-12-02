@@ -639,6 +639,10 @@ class CaptureCoordinator:
     def _same_decision_class(self, a: "DecisionType", b: "DecisionType") -> bool:
         return a is b or (a in self._HEATING_CLASS and b in self._HEATING_CLASS)
 
+    def close_open_decision(self) -> None:
+        """End the open decision; the next captured cycle starts a new one."""
+        self._open = None
+
     def _decision_changed(self, inp: RuntimeCycleInput) -> bool:
         d = inp.controller_decision
         if self._open is None:

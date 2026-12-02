@@ -491,15 +491,15 @@ class TestRestoreMatrixUnit:
         assert zone2.get("adaptation_mode") == ControlAdaptationMode.INACTIVE
 
     @pytest.mark.asyncio
-    async def test_shadow_only_restart_restores_observation(self):
-        """SHADOW_ONLY → restart → SHADOW_ONLY: observation resumes after restart."""
+    async def test_shadow_only_restart_stays_paused(self):
+        """D1 SHADOW_ONLY → restart → SHADOW_ONLY: Learning stays paused after restart."""
         coord, shadow, store = await _coord_with_shadow(True, False)
         await _cycle(coord)
         # Restart: create new coordinator with same store (persisted state)
         coord2, shadow2, store2 = await _coord_with_shadow(True, False)
         with _patch.object(shadow2, "observe_safe", wraps=shadow2.observe_safe) as spy:
             await _cycle(coord2)
-        assert spy.called, "SHADOW_ONLY after restart must still observe"
+        assert not spy.called, "Learning needs Active Control"
         assert not coord2.control_calls
 
     @pytest.mark.asyncio

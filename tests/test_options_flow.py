@@ -367,28 +367,32 @@ class TestOptionsHubValidation:
         result = await _save_section(hass, form, {**_STEP_DEVICES, "climate_entities": []})
         assert result["errors"].get("climate_entities") == "required"
 
-    async def test_schedule_night_above_comfort_shows_error(self, hass, enable_custom_integrations):
+    async def test_schedule_every_ordering_is_saved_without_touching_others(self, hass, enable_custom_integrations):
+        import itertools
+        for perm in itertools.permutations((17.0, 19.0, 21.0)):
+            entry = _zone_entry()
+            entry.add_to_hass(hass)
+            hub = await _open_hub(hass, entry)
+            form = await _select_section(hass, hub, "schedule")
+            c, n, a = perm
+            result = await _save_section(
+                hass, form, {**_STEP_SCHEDULE, "comfort_temp": c, "night_temp": n, "away_temp": a}
+            )
+            assert result["type"] == FlowResultType.CREATE_ENTRY and not result.get("errors"), perm
+            assert (result["data"]["comfort_temp"], result["data"]["night_temp"],
+                    result["data"]["away_temp"]) == perm
+
+    async def test_schedule_owner_example_20_5_19_18(self, hass, enable_custom_integrations):
         entry = _zone_entry()
         entry.add_to_hass(hass)
-
         hub = await _open_hub(hass, entry)
         form = await _select_section(hass, hub, "schedule")
         result = await _save_section(
-            hass, form, {**_STEP_SCHEDULE, "comfort_temp": 21.0, "night_temp": 22.0}
-        )
-        assert result["type"] == FlowResultType.FORM
-        assert result["errors"].get("night_temp") == "night_temp_too_high"
-
-    async def test_schedule_away_above_night_shows_error(self, hass, enable_custom_integrations):
-        entry = _zone_entry()
-        entry.add_to_hass(hass)
-
-        hub = await _open_hub(hass, entry)
-        form = await _select_section(hass, hub, "schedule")
-        result = await _save_section(
-            hass, form, {**_STEP_SCHEDULE, "night_temp": 18.0, "away_temp": 19.0}
-        )
-        assert result["errors"].get("away_temp") == "away_temp_too_high"
+            hass, form,
+            {**_STEP_SCHEDULE, "comfort_temp": 20.5, "away_temp": 19.0, "night_temp": 18.0})
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert result["data"]["comfort_temp"] == 20.5 and result["data"]["away_temp"] == 19.0
+        assert result["data"]["night_temp"] == 18.0
 
     async def test_weather_invalid_entity_shows_error(self, hass, enable_custom_integrations):
         entry = _zone_entry()

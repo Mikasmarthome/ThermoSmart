@@ -97,9 +97,7 @@
     "error": {
       "entity_not_found": "Entita počasia sa nenašla. Vyberte platnú entitu alebo nechajte pole prázdne.",
       "name_required": "Zadajte názov zóny.",
-      "required": "Vyžaduje sa aspoň jeden termostat / TRV.",
-      "night_temp_too_high": "Nočná teplota musí byť nižšia ako komfortná teplota.",
-      "away_temp_too_high": "Teplota neprítomnosti nesmie byť vyššia ako nočná teplota."
+      "required": "Vyžaduje sa aspoň jeden termostat / TRV."
     },
     "abort": {
       "already_configured": "Táto zóna je už nakonfigurovaná.",

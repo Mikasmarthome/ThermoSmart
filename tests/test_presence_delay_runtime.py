@@ -11,6 +11,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from custom_components.thermosmart.const import (
     CONF_HOME_ZONE,
     CONF_PRESENCE_ARRIVAL_DELAY,
@@ -308,3 +310,15 @@ class TestOptionsOverrideData:
             assert coord._get_presence_state()["all_away"] is True
         finally:
             patcher.stop()
+
+
+class TestDelayValueSanitising:
+    """U2: a malformed / out-of-range stored delay never crashes the cycle."""
+
+    @pytest.mark.parametrize("raw, expected", [
+        (0, 0.0), (30, 30.0), ("30", 30.0), (30.5, 30.5), (-5, 0.0), (999, 60.0), (60, 60.0),
+        ("abc", 0.0), (None, 0.0), (float("nan"), 0.0), (float("inf"), 0.0), (True, 0.0), ([], 0.0),
+    ])
+    def test_minutes_are_sanitised(self, raw, expected):
+        from custom_components.thermosmart.coordinator import ThermoSmartCoordinator
+        assert ThermoSmartCoordinator._presence_delay_minutes(raw) == expected

@@ -14,12 +14,19 @@ from .base import (
 )
 
 
+# An episode opening within this time after a maximum-duration cut continues that run.
+_CONTINUATION_S = 900.0
+
+
 class HeatingEpisodeBuilder(EpisodeBuilder):
     episode_type = EpisodeType.HEATING
 
     def __init__(self, learning_zone_id, params=None) -> None:
         super().__init__(learning_zone_id, params)
         self.trajectory_cap = self._params.heating_trajectory_cap
+        # End of an episode that was cut only because it reached the maximum duration.
+        # An episode opening right after it continues the same heating run.
+        self._cut_at = None
 
     def _step(self, inp: BuilderInput) -> BuilderResult:
         regime = inp.regime.regime if inp.regime else None
@@ -56,6 +63,7 @@ class HeatingEpisodeBuilder(EpisodeBuilder):
             self._accumulate(inp)
 
             if self._episode_duration_s(inp.ts) > self._params.max_episode_duration_s:
+                self._cut_at = inp.ts
                 return self._close(ReasonCode.CLOSED_MAX_DURATION, inp)
             return BuilderResult(BuilderAction.CONTINUED, open_episode_id=self._episode_id,
                                  reason_codes=(ReasonCode.CONTINUED.value,))
@@ -65,9 +73,17 @@ class HeatingEpisodeBuilder(EpisodeBuilder):
                 and inp.regime.reliability >= self._params.min_open_reliability
                 and self._is_disturbance(inp) is None):
             self._open(inp, self.trajectory_cap)
+            self._extra["continued"] = (
+                self._cut_at is not None
+                and (inp.ts - self._cut_at).total_seconds() <= _CONTINUATION_S)
+            self._cut_at = None
             return BuilderResult(BuilderAction.OPENED, open_episode_id=self._episode_id,
                                  reason_codes=(ReasonCode.OPENED.value,))
         return BuilderResult(BuilderAction.NO_CHANGE)
+
+    def discard_open(self) -> bool:
+        self._cut_at = None
+        return super().discard_open()
 
     def _close(self, reason: ReasonCode, inp: BuilderInput) -> BuilderResult:
         bad = self._too_short_or_sparse(inp.ts)
@@ -86,6 +102,7 @@ class HeatingEpisodeBuilder(EpisodeBuilder):
             start_temp=start_temp, target=target,
             trajectory=self._traj.build(self.trajectory_cap),
             controller=None, trv_binding_id=inp.trv_binding_id,
+            confounder_flags=(("continued_heating",) if self._extra.get("continued") else ()),
         )
         # D2-A: finalise outdoor evidence BEFORE _finalize resets episode state.
         outdoor = self._build_outdoor_evidence(inp.ts)

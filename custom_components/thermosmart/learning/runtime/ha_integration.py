@@ -288,6 +288,7 @@ def build_runtime_cycle_input(zone_id: str, recommendation: Mapping[str, Any], *
     return RuntimeCycleInput(
         zone_id=zone_id, ts=ts, target_c=target, trv_setpoint_c=setpoint, indoor_temp=indoor,
         fast_indoor_temp=fast_indoor,
+        indoor_discontinuity=bool(rec.get("room_signal_discontinuity")),
         schedule=ScheduleTarget(comfort_time_utc=schedule_comfort_time_utc,
                                 comfort_temperature_c=schedule_comfort_temperature_c)
         if schedule_comfort_time_utc and schedule_comfort_temperature_c is not None else None,
@@ -454,6 +455,8 @@ class LearningShadowController:
         self._last_comfort_time_utc: Optional[str] = None
         # PBH4 L7: last freshness-gate verdict per model key (diagnostics only).
         self._freshness_gate: dict = {}
+        # Models whose confidence gate is currently open (see _confidence_gate).
+        self._confidence_open: set = set()
         # Context snapshot at boost-apply time: compared each cycle to detect schedule transitions.
         # A change in comfort_time (same target, new period) triggers a hard schedule_change release.
         self._boost_applied_comfort_time_utc: Optional[str] = None
@@ -569,6 +572,7 @@ class LearningShadowController:
         try:
             self._release_boost_lifecycle_safe(BoostBlockReason.LEARNING_MODE_OFF)
             self._boost_applied_comfort_time_utc = None
+            self._confidence_open.clear()        # applied values have to qualify again
             self._cp_abort("general:learning_paused")
             self._runtime.discard_in_progress(self._zone, self._utcnow_iso())
         except Exception as err:
@@ -1408,16 +1412,37 @@ class LearningShadowController:
             zr = self._runtime._zone(self._zone)
             model = zr.orchestrator.models.get(model_key)
             ts = getattr(getattr(model, "_state", None), "last_update_ts", None)
-            a = assess_freshness(self._utcnow_iso(), ts)
-            self._freshness_gate[model_key] = a.reason
-            return a.applicable, a.reason
+            now = self._utcnow_iso()
+            a = assess_freshness(now, ts)
+            applicable, reason = a.applicable, a.reason
+            # AL2b: recent is not enough. One new episode must not revive a value that
+            # mostly stands for old evidence: several recent episodes have to confirm it.
+            history = getattr(getattr(model, "_state", None), "history", None)
+            if applicable and history is not None:
+                general = model._state.general
+                n = getattr(general, "effective_n", None)
+                if n is None:
+                    n = general.rise.effective_n
+                if not history.representative(now, n):
+                    applicable, reason = False, "unconfirmed"
+            self._freshness_gate[model_key] = reason
+            return applicable, reason
         except Exception as err:
             self._record_error("freshness_gate", err)
             self._freshness_gate[model_key] = "error"
             return False, "error"
 
+    def _confidence_gate(self, model_key: str, confidence: float) -> bool:
+        """Confidence gate with hysteresis (session state; a restart must qualify again)."""
+        was_open = model_key in self._confidence_open
+        limit = self._PREHEAT_KEEP_CONFIDENCE if was_open else self._PREHEAT_MIN_CONFIDENCE
+        is_open = confidence >= limit            # NaN compares False and closes the gate
+        (self._confidence_open.add if is_open else self._confidence_open.discard)(model_key)
+        return is_open
+
     def freshness_gate_snapshot(self) -> dict:
-        """Last gate verdict per model (``fresh``/``aging`` applied; others fell back)."""
+        """Last gate verdict per model (``fresh``/``aging`` applied; others fell back, e.g.
+        ``unconfirmed`` = too few recent episodes to trust the value)."""
         return dict(self._freshness_gate)
 
     def _boost_model(self):
@@ -2337,6 +2362,13 @@ class LearningShadowController:
                     clamp_applied=False, source_decision_id=None,
                 )
 
+            # AL2b: learned Boost evidence ages like every other learned value. A missing
+            # timestamp is not judged here (a bootstrap trial has no evidence yet).
+            if readiness.learning_readiness != "bootstrap":
+                _age_ok, _age_reason = self.evidence_applicable("boost")
+                if not _age_ok and _age_reason in ("stale", "future", "invalid"):
+                    return _blocked(f"evidence_{_age_reason}", scope=selected_scope, release=True)
+
             # Gate 4 passed — emit readiness diagnostics on recommendation
             try:
                 recommendation["_boost_readiness"] = readiness.to_dict()
@@ -2714,6 +2746,10 @@ class LearningShadowController:
     # ── Preheat / HeatRate read ──────────────────────────────────────────────
     # Minimum confidence for a HEAT_RATE prediction to contribute to preheat.
     _PREHEAT_MIN_CONFIDENCE: float = 0.35
+    # Once applied, a value stays applied until its confidence falls below this. Without the
+    # margin a confidence hovering around the gate switched the duration back and forth.
+    # The threshold to START using a value is unchanged.
+    _PREHEAT_KEEP_CONFIDENCE: float = 0.30
     # Onset delay cold-start PRIOR: TRV command → measurable room heating response.
     # This is a versionable prior, not a permanent truth.  Once ONSET_DELAY learning
     # accumulates evidence, read_onset_delay_safe() will return a learned value.
@@ -2828,7 +2864,7 @@ class LearningShadowController:
             if fallback_used:
                 return self._ONSET_DELAY_PRIOR_MIN, "cold_start_prior"
             confidence = float(getattr(od_pred, "confidence", 0.0) or 0.0)
-            if confidence < self._PREHEAT_MIN_CONFIDENCE:
+            if not self._confidence_gate("onset_delay", confidence):
                 return self._ONSET_DELAY_PRIOR_MIN, "cold_start_prior"
             if not self.evidence_applicable("onset_delay")[0]:  # PBH4 L7
                 return self._ONSET_DELAY_PRIOR_MIN, "stale_evidence_prior"
@@ -2920,7 +2956,7 @@ class LearningShadowController:
                 self._cp_abort("target_reached")
                 return 0.0, "target_reached"
 
-            if confidence < self._PREHEAT_MIN_CONFIDENCE:
+            if not self._confidence_gate("heat_rate", confidence):
                 self._cp_abort("general:low_confidence")
                 return self.compute_deterministic_preheat_baseline(current_temp, comfort_temp)
 
@@ -2940,7 +2976,12 @@ class LearningShadowController:
             afterheat_c = float(
                 af_pred.values.get("expected_overshoot", 0.0) if af_pred else 0.0) or 0.0
             # PBH4 L7: afterheat shortens the duration — only when its evidence is applicable.
-            if afterheat_c > 0.0 and not self.evidence_applicable("afterheat")[0]:
+            # AL2b: and only when it is learned and confident, like every other input here.
+            if afterheat_c > 0.0 and (
+                    getattr(af_pred, "fallback_used", True)
+                    or not self._confidence_gate(
+                        "afterheat", float(getattr(af_pred, "confidence", 0.0) or 0.0))
+                    or not self.evidence_applicable("afterheat")[0]):
                 afterheat_c = 0.0
 
             # baseline_min is deterministic (independent of the learned rate); compute it
@@ -3266,7 +3307,16 @@ class LearningShadowController:
         from ..models.heat_rate import HeatRatePredictionContext
         ctx = HeatRatePredictionContext(
             outdoor_temp=Measurement(float(outdoor), DataQuality.OK))
-        return predict(ctx)
+        pred = predict(ctx)
+        # AL2b: each outdoor band has its own age. Last winter's band must not be used
+        # merely because the general rate was confirmed today.
+        bucket = getattr(getattr(model, "_state", None), "buckets", {}).get(
+            getattr(pred, "bucket", None))
+        if bucket is not None:
+            from ..models.base import assess_freshness
+            if not assess_freshness(self._utcnow_iso(), bucket.last_update_ts).applicable:
+                return None
+        return pred
 
     def _conditioned_preheat_minutes(self, *, a_general: float, total_fn, general_status: str,
                                      general_heat_rate, general_confidence,

@@ -55,9 +55,19 @@ from ..contracts import (
 )
 from ..episode_schemas import HeatingEpisode
 from .base import clamp, freshness_from_age, is_finite, outlier_z, robust_ema_update
+from .evidence import (
+    MAX_EFFECTIVE_N,
+    OUTLIER_MIN_DISPERSION_SHARE,
+    EvidenceHistory,
+    coverage,
+    discounted_n,
+)
 
 MODEL_VERSION = 1
-PARAMETER_VERSION = 1
+# 2: recoveries from a cold start only, bounded evidence weight, evidence history.
+PARAMETER_VERSION = 2
+# Evidence weight kept for a value learned under parameter version 1 (see HeatRateModel).
+_LEGACY_EFFECTIVE_N = 2.0
 MODEL_NAME = "onset_delay"
 
 # Minimum measurable temperature rise that constitutes a real response (°C).
@@ -67,6 +77,10 @@ _ONSET_RISE_THRESHOLD_C = 0.08
 # Confirmation: require at least this many consecutive rising points after
 # the first candidate point before declaring onset confirmed.
 _ONSET_CONFIRMATION_POINTS = 2
+
+# The delay is observed in steps of one control cycle (5 min), so a spread below half a
+# step is an artefact of the resolution, not proof of an exactly constant delay.
+_ONSET_MIN_DISPERSION_MIN = 2.5
 
 # Setback depth above which a schedule transition is classified as "significant"
 # (overnight heating setback → typically longer supply/onset delay).
@@ -105,6 +119,8 @@ class OnsetDelayRejection(Enum):
     MISSING_TRAJECTORY = "missing_trajectory"
     INSUFFICIENT_POINTS = "insufficient_points"
     NO_RESPONSE = "no_response"          # No measurable temperature rise
+    NEAR_TARGET = "near_target"          # Holding phase: the radiator is already warm
+    CONTINUED_HEATING = "continued_heating"  # Later section of a recovery already under way
     PASSIVE_WARMING = "passive_warming"  # Rise without confirmed active heating
     IMPLAUSIBLE_DELAY = "implausible_delay"
     DUPLICATE_EPISODE = "duplicate_episode"
@@ -125,6 +141,8 @@ _TO_CONTRACT: Mapping[OnsetDelayRejection, RejectionReason] = {
     OnsetDelayRejection.MISSING_TRAJECTORY: RejectionReason.MISSING_REQUIRED_DATA,
     OnsetDelayRejection.INSUFFICIENT_POINTS: RejectionReason.NOT_ELIGIBLE,
     OnsetDelayRejection.NO_RESPONSE: RejectionReason.NOT_ELIGIBLE,
+    OnsetDelayRejection.NEAR_TARGET: RejectionReason.NOT_ELIGIBLE,
+    OnsetDelayRejection.CONTINUED_HEATING: RejectionReason.NOT_ELIGIBLE,
     OnsetDelayRejection.PASSIVE_WARMING: RejectionReason.DISTURBED_REGIME,
     OnsetDelayRejection.IMPLAUSIBLE_DELAY: RejectionReason.OUTLIER,
     OnsetDelayRejection.DUPLICATE_EPISODE: RejectionReason.DUPLICATE,
@@ -153,6 +171,7 @@ class OnsetDelayParameters:
     # (120 min) remains the binding control boundary.
     max_onset_delay_min: float = 45.0
     min_temp_rise_c: float = 0.08        # minimum per-point rise to detect response
+    min_recovery_deficit_c: float = 1.0  # target - start; below this it is holding
 
     # Outlier rejection
     outlier_mad_k_mild: float = 3.0
@@ -236,6 +255,7 @@ class OnsetDelayState:
     rejection_counts: Mapping[str, int] = field(default_factory=dict)
     outlier_counts: Mapping[str, int] = field(default_factory=dict)
     dedup_count: int = 0
+    history: EvidenceHistory = field(default_factory=EvidenceHistory)
     model_version: int = MODEL_VERSION
     parameter_version: int = PARAMETER_VERSION
 
@@ -557,6 +577,10 @@ class OnsetDelayModel:
             return self._reject(OnsetDelayRejection.HEATING_FAILURE)
         if "reheating" in cf:
             return self._reject(OnsetDelayRejection.AFTERHEAT_CONTAMINATION)
+        if "continued_heating" in cf:
+            return self._reject(OnsetDelayRejection.CONTINUED_HEATING)
+        if episode.target - episode.start_temp < p.min_recovery_deficit_c:
+            return self._reject(OnsetDelayRejection.NEAR_TARGET)
         if episode.episode_id in self._state.processed_ids:
             return self._reject(OnsetDelayRejection.DUPLICATE_EPISODE)
         if episode.reliability < p.min_episode_reliability:
@@ -602,6 +626,8 @@ class OnsetDelayModel:
 
         onset_min, _, n = self._extract_onset(episode)
         weight = elig.weight
+        ts = _iso(episode.end_ts)
+        history = self._state.history
 
         # Outlier scoring: use the MOST SPECIFIC reference bucket available for
         # this context, but only one with the SAME setback class.
@@ -610,7 +636,7 @@ class OnsetDelayModel:
         # reject all shallow episodes as outliers against the deep distribution.
         # Resolution: L1 → L2 (same setback class) → L3 only if no specific setback
         # context exists → general when no time context.
-        general = self._state.general
+        general = _discount(self._state.general, self._state.last_update_ts, ts)
         outlier_status = OutlierStatus.NONE
         ref_bucket: Optional[OnsetDelayBucket] = None
         if context is not None and context.time_bucket is not None:
@@ -635,14 +661,32 @@ class OnsetDelayModel:
                 if l3 and l3.sample_count >= p_min:
                     ref_bucket = l3
             # No reference found → first episodes for this exact context: skip check
-        elif general.sample_count >= self._params.min_samples_for_outlier:
+        elif len(history.recent(ts)) >= self._params.min_samples_for_outlier:
             ref_bucket = general
 
         if ref_bucket is not None:
-            z = outlier_z(onset_min, ref_bucket.onset_delay_min, ref_bucket.dispersion)
+            z = outlier_z(onset_min, ref_bucket.onset_delay_min, ref_bucket.dispersion,
+                          floor=max(_ONSET_MIN_DISPERSION_MIN,
+                                    OUTLIER_MIN_DISPERSION_SHARE * ref_bucket.onset_delay_min))
             if z > self._params.outlier_mad_k_severe:
                 self._bump_outlier("severe")
-                return self._reject(OnsetDelayRejection.SEVERE_OUTLIER)
+                confirmed = None
+                if ref_bucket is general:
+                    history, confirmed = history.with_candidate(
+                        ts, weight, (onset_min,), general.onset_delay_min, abs_tolerance=5.0)
+                    self._state = replace(self._state, history=history)
+                if confirmed is None:
+                    return self._reject(OnsetDelayRejection.SEVERE_OUTLIER)
+                # Consistent episodes from several days: the delay changed, learn it anew.
+                fresh = _empty_bucket("general")
+                for c in confirmed:
+                    fresh = _apply_bucket(fresh, c.values[0], c.weight, c.ts)
+                self._state = replace(
+                    self._state, general=fresh, buckets={}, last_update_ts=ts,
+                    history=history.after_regime_change(confirmed),
+                    processed_ids=(self._state.processed_ids
+                                   + (episode.episode_id,))[-self._params.dedup_max_ids:])
+                return elig
             if z > self._params.outlier_mad_k_mild:
                 outlier_status = OutlierStatus.MILD
                 weight *= 0.25
@@ -656,7 +700,7 @@ class OnsetDelayModel:
         effective_weight = clamp(weight * setback_mod, 0.0, self._params.max_sample_weight)
 
         # Always update the general bucket (L4 — aggregate fallback for all contexts).
-        new_general = _apply_bucket(general, onset_min, effective_weight)
+        new_general = _apply_bucket(general, onset_min, effective_weight, ts)
         new_buckets = dict(self._state.buckets)
         bucket_name = "general"
 
@@ -670,14 +714,16 @@ class OnsetDelayModel:
             l3_key = _time_bucket_key(context.time_bucket)
             if l3_key in new_buckets or len(new_buckets) < _BUCKET_COUNT_CAP:
                 seed = new_buckets.get(l3_key, _empty_bucket(l3_key))
-                new_buckets[l3_key] = _apply_bucket(seed, onset_min, effective_weight)
+                new_buckets[l3_key] = _apply_bucket(
+                    _discount(seed, seed.last_update_ts, ts), onset_min, effective_weight, ts)
             bucket_name = l3_key
 
             # L2: time_bucket + setback_class
             l2_key = _bucket_key_l2(context.time_bucket, sc_ctx)
             if l2_key in new_buckets or len(new_buckets) < _BUCKET_COUNT_CAP:
                 seed2 = new_buckets.get(l2_key, _empty_bucket(l2_key))
-                new_buckets[l2_key] = _apply_bucket(seed2, onset_min, effective_weight)
+                new_buckets[l2_key] = _apply_bucket(
+                    _discount(seed2, seed2.last_update_ts, ts), onset_min, effective_weight, ts)
                 bucket_name = l2_key  # primary for this sample
 
             # L1: time_bucket + setback_class + device_profile (when available)
@@ -687,7 +733,8 @@ class OnsetDelayModel:
                 if l1_key_ctx in new_buckets or len(new_buckets) < _BUCKET_COUNT_CAP:
                     seed1 = new_buckets.get(l1_key_ctx, _empty_bucket(l1_key_ctx))
                     new_buckets[l1_key_ctx] = _apply_bucket(
-                        seed1, onset_min, effective_weight)
+                        _discount(seed1, seed1.last_update_ts, ts), onset_min,
+                        effective_weight, ts)
                     bucket_name = l1_key_ctx  # primary for this sample
 
         sample = OnsetDelaySample(
@@ -711,12 +758,13 @@ class OnsetDelayModel:
         processed = (self._state.processed_ids + (episode.episode_id,))[
             -self._params.dedup_max_ids:]
         recent = (self._state.recent_samples + (sample,))[-self._params.research_sample_cap:]
-        sc = new_general.sample_count
+        sc = min(new_general.sample_count, self._params.research_sample_cap)
         agg = (self._state.aggregate_reliability * (sc - 1) + episode.reliability) / sc
         self._state = replace(
             self._state, general=new_general, buckets=new_buckets,
             processed_ids=processed, recent_samples=recent,
-            aggregate_reliability=agg, last_update_ts=_iso(episode.end_ts))
+            aggregate_reliability=agg, last_update_ts=ts,
+            history=history.with_accepted(ts, effective_weight))
         return elig
 
     def _bump_rejection(self, code: str) -> None:
@@ -781,7 +829,7 @@ class OnsetDelayModel:
                         context_level="L1", outdoor_factor=outdoor_factor,
                         general_n=general_n, fallback_path=fallback_path,
                         reasons=("L1_specific",), missing=missing,
-                        dispersion=l1_b.dispersion)
+                        dispersion=l1_b.dispersion, effective_n=l1_b.effective_n)
                 fallback_path.append(f"L1:{l1_key}:thin")
 
             # L2: time_bucket + setback_class
@@ -794,7 +842,7 @@ class OnsetDelayModel:
                     context_level="L2", outdoor_factor=outdoor_factor,
                     general_n=general_n, fallback_path=fallback_path,
                     reasons=("L2_time_setback",), missing=missing,
-                    dispersion=l2_b.dispersion)
+                    dispersion=l2_b.dispersion, effective_n=l2_b.effective_n)
             fallback_path.append(f"L2:{l2_key}:thin")
 
             # L3: time_bucket
@@ -807,7 +855,7 @@ class OnsetDelayModel:
                     context_level="L3", outdoor_factor=outdoor_factor,
                     general_n=general_n, fallback_path=fallback_path,
                     reasons=("L3_time_bucket",), missing=missing,
-                    dispersion=l3_b.dispersion)
+                    dispersion=l3_b.dispersion, effective_n=l3_b.effective_n)
             fallback_path.append(f"L3:{l3_key}:thin")
 
         # L4: general
@@ -818,7 +866,7 @@ class OnsetDelayModel:
                 context_level="L4", outdoor_factor=outdoor_factor,
                 general_n=general_n, fallback_path=fallback_path,
                 reasons=("L4_general",), missing=missing,
-                dispersion=g.dispersion)
+                dispersion=g.dispersion, effective_n=g.effective_n)
         fallback_path.append("L4:general:no_evidence")
 
         # L5: cold-start prior
@@ -838,7 +886,7 @@ class OnsetDelayModel:
                           general_n: int = 0,
                           fallback_path: Optional[list] = None,
                           cap: Optional[float] = None,
-                          dispersion: float = 0.0) -> Prediction:
+                          dispersion: float = 0.0, effective_n: float = 0.0) -> Prediction:
         """Build a Prediction with full context metadata encoded in reason_codes.
 
         reason_codes carries structured context info so callers can inspect:
@@ -856,7 +904,8 @@ class OnsetDelayModel:
             delay_min = p.cold_start_prior_min
             fallback = True
         delay_min = clamp(delay_min, p.min_onset_delay_min, p.max_onset_delay_min)
-        pre_conf = self._confidence_value(sample_count, fallback, dispersion, delay_min)
+        pre_conf = self._confidence_value(sample_count, fallback, dispersion, delay_min,
+                                          effective_n=effective_n)
         post_conf = clamp(pre_conf * outdoor_factor, 0.0, 1.0)
         if cap is not None:
             post_conf = min(post_conf, cap)
@@ -892,15 +941,16 @@ class OnsetDelayModel:
     # -- confidence -----------------------------------------------------
 
     def _confidence_value(self, sample_count: int, fallback: bool,
-                          dispersion: float = 0.0, delay_min: float = 1.0) -> float:
+                          dispersion: float = 0.0, delay_min: float = 1.0, *,
+                          effective_n: float) -> float:
         if fallback or sample_count <= 0:
             return min(0.2, self._params.cold_start_confidence_cap)
         p = self._params
-        coverage = min(sample_count / p.full_confidence_samples, 1.0)
+        covered = coverage(sample_count, p.full_confidence_samples, effective_n)
         delay = max(abs(delay_min), 1e-6)
         spread_penalty = clamp(1.0 - (dispersion / delay), 0.3, 1.0)
         rel = max(self._state.aggregate_reliability, 0.1)
-        return clamp(coverage * spread_penalty * rel, 0.0, 1.0)
+        return clamp(covered * spread_penalty * rel, 0.0, 1.0)
 
     def confidence(self, *, now: Optional[str] = None) -> ConfidenceContribution:
         g = self._state.general
@@ -910,7 +960,7 @@ class OnsetDelayModel:
         if g.sample_count < self._params.bucket_min_samples:
             reasons.append("few_samples")
         value = self._confidence_value(g.sample_count, not g.has_evidence,
-                                       g.dispersion, g.onset_delay_min)
+                                       g.dispersion, g.onset_delay_min, effective_n=g.effective_n)
         freshness, status = freshness_from_age(now, self._state.last_update_ts)
         return ConfidenceContribution(value=value, evidence_count=g.sample_count,
                                       reasons=tuple(reasons), freshness=freshness, status=status)
@@ -1025,6 +1075,7 @@ class OnsetDelayModel:
             "outlier_counts": dict(s.outlier_counts),
             "dedup_count": s.dedup_count,
             "recent_samples": [_sample_dict(x) for x in s.recent_samples],
+            "evidence": s.history.to_dict(),
         }
 
     def validate_state(self, state: Mapping[str, Any]) -> list[str]:
@@ -1049,9 +1100,14 @@ class OnsetDelayModel:
             raise ValueError(f"invalid onset-delay state: {errors}")
         buckets = {k: _bucket_from(b) for k, b in state.get("buckets", {}).items()}
         recent = tuple(_sample_from(x) for x in state.get("recent_samples", []))
+        general = _bucket_from(state["general"])
+        if state.get("parameter_version", 1) < 2:
+            general = replace(general, effective_n=min(general.effective_n, _LEGACY_EFFECTIVE_N))
+            buckets = {k: replace(b, effective_n=min(b.effective_n, _LEGACY_EFFECTIVE_N))
+                       for k, b in buckets.items()}
         self._state = OnsetDelayState(
             learning_zone_id=state["learning_zone_id"],
-            general=_bucket_from(state["general"]),
+            general=general,
             buckets=buckets,
             processed_ids=tuple(state.get("processed_ids", [])),
             recent_samples=recent,
@@ -1060,6 +1116,7 @@ class OnsetDelayModel:
             rejection_counts=dict(state.get("rejection_counts", {})),
             outlier_counts=dict(state.get("outlier_counts", {})),
             dedup_count=state.get("dedup_count", 0),
+            history=EvidenceHistory.from_dict(state.get("evidence")),
         )
 
     def migrate_state(self, old_model_version: int, old_parameter_version: int,
@@ -1074,13 +1131,19 @@ class OnsetDelayModel:
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-def _apply_bucket(bucket: OnsetDelayBucket,
-                  delay_min: float, weight: float) -> OnsetDelayBucket:
+def _discount(bucket: OnsetDelayBucket, last_ts: Optional[str],
+              ts: Optional[str]) -> OnsetDelayBucket:
+    return replace(bucket, effective_n=discounted_n(bucket.effective_n, last_ts, ts))
+
+
+def _apply_bucket(bucket: OnsetDelayBucket, delay_min: float, weight: float,
+                  ts: Optional[str] = None) -> OnsetDelayBucket:
     upd = robust_ema_update(bucket.onset_delay_min, bucket.effective_n,
-                            bucket.dispersion, delay_min, weight)
+                            bucket.dispersion, delay_min, weight,
+                            max_effective_n=MAX_EFFECTIVE_N)
     return OnsetDelayBucket(
         key=bucket.key, onset_delay_min=upd.value, effective_n=upd.effective_n,
-        dispersion=upd.dispersion, sample_count=bucket.sample_count + 1)
+        dispersion=upd.dispersion, sample_count=bucket.sample_count + 1, last_update_ts=ts)
 
 
 def _iso(ts: Optional[datetime]) -> Optional[str]:

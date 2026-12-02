@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from ..builders import (
@@ -85,6 +85,14 @@ class PipelineCycleResult:
     disturbed: bool
 
 
+def _optional_ts(value: Any) -> Optional[datetime]:
+    try:
+        ts = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return ts if ts.tzinfo is not None else None
+
+
 def _usable_indoor(m: Any) -> Optional[float]:
     """Room temperature that is a trusted room observation, else None.
 
@@ -115,6 +123,10 @@ _DRIVE_END_WINDOW_S = 1800
 # a slow cycle takes) is normal operation; two missed cycles are not observed time any
 # more, and an episode must not span them.
 MAX_OBSERVATION_GAP_S = 900
+
+# After the room signal was re-initialised, no episode may start for this long: a sensor
+# that has just recovered can still be settling (moved, battery changed, warming up).
+SENSOR_SETTLE_S = 1800
 
 
 class RuntimePipeline:
@@ -164,6 +176,7 @@ class RuntimePipeline:
         self._drive_end_ts: Optional[datetime] = None
         # Last cycle that had a usable room temperature (see _observation_interrupted).
         self._last_valid_ts: Optional[datetime] = None
+        self._settle_until: Optional[datetime] = None
 
     # -- helpers --------------------------------------------------------
 
@@ -242,6 +255,17 @@ class RuntimePipeline:
         temp = _usable_indoor(snapshot.indoor_temp)
         _now = datetime.fromisoformat(snapshot.ts)
         if self._observation_interrupted(_now):
+            self.discard_open_episodes()
+        if snapshot.indoor_discontinuity:
+            self.discard_open_episodes()
+            self._settle_until = _now + timedelta(seconds=SENSOR_SETTLE_S)
+        if self._settle_until is not None:
+            if timedelta(0) < self._settle_until - _now <= timedelta(seconds=SENSOR_SETTLE_S):
+                self._processed_ts.append(snapshot.ts)
+                return PipelineCycleResult(
+                    regime=None, previous_regime=None, completed=(), feature_valid_points=0,
+                    deduplicated=False, disturbed=True)
+            self._settle_until = None
             self.discard_open_episodes()
         if temp is not None:
             self._last_valid_ts = _now
@@ -498,6 +522,7 @@ class RuntimePipeline:
             "prev_trv_setpoint": self._prev_trv_setpoint,
             "last_heating_setpoint": self._last_heating_setpoint,
             "drive_end_ts": self._drive_end_ts.isoformat() if self._drive_end_ts is not None else None,
+            "settle_until": self._settle_until.isoformat() if self._settle_until is not None else None,
             "last_valid_ts": self._last_valid_ts.isoformat() if self._last_valid_ts is not None else None,
             "builders": {k: b.snapshot_state() for k, b in self._builders.items()},
         }
@@ -517,11 +542,8 @@ class RuntimePipeline:
         self._last_heating_setpoint = data.get("last_heating_setpoint")
         _det = data.get("drive_end_ts")
         self._drive_end_ts = datetime.fromisoformat(_det) if _det is not None else None
-        _lvt = data.get("last_valid_ts")            # absent in older snapshots
-        try:
-            self._last_valid_ts = datetime.fromisoformat(_lvt) if _lvt is not None else None
-        except (TypeError, ValueError):
-            self._last_valid_ts = None
+        self._last_valid_ts = _optional_ts(data.get("last_valid_ts"))  # absent in older snapshots
+        self._settle_until = _optional_ts(data.get("settle_until"))
         for k, b in self._builders.items():
             bs = data.get("builders", {}).get(k)
             if bs is None:

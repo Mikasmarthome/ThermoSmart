@@ -69,7 +69,10 @@ async def _setup(*, published=None, buckets=None, gen_rate=4.0, gen_disp=0.2, ge
     ts = shadow._utcnow_iso()
     gen = HeatRateBucket("general", gen_rate, float(gen_n), gen_disp, int(gen_n), ts)
     model._state = dataclasses.replace(
-        model._state, general=gen, buckets=dict(buckets or {}),
+        model._state, general=gen,
+        # AL2b: a band is used only while its own evidence is recent.
+        buckets={k: dataclasses.replace(b, last_update_ts=b.last_update_ts or ts)
+                 for k, b in (buckets or {}).items()},
         aggregate_reliability=agg_rel, last_update_ts=ts)
     return coord, shadow, clock, zr
 

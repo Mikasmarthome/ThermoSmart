@@ -6,9 +6,17 @@ and conditioned outdoor/profile buckets used only with enough evidence. No Home
 Assistant / storage / coordinator dependency; mutates no input; calls no other
 model; sends no command.
 
-Heat-rate definition (authoritative, single source): rate = temperature_delta /
-duration, in deg C/h, taken over the active heating phase via the Phase-4
-FeatureExtractor. Seasonal comparability comes from *bucketing by outdoor band*,
+Heat-rate definition (authoritative, single source): the NET rise of the room in
+deg C/h during a RECOVERY, from the first sustained response of the room until it
+comes close to the target. That is the quantity its consumer needs: pre-heating adds
+the response delay (OnsetDelayModel) and divides the remaining deficit by this rate.
+Excluded therefore:
+  * near-target holding: the controller throttles there, so the rise says nothing
+    about how fast the room can recover;
+  * the response delay, taken from the episode itself. This does not depend on what
+    the OnsetDelayModel has learned or on its confidence.
+A rate is an observation of the room's response. A heating command or a valve position
+never counts as delivered heat. Seasonal comparability comes from *bucketing by outdoor band*,
 not from a fragile ``rate / (target - outdoor)`` division (deliberately rejected:
 it distorts the physical rate and divides by an artificial floor).
 """
@@ -43,8 +51,21 @@ from .base import (
     robust_ema_update,
 )
 
+from .evidence import (
+    MAX_EFFECTIVE_N,
+    OUTLIER_MIN_DISPERSION_SHARE,
+    EvidenceHistory,
+    coverage,
+    discounted_n,
+)
+from .response import first_response_index
+
 MODEL_VERSION = 1
-PARAMETER_VERSION = 1
+# 2: recovery-only definition (see above), bounded evidence weight, evidence history.
+PARAMETER_VERSION = 2
+# Evidence weight kept for a value learned under parameter version 1. Its definition mixed
+# holding phases and the response delay into the rate, so it only serves as a start value.
+_LEGACY_EFFECTIVE_N = 2.0
 MODEL_NAME = "heat_rate"
 
 
@@ -56,6 +77,8 @@ class HeatRateRejection(Enum):
     UNKNOWN_DOMINANT = "unknown_dominant"
     INSUFFICIENT_DURATION = "insufficient_duration"
     INSUFFICIENT_POINTS = "insufficient_points"
+    NEAR_TARGET = "near_target"            # holding phase, not a recovery
+    NO_RESPONSE = "no_response"            # no sustained rise of the room
     MISSING_INDOOR_TEMP = "missing_indoor_temperature"
     INVALID_TRAJECTORY = "invalid_trajectory"
     IMPLAUSIBLE_RATE = "implausible_rate"
@@ -76,6 +99,8 @@ _TO_CONTRACT = {
     HeatRateRejection.UNKNOWN_DOMINANT: RejectionReason.UNKNOWN_REGIME,
     HeatRateRejection.INSUFFICIENT_DURATION: RejectionReason.NOT_ELIGIBLE,
     HeatRateRejection.INSUFFICIENT_POINTS: RejectionReason.NOT_ELIGIBLE,
+    HeatRateRejection.NEAR_TARGET: RejectionReason.NOT_ELIGIBLE,
+    HeatRateRejection.NO_RESPONSE: RejectionReason.NOT_ELIGIBLE,
     HeatRateRejection.MISSING_INDOOR_TEMP: RejectionReason.MISSING_REQUIRED_DATA,
     HeatRateRejection.INVALID_TRAJECTORY: RejectionReason.MISSING_REQUIRED_DATA,
     HeatRateRejection.IMPLAUSIBLE_RATE: RejectionReason.OUTLIER,
@@ -100,7 +125,13 @@ class HeatRateParameters:
     min_episode_reliability: float = 0.4
     min_duration_s: float = 180.0
     min_points: int = 3
-    min_temp_delta_c: float = 0.2
+    # Rise within the measured section. An episode lasts at most 90 min and the response takes
+    # a while to show in a slow room, so this still admits rates down to about 0.22 C/h
+    # (pre-heating never calculates with less than 0.2 C/h).
+    min_temp_delta_c: float = 0.25
+    min_recovery_deficit_c: float = 1.0    # target - start: below this it is holding
+    approach_band_c: float = 0.2           # the measured section ends this far below target
+    min_rise_duration_s: float = 600.0
     min_rate_c_per_h: float = 0.05
     max_rate_c_per_h: float = 12.0
     max_sample_weight: float = 1.0
@@ -173,6 +204,7 @@ class HeatRateState:
     rejection_counts: Mapping[str, int] = field(default_factory=dict)
     outlier_counts: Mapping[str, int] = field(default_factory=dict)
     dedup_count: int = 0
+    history: EvidenceHistory = field(default_factory=EvidenceHistory)
     model_version: int = MODEL_VERSION
     parameter_version: int = PARAMETER_VERSION
 
@@ -334,10 +366,19 @@ class HeatRateModel:
             return None, HeatRateRejection.INSUFFICIENT_POINTS, feature_reliability, int(valid)
         if plaus.status is FeatureStatus.INVALID:
             return None, HeatRateRejection.IMPLAUSIBLE_RATE, feature_reliability, int(valid)
-        delta = delta_r.value
-        duration_s = dur_r.value
-        if duration_s <= 0 or not is_finite(delta) or not is_finite(duration_s):
-            return None, HeatRateRejection.INVALID_TRAJECTORY, feature_reliability, int(valid)
+        pts = [(p.offset_ms, p.value) for p in episode.trajectory.points
+               if not p.gap and p.value is not None and is_finite(p.value)]
+        if episode.target - pts[0][1] < self._params.min_recovery_deficit_c:
+            return None, HeatRateRejection.NEAR_TARGET, feature_reliability, int(valid)
+        start = first_response_index([v for _, v in pts])
+        if start is None:
+            return None, HeatRateRejection.NO_RESPONSE, feature_reliability, int(valid)
+        end = next((i for i in range(start + 1, len(pts))
+                    if pts[i][1] >= episode.target - self._params.approach_band_c), len(pts) - 1)
+        delta = pts[end][1] - pts[start][1]
+        duration_s = (pts[end][0] - pts[start][0]) / 1000.0
+        if duration_s < self._params.min_rise_duration_s:
+            return None, HeatRateRejection.INSUFFICIENT_DURATION, feature_reliability, int(valid)
         if delta < self._params.min_temp_delta_c:
             return None, HeatRateRejection.IMPLAUSIBLE_RATE, feature_reliability, int(valid)
         rate = delta / (duration_s / 3600.0)
@@ -416,21 +457,40 @@ class HeatRateModel:
         rate, delta, duration_s, _, _ = computed
         weight = elig.weight
 
-        # relative outlier scoring vs the zone's own general evidence
-        general = self._state.general
+        ts = _iso(episode.end_ts)
+        history = self._state.history
+        # Old evidence loses weight while nothing was learned.
+        general = _discount(self._state.general, self._state.last_update_ts, ts)
+        # relative outlier scoring vs the zone's own RECENT general evidence
         outlier_status = OutlierStatus.NONE
-        if general.sample_count >= self._params.min_samples_for_outlier:
-            z = outlier_z(rate, general.rate_c_per_h, general.dispersion)
+        if len(history.recent(ts)) >= self._params.min_samples_for_outlier:
+            z = outlier_z(rate, general.rate_c_per_h, general.dispersion,
+                          floor=OUTLIER_MIN_DISPERSION_SHARE * general.rate_c_per_h)
             if z > self._params.outlier_mad_k_severe:
+                history, confirmed = history.with_candidate(
+                    ts, weight, (rate,), general.rate_c_per_h, abs_tolerance=0.1)
+                self._state = replace(self._state, history=history)
                 self._bump_outlier("severe")
-                return self._reject(HeatRateRejection.SEVERE_OUTLIER)
+                if confirmed is None:
+                    return self._reject(HeatRateRejection.SEVERE_OUTLIER)
+                # The room changed: learn the rate anew from the consistent episodes.
+                # The outdoor buckets describe the old room as well.
+                fresh = _empty_bucket("general")
+                for c in confirmed:
+                    fresh = _apply(fresh, c.values[0], c.weight, c.ts)
+                self._state = replace(
+                    self._state, general=fresh, buckets={}, last_update_ts=ts,
+                    history=history.after_regime_change(confirmed),
+                    processed_ids=(self._state.processed_ids
+                                   + (episode.episode_id,))[-self._params.dedup_max_ids:])
+                return elig
             if z > self._params.outlier_mad_k_mild:
                 outlier_status = OutlierStatus.MILD
                 weight *= 0.25
                 self._bump_outlier("mild")
 
         # general rate is the authoritative zone rate and TRV-only fallback
-        new_general = _apply(general, rate, weight)
+        new_general = _apply(general, rate, weight, ts)
 
         new_buckets = dict(self._state.buckets)
         bucket_name = "general"
@@ -450,7 +510,7 @@ class HeatRateModel:
                     key=key, rate_c_per_h=new_general.rate_c_per_h,
                     effective_n=self._params.bucket_seed_evidence,
                     dispersion=new_general.dispersion, sample_count=0)
-            new_buckets[key] = _apply(bkt, rate, weight)
+            new_buckets[key] = _apply(_discount(bkt, bkt.last_update_ts, ts), rate, weight, ts)
             bucket_name = key
 
         sample = HeatRateSample(
@@ -466,12 +526,12 @@ class HeatRateModel:
 
         processed = (self._state.processed_ids + (episode.episode_id,))[-self._params.dedup_max_ids:]
         recent = (self._state.recent_samples + (sample,))[-self._params.research_sample_cap:]
-        n = new_general.sample_count
+        n = min(new_general.sample_count, self._params.research_sample_cap)
         agg = (self._state.aggregate_reliability * (n - 1) + episode.reliability) / n
         self._state = replace(
             self._state, general=new_general, buckets=new_buckets, processed_ids=processed,
             recent_samples=recent, aggregate_reliability=agg,
-            last_update_ts=_iso(episode.end_ts))
+            last_update_ts=ts, history=history.with_accepted(ts, weight))
         return elig
 
     def _bump_rejection(self, code: str) -> None:
@@ -505,11 +565,12 @@ class HeatRateModel:
 
         if bucket is not None:
             return self._rate_prediction(bucket.rate_c_per_h, bucket.sample_count,
-                                         learned=1.0, fallback=False, bucket=bucket.key,
+                                         effective_n=bucket.effective_n, learned=1.0, fallback=False, bucket=bucket.key,
                                          reasons=("conditioned_bucket",), missing=missing)
         if self._state.general.has_evidence:
             g = self._state.general
-            return self._rate_prediction(g.rate_c_per_h, g.sample_count, learned=1.0,
+            return self._rate_prediction(g.rate_c_per_h, g.sample_count,
+                                         effective_n=g.effective_n, learned=1.0,
                                          fallback=False, bucket="general",
                                          reasons=("general_rate",), missing=missing)
         prior = self._device_prior(context.profile_id) if self._device_prior else None
@@ -524,7 +585,7 @@ class HeatRateModel:
                                      cap=p.cold_start_confidence_cap)
 
     def _rate_prediction(self, rate, sample_count, *, learned, fallback, bucket,
-                         reasons, missing, cap=None) -> Prediction:
+                         reasons, missing, cap=None, effective_n=0.0) -> Prediction:
         rate = float(rate)
         # D2-C1a: defensive plausibility guard. No malformed, non-finite or out-of-range
         # rate may reach an active prediction (a concern once conditioned buckets become
@@ -534,7 +595,7 @@ class HeatRateModel:
             rate = self._params.generic_prior_rate_c_per_h
             fallback = True
             learned = 0.0           # a guarded value is prior-based, not learned
-        conf = self._confidence_value(sample_count, fallback)
+        conf = self._confidence_value(sample_count, fallback, effective_n)
         if cap is not None:
             conf = min(conf, cap)
         return Prediction(
@@ -606,15 +667,15 @@ class HeatRateModel:
 
     # -- confidence ------------------------------------------------------
 
-    def _confidence_value(self, sample_count: int, fallback: bool) -> float:
+    def _confidence_value(self, sample_count: int, fallback: bool, effective_n: float) -> float:
         if fallback or sample_count <= 0:
             return min(0.2, self._params.cold_start_confidence_cap)
-        coverage = min(sample_count / self._params.full_confidence_samples, 1.0)
+        covered = coverage(sample_count, self._params.full_confidence_samples, effective_n)
         dispersion = self._state.general.dispersion
         rate = max(abs(self._state.general.rate_c_per_h), 1e-6)
         spread_penalty = clamp(1.0 - (dispersion / rate), 0.3, 1.0)
         rel = max(self._state.aggregate_reliability, 0.1)
-        return clamp(coverage * spread_penalty * rel, 0.0, 1.0)
+        return clamp(covered * spread_penalty * rel, 0.0, 1.0)
 
     def confidence(self, *, now: Optional[str] = None) -> ConfidenceContribution:
         g = self._state.general
@@ -623,7 +684,7 @@ class HeatRateModel:
             reasons.append("cold_start")
         if g.sample_count < self._params.bucket_min_samples:
             reasons.append("few_samples")
-        value = self._confidence_value(g.sample_count, not g.has_evidence)
+        value = self._confidence_value(g.sample_count, not g.has_evidence, g.effective_n)
         freshness, status = freshness_from_age(now, self._state.last_update_ts)
         return ConfidenceContribution(value=value, evidence_count=g.sample_count,
                                       reasons=tuple(reasons), freshness=freshness, status=status)
@@ -740,6 +801,7 @@ class HeatRateModel:
             "outlier_counts": dict(s.outlier_counts),
             "dedup_count": s.dedup_count,
             "recent_samples": [_sample_dict(x) for x in s.recent_samples],
+            "evidence": s.history.to_dict(),
         }
 
     def validate_state(self, state: Mapping[str, Any]) -> list[str]:
@@ -776,9 +838,15 @@ class HeatRateModel:
             max_rate=self._params.max_rate_c_per_h)
         self._last_restore_quarantine = quarantine
         recent = tuple(_sample_from(x) for x in state.get("recent_samples", []))
+        general = _bucket_from(state["general"])
+        if state.get("parameter_version", 1) < 2:
+            general = replace(general, effective_n=min(general.effective_n, _LEGACY_EFFECTIVE_N))
+            buckets = {k: replace(b, effective_n=min(b.effective_n, _LEGACY_EFFECTIVE_N))
+                       for k, b in buckets.items()}
         self._state = HeatRateState(
             learning_zone_id=state["learning_zone_id"],
-            general=_bucket_from(state["general"]), buckets=buckets,
+            general=general, buckets=buckets,
+            history=EvidenceHistory.from_dict(state.get("evidence")),
             processed_ids=tuple(state.get("processed_ids", [])),
             recent_samples=recent,
             aggregate_reliability=state.get("aggregate_reliability", 0.0),
@@ -804,11 +872,17 @@ class HeatRateModel:
         return key
 
 
-def _apply(bucket: HeatRateBucket, rate: float, weight: float) -> HeatRateBucket:
+def _apply(bucket: HeatRateBucket, rate: float, weight: float,
+           ts: Optional[str] = None) -> HeatRateBucket:
     upd = robust_ema_update(bucket.rate_c_per_h, bucket.effective_n, bucket.dispersion,
-                            rate, weight)
+                            rate, weight, max_effective_n=MAX_EFFECTIVE_N)
     return HeatRateBucket(key=bucket.key, rate_c_per_h=upd.value, effective_n=upd.effective_n,
-                          dispersion=upd.dispersion, sample_count=bucket.sample_count + 1)
+                          dispersion=upd.dispersion, sample_count=bucket.sample_count + 1,
+                          last_update_ts=ts)
+
+
+def _discount(bucket: HeatRateBucket, last_ts: Optional[str], ts: Optional[str]) -> HeatRateBucket:
+    return replace(bucket, effective_n=discounted_n(bucket.effective_n, last_ts, ts))
 
 
 def _iso(ts: Optional[datetime]) -> Optional[str]:

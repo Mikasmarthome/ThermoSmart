@@ -35,7 +35,10 @@ from homeassistant.core import callback
 from homeassistant.helpers.event import async_call_later
 
 from .const import CONF_WINDOW_OPEN_TEMP, TEMP_FROST_PROTECTION, WINDOW_OPEN_SETPOINT
-from .device_commands import async_device_command, is_dispatch_revoked, is_shutting_down
+from .device_commands import (
+    DeviceCommandPending, async_device_command, is_command_running, is_dispatch_revoked,
+    is_shutting_down,
+)
 from .temperature_units import (
     finite_float, from_internal_temperature_c, to_internal_temperature_c,
 )
@@ -54,6 +57,7 @@ CONFIRMED = "confirmed"                # device reports an ordinary setpoint
 PENDING = "pending"                    # command accepted, device has not reported it yet
 FAILED = "failed"                      # command failed or timed out (outcome unknown)
 UNAVAILABLE = "unavailable"            # device not reachable
+BLOCKED = "blocked"                    # an earlier command to the device is still running
 NOT_CONTROLLED = "not_controlled"      # observe-only profile / no single setpoint
 # Aspects that were not handed over. "unsupported" = no known way on this device,
 # "failed" = the command failed, "unconfirmed" = accepted but never reported.
@@ -156,6 +160,7 @@ class HandoverMixin:
         target = self._handover_target(cfg, recommendation)
         entities = [e for e in cfg.get("climate_entities", []) if e]
         h["unresolved"] = []
+        h["waiting"] = False
         for entity_id in entities:
             await self._handover_source(h, entity_id)
             if self._handover_obsolete(h):
@@ -176,8 +181,11 @@ class HandoverMixin:
         open_devices = [e for e in entities if h["devices"].get(e) not in _FINAL]
         retryable = any(u in _RETRYABLE for u in h["unresolved"])
         expired = self._clock.now_utc() - h["started"] >= HANDOVER_MAX_AGE
-        # Waiting for an unreachable device costs no command and is limited by time only.
-        if not open_devices or any(h["devices"].get(e) != UNAVAILABLE for e in open_devices):
+        # Waiting (unreachable device, earlier command still running) sends nothing and is
+        # limited by time only.
+        waiting = h["waiting"] or (bool(open_devices) and all(
+            h["devices"].get(e) in (UNAVAILABLE, BLOCKED) for e in open_devices))
+        if not waiting:
             h["passes"] = h.get("passes", 0) + 1
         # One pass more than commands: the last one only reads the device's report.
         if (open_devices or retryable) and h.get("passes", 0) <= HANDOVER_MAX_ATTEMPTS \
@@ -238,7 +246,11 @@ class HandoverMixin:
                 {"entity_id": entity_id,
                  "temperature": from_internal_temperature_c(self.hass, ordinary)},
             )
-        except Exception as err:  # incl. timeout and a still running earlier command
+        except DeviceCommandPending:             # nothing was sent: wait, costs no attempt
+            h["attempts"][entity_id] = attempts
+            h["devices"][entity_id] = BLOCKED
+            return
+        except Exception as err:                 # incl. timeout
             _LOGGER.debug(
                 "ThermoSmart '%s': handover command for %s failed: %s",
                 self.zone_name, entity_id, err,
@@ -262,6 +274,10 @@ class HandoverMixin:
                     self, "select", "select_option",
                     {"entity_id": select_entity, "option": target})
                 rejected.discard(select_entity)
+            except DeviceCommandPending:
+                h["attempts"][select_entity] = attempts
+                h["waiting"] = True
+                rejected.add(select_entity)
             except Exception as err:
                 rejected.add(select_entity)
                 _LOGGER.debug("ThermoSmart '%s': handover of %s failed: %s",
@@ -287,6 +303,10 @@ class HandoverMixin:
             # Without a known switch the reading we supplied stays on the device.
             if supply is not None:
                 h["unresolved"].append(EXTERNAL_UNSUPPORTED)
+            return
+        if is_command_running(self, select_entity):
+            h["waiting"] = True                     # its report is not final yet
+            h["unresolved"].append(SOURCE_UNCONFIRMED)
             return
         own, external = pair
         if state.state in (own, _SOURCE_FALLBACK):
@@ -321,6 +341,10 @@ class HandoverMixin:
         pair = option_pair(state.attributes.get("options"), VALVE_MODE_OPTIONS) if state else None
         if state is None or pair is None:
             h["unresolved"].append(VALVE_UNSUPPORTED)
+            return
+        if is_command_running(self, mode_entity):
+            h["waiting"] = True
+            h["unresolved"].append(VALVE_UNCONFIRMED)
             return
         automatic, manual = pair
         if state.state == automatic:

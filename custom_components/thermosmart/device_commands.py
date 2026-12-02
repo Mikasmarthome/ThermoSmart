@@ -42,6 +42,11 @@ def is_dispatch_revoked(owner: Any) -> bool:
     return is_shutting_down(owner) or getattr(owner, "cycle_obsolete", False) is True
 
 
+def is_command_running(owner: Any, device: str) -> bool:
+    """True while an earlier, timed-out command may still change this device."""
+    return device in _UNFINISHED.get(owner.hass, {})
+
+
 def _abandon(unfinished: dict, device: str, task: asyncio.Future) -> None:
     """Cancel a call and remember it until it has really ended."""
     task.cancel()

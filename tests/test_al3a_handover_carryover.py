@@ -187,26 +187,27 @@ async def test_late_switch_to_external_cannot_undo_the_handover(world):
     add_external(w, state="internal")
     w.c.set_active_control(True)
 
-    async def slow():
-        for _ in range(3):
-            try:
-                await release.wait()
-                return
-            except asyncio.CancelledError:
-                pass
+    async def slow():                            # ignores its first cancellation only
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()
     w.on_call = lambda d, s, data: slow() if data.get("option") == "external" else None
     from unittest.mock import patch
     with patch.object(device_commands, "DEVICE_COMMAND_TIMEOUT_SECONDS", 0.01), \
          patch.object(device_commands, "_CANCEL_GRACE_SECONDS", 0.01):
         await w.cycle(0)
         w.c.set_active_control(False)
-        await w.cycle(0)
+        for _ in range(6):                       # waits as long as the old command runs
+            await w.cycle(0)
+        assert w.h()["status"] == "pending"
         release.set()
         for _ in range(6):
             await asyncio.sleep(0)
+        assert w.states[SRC][0] == "external", "the old command did arrive"
         for _ in range(3):
             await w.cycle(0)
-    assert w.states[SRC][0] == "internal"
+    assert w.states[SRC][0] == "internal" and w.h()["status"] == "completed"
 
 
 # ── D8: direct valve ─────────────────────────────────────────────────────────

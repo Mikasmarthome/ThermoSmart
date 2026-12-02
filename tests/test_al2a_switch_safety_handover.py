@@ -490,9 +490,10 @@ async def test_handover_waits_for_a_command_that_is_still_running(world):
          patch.object(device_commands, "_CANCEL_GRACE_SECONDS", 0.01):
         await w.cycle(0)
         w.c.set_active_control(False)
-        await w.cycle(0)
+        for _ in range(ho.HANDOVER_MAX_ATTEMPTS + 2):    # waiting costs no attempt
+            await w.cycle(0)
         assert w.sp() == 20.0 and not w.sent("set_temperature"), "blocked by the running command"
-        assert w.h()["devices"] == {"failed": 1}
+        assert w.h()["devices"] == {"blocked": 1}
         release.set()
         for _ in range(5):
             await asyncio.sleep(0)

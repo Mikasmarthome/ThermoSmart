@@ -5,7 +5,7 @@ import asyncio
 import dataclasses
 import logging
 from collections import deque
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from collections.abc import Callable
@@ -187,6 +187,10 @@ class ThermoSmartCoordinator(
         self._mode: str = HEATING_MODE_AUTO
         self._override: float | None = None
         self._override_schedule_period: str | None = None
+        # PBH4 L5: in-memory preheat lifecycle, bound to ONE upcoming comfort event.
+        # (event identity UTC ISO, comfort target at start). Deliberately NOT persisted:
+        # a restart/reload re-evaluates from the plain start condition.
+        self._preheat_latch: tuple[str, float] | None = None
         self._pre_vacation_mode: str | None = None
         self._summer_override: bool | None = None
 
@@ -591,6 +595,14 @@ class ThermoSmartCoordinator(
     def _minutes_until_next_comfort(self, cfg: dict) -> int | None:
         """Minuten bis zur nächsten Komfortphase – None wenn bereits aktiv."""
         return schedule.minutes_until_next_comfort(self._now_local(), cfg)
+
+    def _next_comfort_event(self, cfg: dict):
+        """Stable instant of the upcoming comfort start (None when inside comfort).
+
+        PBH4 F2/F6: the identity of the event — NOT ``now + rounded minutes``, which
+        drifts every cycle. Same value on every cycle until the event is reached.
+        """
+        return schedule.next_comfort_event(self._now_local(), cfg)
 
     # ── Event-Listener ───────────────────────────────────────────────
 
@@ -1323,6 +1335,14 @@ class ThermoSmartCoordinator(
                 recommendation["_setpoint_device_unavailable"] = _setpoint_device_unavailable
                 _restore_pending = not self._active_control_initialized
                 try:
+                    # PBH4 F2: this cycle's schedule-event identity must be known to the boost
+                    # authority BEFORE it decides (it used to lag one cycle behind observe_safe).
+                    _ev_now = self._next_comfort_event(cfg)
+                    self._learning_shadow.note_schedule_event_safe(
+                        _ev_now.astimezone(timezone.utc).isoformat() if _ev_now is not None else None)
+                except Exception:
+                    pass
+                try:
                     _boost_result = self._learning_shadow.resolve_adaptive_boost_control(
                         recommendation,
                         learning_mode_on=_learning_mode_on,
@@ -1689,10 +1709,9 @@ class ThermoSmartCoordinator(
             if _learning_mode_on and self._learning_shadow is not None:
                 try:
                     _sched_time = _sched_temp = None
-                    _comfort_min = self._minutes_until_next_comfort(cfg)
-                    if _comfort_min is not None:
-                        _sched_time = (self._clock.now_utc()
-                                       + timedelta(minutes=_comfort_min)).isoformat()
+                    _comfort_event = self._next_comfort_event(cfg)
+                    if _comfort_event is not None:
+                        _sched_time = _comfort_event.astimezone(timezone.utc).isoformat()
                         _sched_temp = cfg.get("comfort_temp", 21.0)
                     # B2b-4e: live per-device availability for the post-reach boost observer
                     # (binding/entity -> available|unavailable|unknown). No entity ids leave
@@ -2378,15 +2397,44 @@ class ThermoSmartCoordinator(
             _onset_delay_status = "cold_start_prior"
 
         preheat_active = False
-        if mode == HEATING_MODE_AUTO and preheat_minutes > 0 and base_target < comfort_temp:
+        preheat_latched = False
+        _preheat_event_id: str | None = None
+        if mode == HEATING_MODE_AUTO and base_target < comfort_temp:
+            # PBH4 L5 lifecycle: START when the (re)calculated heat-up time reaches the time
+            # left to the upcoming comfort event; once started HOLD the comfort target
+            # until that same event is reached or the context legitimately ends. The
+            # recalculated duration shrinks as the room warms and must not end a started
+            # preheat. Holding the target is NOT max heating: TPI keeps regulating to it.
+            # Cancel (latch cleared): mode no longer AUTO, event reached/replaced/vanished
+            # (schedule edit, disabled, other event), comfort target changed, night target
+            # raised to/above comfort. Suspended (latch kept): window open, manual override,
+            # frost/summer — those are applied downstream and have priority over the target.
             mins_until_comfort = self._minutes_until_next_comfort(cfg)
-            if mins_until_comfort is not None and 0 < mins_until_comfort <= preheat_minutes:
+            _ev = self._next_comfort_event(cfg)
+            _preheat_event_id = _ev.astimezone(timezone.utc).isoformat() if _ev is not None else None
+            _latch = self._preheat_latch
+            if (mins_until_comfort is not None and preheat_minutes > 0
+                    and 0 < mins_until_comfort <= preheat_minutes):
                 base_target = comfort_temp
                 preheat_active = True
+                if _preheat_event_id is not None:
+                    self._preheat_latch = (_preheat_event_id, float(comfort_temp))
+            elif (_latch is not None and _preheat_event_id is not None
+                    and _latch == (_preheat_event_id, float(comfort_temp))
+                    and mins_until_comfort is not None and mins_until_comfort > 0):
+                base_target = comfort_temp
+                preheat_active = True
+                preheat_latched = True
+            else:
+                self._preheat_latch = None
+            if preheat_active:
                 _LOGGER.debug(
-                    "ThermoSmart '%s': Vorheizen – %d min bis Komfortphase, %.1f min Aufheizzeit [%s]",
-                    self.zone_name, mins_until_comfort, preheat_minutes, preheat_status,
+                    "ThermoSmart '%s': Vorheizen%s – %d min bis Komfortphase, %.1f min Aufheizzeit [%s]",
+                    self.zone_name, " (gehalten)" if preheat_latched else "",
+                    mins_until_comfort, preheat_minutes, preheat_status,
                 )
+        else:
+            self._preheat_latch = None
 
         if self._override is not None and self._override_schedule_period is not None:
             current_period = self._current_schedule_period()
@@ -2564,6 +2612,8 @@ class ThermoSmartCoordinator(
             "override_temp": override,
             "preheat_minutes": preheat_minutes,
             "preheat_active": preheat_active,
+            "preheat_latched": preheat_latched,
+            "preheat_event_utc": _preheat_event_id if preheat_active else None,
             "preheat_status": preheat_status,
             # D2-C1b: additive, Preheat-ONLY conditioned-activation diagnostics for the
             # DecisionTrace (status/band/raw duration diff/applied bound). Distinct from the

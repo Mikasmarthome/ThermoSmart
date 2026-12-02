@@ -66,10 +66,10 @@ class RecordingCoordinator(ThermoSmartCoordinator):
         pass
 
 
-def make_recording_coordinator(zone_cfg_overrides=None, *, indoor="19.0"):
-    base = make_coordinator(zone_cfg_overrides)
+def make_recording_coordinator(zone_cfg_overrides=None, *, indoor="19.0", clock=None):
+    base = make_coordinator(zone_cfg_overrides, clock=clock)
     with _patch("homeassistant.helpers.frame.report_usage"):
-        coord = RecordingCoordinator(base.hass, base.entry, base.weather_engine)
+        coord = RecordingCoordinator(base.hass, base.entry, base.weather_engine, clock=clock)
     set_hass_states(coord, {"sensor.test_temp": make_state(indoor)})
     return coord
 

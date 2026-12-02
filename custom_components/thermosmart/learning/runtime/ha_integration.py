@@ -1440,6 +1440,59 @@ class LearningShadowController:
         (self._confidence_open.add if is_open else self._confidence_open.discard)(model_key)
         return is_open
 
+    # ── AL3a: adaptive direct-valve parameters ───────────────────────────────
+
+    def read_valve_tpi_safe(self, *, fast: Optional[float], outdoor: Optional[float]) -> dict:
+        """Parameters of the direct-valve controller for THIS cycle. Never raises.
+
+        ``{}`` means: use the deterministic controller unchanged."""
+        if not self._enabled or fast is None:
+            return {}
+        try:
+            from datetime import datetime
+            model = self._runtime._zone(self._zone).valve_tpi
+            now = datetime.fromisoformat(self._utcnow_iso())
+            p = model.parameters(now)
+            anticipation = model.anticipation(now, float(fast), p.lead_min)
+            values = (p.hold, p.lead_min, anticipation)
+            if not all(math.isfinite(v) for v in values):
+                return {}
+            return {
+                # Without an outdoor temperature the holding term does not exist at all.
+                "hold": p.hold if outdoor is not None else None,
+                "anticipation_c": anticipation,
+                "adaptive": p.adaptive,
+                "diag": model.diagnostics(now),
+            }
+        except Exception as err:
+            self._record_error("valve_tpi_read", err)
+            return {}
+
+    def observe_valve_tpi_safe(self, *, target, room, fast, outdoor, duty, hold_used,
+                               anticipation_c, disturbed: bool) -> None:
+        """Train the direct-valve parameters with one executed cycle. Never raises."""
+        if not self._enabled:
+            return
+        try:
+            from datetime import datetime
+            from ..models.valve_tpi import ValveSample
+            model = self._runtime._zone(self._zone).valve_tpi
+            now = self._utcnow_iso()
+            needed = (target, room, fast, duty)
+            if any(v is None or not math.isfinite(float(v)) for v in needed):
+                model.reset_session()
+                return
+            if outdoor is not None and not math.isfinite(float(outdoor)):
+                outdoor = None
+            if model.observe(ValveSample(
+                    ts=datetime.fromisoformat(now), target=float(target), room=float(room),
+                    fast=float(fast), outdoor=None if outdoor is None else float(outdoor),
+                    duty=float(duty), hold_used=float(hold_used),
+                    anticipation_k=float(anticipation_c), disturbed=bool(disturbed))):
+                self._runtime.mark_dirty()
+        except Exception as err:
+            self._record_error("valve_tpi_observe", err)
+
     def freshness_gate_snapshot(self) -> dict:
         """Last gate verdict per model (``fresh``/``aging`` applied; others fell back, e.g.
         ``unconfirmed`` = too few recent episodes to trust the value)."""

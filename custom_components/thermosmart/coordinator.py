@@ -64,6 +64,9 @@ from .const import (
     TPI_MAX_BOOST_CELSIUS,
     TPI_COEF_INT_DEFAULT,
     TPI_COEF_EXT_DEFAULT,
+    TPI_VALVE_MIN_CHANGE_PCT,
+    TPI_VALVE_UNCONFIRMED_CHANGE_PCT,
+    TPI_VALVE_OVERHEAT_C,
 )
 from .device_profiles import DeviceProfile
 from .learning.clock import Clock, SystemClock
@@ -381,6 +384,11 @@ class ThermoSmartCoordinator(
         # _tpi_duty_previous: last duty cycle for trace/audit (None before first cycle).
         self._tpi_coef_int_smoothed: float = TPI_COEF_INT_DEFAULT
         self._tpi_duty_previous: float | None = None
+        self._valve_last_target: float | None = None
+        # Adaptive direct valve: last opening a command was sent for, and the direction in
+        # which the previous cycle wanted to change it (see _valve_min_change).
+        self._valve_sent_duty: float | None = None
+        self._valve_direction: int = 0
 
         # Injectable clock — replaced by FakeClock in simulation/tests.
         # All fachliche Zeitaufrufe in this coordinator must go through self._clock.
@@ -1228,12 +1236,39 @@ class ThermoSmartCoordinator(
                     # valve duty is therefore byte-equivalent to the baseline. A
                     # maximum valve-opening-limit device (VALVE_MAX_LIMIT) is excluded
                     # from _auto_valve_map upstream and never reaches this path.
+                    # AL3a: zones whose TRVs are ALL valve-controlled may use a learned holding
+                    # coefficient and rise anticipation (models/valve_tpi.py). Mixed zones and
+                    # every zone without effective Learning keep the deterministic controller.
+                    _valve_tpi = {}
+                    if (_learning_mode_on and self._learning_shadow is not None
+                            and self._all_trvs_valve_controlled(cfg)):
+                        _valve_tpi = self._learning_shadow.read_valve_tpi_safe(
+                            fast=recommendation.get("fast_room_temp"),
+                            outdoor=weather_data.get("temperature"))
+                        recommendation["tpi_valve_adaptation"] = _valve_tpi.get("diag")
+                    _anticipation = _valve_tpi.get("anticipation_c", 0.0)
+                    if _valve_tpi.get("hold") is not None:
+                        coef_ext = _valve_tpi["hold"]
+                    if _valve_tpi.get("adaptive"):
+                        recommendation["tpi_coef_source"] = "adaptive_direct_valve"
+                    recommendation["tpi_anticipation_c"] = round(_anticipation, 3)
+                    # Small corrections are held back, but never after a target change and
+                    # never while the room is clearly too warm.
+                    _hold_back = (
+                        _valve_tpi.get("adaptive")
+                        and self._valve_last_target is not None
+                        and abs(target - self._valve_last_target) <= 0.05
+                        and current_temp is not None
+                        and current_temp < target + TPI_VALVE_OVERHEAT_C)
+                    self._valve_last_target = target
                     if current_temp is not None:
                         dispatch_duty = compute_tpi(
-                            target, current_temp,
+                            target, current_temp + _anticipation,
                             weather_data.get("temperature"),
                             coef_int, coef_ext,
                         )
+                        recommendation["_valve_min_change_pct"] = (
+                            self._valve_min_change(dispatch_duty) if _hold_back else 0)
                     else:
                         dispatch_duty = duty_cycle
                     diag_src = current_temp if current_temp is not None else tpi_room
@@ -1310,7 +1345,7 @@ class ThermoSmartCoordinator(
                 # direct-valve path (B2). _async_set_valve_percent reads this value.
                 recommendation["tpi_duty_cycle"] = round(dispatch_duty, 1)
                 recommendation["tpi_coef_int"] = round(coef_int, 3)
-                recommendation["tpi_coef_ext"] = round(coef_ext, 4)
+                recommendation["tpi_coef_ext"] = round(coef_ext, 5)
                 recommendation["tpi_valve_direct"] = has_valve
                 # Mixed-zone detection: a zone combining setpoint-TRVs and direct-valve-TRVs
                 # cannot safely receive a per-device boost split → boost blocked conservatively.
@@ -1498,7 +1533,13 @@ class ThermoSmartCoordinator(
                 duty = recommendation.get("tpi_duty_cycle", 0.0)
                 if recommendation.get("window_open"):
                     duty = 0.0
-                _vv_stats = await self._async_set_valve_percent(cfg, duty)
+                _min_change = recommendation.get("_valve_min_change_pct", 0)
+                _vv_stats = await (
+                    self._async_set_valve_percent(cfg, duty, min_change_pct=_min_change)
+                    if _min_change else self._async_set_valve_percent(cfg, duty))
+                if _vv_stats.targets_total or self._valve_sent_duty is None:
+                    self._valve_sent_duty = duty
+                    self._valve_direction = 0
             elif self._active_control and effective_summer:
                 await self._async_apply_quirks(cfg)
                 await self._apply_frost_protection(cfg)
@@ -1826,6 +1867,24 @@ class ThermoSmartCoordinator(
                         schedule_comfort_temperature_c=_sched_temp,
                         heating_failure=self._heating_failure_since is not None,
                         live_record=self._last_live_decision)
+                    if self._all_trvs_valve_controlled(cfg):
+                        self._learning_shadow.observe_valve_tpi_safe(
+                            target=recommendation.get("effective_target"),
+                            room=recommendation.get("current_temp"),
+                            fast=recommendation.get("fast_room_temp"),
+                            outdoor=weather_data.get("temperature"),
+                            duty=(recommendation.get("tpi_duty_cycle") or 0.0) / 100.0,
+                            hold_used=recommendation.get("tpi_coef_ext") or 0.0,
+                            anticipation_c=recommendation.get("tpi_anticipation_c") or 0.0,
+                            # Anything that breaks the link between demand and temperature.
+                            disturbed=bool(
+                                recommendation.get("window_open") or effective_summer
+                                # Confirmed only: at the start of a recovery the room still
+                                # cools for a while, which already raises a suspicion.
+                                or self._heating_failure_notified
+                                or not recommendation.get("room_reference_available")
+                                or recommendation.get("room_signal_discontinuity")
+                                or _vv_stats.targets_failed))
                 except Exception:  # never let Learning affect the heating path
                     pass
 
@@ -1854,6 +1913,18 @@ class ThermoSmartCoordinator(
             raise UpdateFailed(f"ThermoSmart '{self.zone_name}': {err}") from err
         finally:
             self._finish_cycle()
+
+    def _valve_min_change(self, duty: float) -> int:
+        """Smallest change of the opening worth a command in this cycle (% points)."""
+        sent = self._valve_sent_duty
+        direction = 0 if sent is None else (duty > sent) - (duty < sent)
+        confirmed = direction != 0 and direction == self._valve_direction
+        self._valve_direction = direction
+        return TPI_VALVE_MIN_CHANGE_PCT if confirmed else TPI_VALVE_UNCONFIRMED_CHANGE_PCT
+
+    def _all_trvs_valve_controlled(self, cfg: dict) -> bool:
+        trvs = [e for e in cfg.get("climate_entities", []) if e]
+        return bool(trvs) and all(self._auto_valve_map.get(e) for e in trvs)
 
     def _obsolete_cycle_result(self, weather_data: dict, recommendation: dict, presence) -> dict:
         """Result of a cycle whose decision became obsolete: display data only."""

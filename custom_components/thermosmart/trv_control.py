@@ -975,7 +975,9 @@ class TRVControlMixin:
 
     # ── Direkte Ventilsteuerung (TPI) ────────────────────────────────
 
-    async def _async_set_valve_percent(self, cfg: dict, duty_cycle: float) -> "_DispatchStats":
+    async def _async_set_valve_percent(
+        self, cfg: dict, duty_cycle: float, *, min_change_pct: int = 0,
+    ) -> "_DispatchStats":
         """Schreibt TPI Duty-Cycle direkt als Ventilprozent (0–100%) auf unterstützte TRVs.
 
         Unterstützte Entities: valve_position, pi_heating_demand, heating_demand, level.
@@ -1024,6 +1026,12 @@ class TRVControlMixin:
                     round(raw * 100 if is_fractional else raw) if raw is not None else None)
             except (TypeError, ValueError, OverflowError):
                 current_pct = None
+
+            # Small corrections are not worth a radio command and a motor move. Fully closed
+            # and fully open are never held back.
+            if (min_change_pct and current_pct is not None and 0 < target_pct < 100
+                    and abs(target_pct - current_pct) < min_change_pct):
+                continue
 
             _profile = self._device_profiles.get(climate_id)
             # Valve-Bump: beim Schließen kurz öffnen dann schließen

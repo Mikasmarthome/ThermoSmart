@@ -433,6 +433,9 @@ async def test_unavailable_device_is_reported_not_retried_forever(world):
     w.c.set_active_control(False)
     for _ in range(8):
         await w.cycle(0)
+    assert w.h()["status"] == "pending", "waiting costs no command, only time limits it"
+    for _ in range(4):
+        await w.cycle(5)
     assert w.h()["status"] == "incomplete" and w.h()["devices"] == {"unavailable": 1}
     assert not w.timers
     w.states[TRV][0] = "heat"
@@ -519,7 +522,7 @@ async def test_owned_temperature_source_is_released_first_and_retried(world):
     w.states[SRC] = ["external", {"options": ["internal", "external"]}]
     w.c._auto_temp_source_map = {TRV: SRC}
     w.c._temp_source_owned = {SRC: "external"}
-    w.c._external_temp_written = {TRV}
+    w.c._external_supply = {TRV: {"value": 18.0, "seen": 18.0, "foreign": False}}
     w.c.set_active_control(False)
     fails = [1]
 
@@ -537,18 +540,19 @@ async def test_owned_temperature_source_is_released_first_and_retried(world):
     assert w.h()["status"] == "completed" and w.h()["unresolved"] == []
 
 
-@pytest.mark.parametrize("source", ["external", None])
-async def test_unowned_external_temperature_is_reported_not_changed(world, source):
+@pytest.mark.parametrize(("source", "reason"), [
+    ("external", ho.EXTERNAL_UNCLEAR), (None, ho.EXTERNAL_UNSUPPORTED)])
+async def test_unowned_external_temperature_is_reported_not_changed(world, source, reason):
     w = await _boosted(world)
     if source:
         w.states[SRC] = [source, {"options": ["internal", "external"]}]
         w.c._auto_temp_source_map = {TRV: SRC}
-    w.c._external_temp_written = {TRV}
+    w.c._external_supply = {TRV: {"value": 18.0, "seen": 18.0, "foreign": True}}
     w.c.set_active_control(False)
     for _ in range(3):
         await w.cycle(0)
         assert not w.sent("select_option")
-    assert w.h()["status"] == "incomplete" and w.h()["unresolved"] == [ho.EXTERNAL_UNRESOLVED]
+    assert w.h()["status"] == "incomplete" and w.h()["unresolved"] == [reason]
     assert w.c._handover_notified
 
 
@@ -563,7 +567,7 @@ async def test_direct_valve_position_is_never_invented(world):
     for _ in range(3):
         await w.cycle(0)
         assert not w.sent("set_value")
-    assert w.h()["status"] == "incomplete" and w.h()["unresolved"] == [ho.VALVE_UNRESOLVED]
+    assert w.h()["status"] == "incomplete" and w.h()["unresolved"] == [ho.VALVE_UNSUPPORTED]
 
 
 async def test_unload_cancels_the_pending_handover_timer(world):

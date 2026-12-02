@@ -273,6 +273,7 @@ class ThermoSmartCoordinator(
         self._auto_ext_temp_map: dict[str, str] = {}
         self._auto_valve_map: dict[str, str] = {}
         self._auto_temp_source_map: dict[str, str] = {}
+        self._auto_valve_mode_map: dict[str, str] = {}
         self._trv_offline: set[str] = set()
         # Per-entity consecutive setpoint-dispatch-failure counter (Device
         # Compatibility P1) — reset to 0 on any successful dispatch for that
@@ -1483,6 +1484,8 @@ class ThermoSmartCoordinator(
             duty = 0.0
             _sp_stats = _DispatchStats()   # setpoint/frost dispatch stats
             _vv_stats = _DispatchStats()   # direct valve dispatch stats
+            if self._active_control and self._released_selects:
+                await self._async_restore_released_selects()
             if self._active_control and not effective_summer:
                 await self._async_apply_quirks(cfg)
                 await self._watchdog_hvac(cfg, recommendation)

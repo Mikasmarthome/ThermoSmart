@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 
 from homeassistant.const import UnitOfSpeed
 from homeassistant.core import HomeAssistant
@@ -49,6 +50,8 @@ def _to_wind_speed_ms(value, unit: str | None) -> float | None:
     try:
         numeric = float(value)
     except (TypeError, ValueError):
+        return None
+    if not math.isfinite(numeric):
         return None
     if unit not in _VALID_SPEED_UNITS:
         return numeric  # unrecognized/missing unit → assume already m/s
@@ -127,7 +130,9 @@ class WeatherEngine:
             if is_wind:
                 return _to_wind_speed_ms(state.state, state.attributes.get("unit_of_measurement"))
             try:
-                return float(state.state)
+                value = float(state.state)
+                if math.isfinite(value):
+                    return value
             except (ValueError, TypeError):
                 pass
         return None
@@ -171,8 +176,10 @@ class WeatherEngine:
             raw_humidity = attrs.get("humidity")
             if raw_humidity is not None:
                 try:
-                    data["humidity"] = float(raw_humidity)
-                except (TypeError, ValueError):
+                    humidity = float(raw_humidity)
+                    if math.isfinite(humidity):
+                        data["humidity"] = humidity
+                except (TypeError, ValueError, OverflowError):
                     pass
             data["wind_speed"] = _to_wind_speed_ms(
                 attrs.get("wind_speed"), attrs.get("wind_speed_unit"))

@@ -13,7 +13,11 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .device_commands import async_device_command, is_shutting_down
 from .device_profiles import DeviceProfile, get_profile, SETPOINT_HVAC_FIRST
-from .temperature_units import from_internal_temperature_c, to_internal_temperature_c
+from .temperature_units import (
+    finite_float,
+    from_internal_temperature_c,
+    to_internal_temperature_c,
+)
 from .const import (
     AUTO_QUIRK_PATTERNS,
     AUTO_CALIBRATION_PATTERNS,
@@ -440,7 +444,7 @@ class TRVControlMixin:
         EMA-geglättet (α=0.25), Schreiben nur bei Änderung > 0.5°C.
         Überspringt wenn Heizkörper gerade heizt (Sensor verfälscht durch Radiatorkontakt).
         """
-        room_temp = recommendation.get("current_temp")
+        room_temp = finite_float(recommendation.get("current_temp"))
         if room_temp is None:
             return
 
@@ -539,7 +543,9 @@ class TRVControlMixin:
                 )
                 continue
 
-            prev = self._calibration_offsets.get(cal_entity, raw_offset)
+            prev = finite_float(self._calibration_offsets.get(cal_entity))
+            if prev is None:
+                prev = raw_offset  # never carry a corrupt retained offset forward
             smoothed = round(0.25 * raw_offset + 0.75 * prev, 1)
             self._calibration_offsets[cal_entity] = smoothed
 
@@ -556,7 +562,9 @@ class TRVControlMixin:
                 )
                 continue
             try:
-                current_cal = float(cal_state.state)
+                current_cal = finite_float(cal_state.state)
+                if current_cal is None:
+                    raise ValueError("non-finite calibration value")
             except (TypeError, ValueError):
                 _LOGGER.debug(
                     "ThermoSmart '%s': calibration skipped for %s – current value "
@@ -635,7 +643,7 @@ class TRVControlMixin:
         after this snap.
         """
         try:
-            step = float(state.attributes.get("target_temp_step", 0))
+            step = finite_float(state.attributes.get("target_temp_step", 0)) or 0.0
             if step > 0:
                 snapped = self._round_to_step(value, step)
                 if snapped != value:
@@ -982,6 +990,12 @@ class TRVControlMixin:
         if not valve_map:
             return stats
 
+        duty_cycle = finite_float(duty_cycle)
+        if duty_cycle is None:
+            _LOGGER.debug(
+                "ThermoSmart '%s': valve command skipped - duty cycle is not a finite number",
+                self.zone_name)
+            return stats
         target_pct = max(0, min(100, round(duty_cycle)))
 
         for climate_id in cfg.get("climate_entities", []):
@@ -999,10 +1013,11 @@ class TRVControlMixin:
             # Detect by checking if current state value is <= 1.0 and entity contains "level".
             is_fractional = "level" in valve_entity.lower()
 
+            raw = finite_float(state.state)
             try:
-                raw = float(state.state)
-                current_pct = round(raw * 100 if is_fractional else raw)
-            except (TypeError, ValueError):
+                current_pct = (
+                    round(raw * 100 if is_fractional else raw) if raw is not None else None)
+            except (TypeError, ValueError, OverflowError):
                 current_pct = None
 
             _profile = self._device_profiles.get(climate_id)
@@ -1091,9 +1106,18 @@ class TRVControlMixin:
         if not self._active_control:
             return
 
-        room_temp = recommendation.get("fast_room_temp")
+        # PBH3 (F5): the value written here must come from an INDEPENDENT room sensor.
+        # Without one (sensor missing, rejected, unavailable) current_temp/fast_room_temp
+        # are the TRV's own fallback reading; writing that back into the TRV's external
+        # input is a feedback loop. Skip and leave the device on its own sensor.
+        if not recommendation.get("room_reference_available"):
+            _LOGGER.debug(
+                "ThermoSmart '%s': external temperature not written - no independent "
+                "room-temperature reference", self.zone_name)
+            return
+        room_temp = finite_float(recommendation.get("fast_room_temp"))
         if room_temp is None:
-            room_temp = recommendation.get("current_temp")
+            room_temp = finite_float(recommendation.get("current_temp"))
         if room_temp is None:
             return
 

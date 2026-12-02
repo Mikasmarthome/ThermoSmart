@@ -6,6 +6,7 @@ import dataclasses
 import logging
 from collections import deque
 from datetime import datetime, timedelta
+from typing import Any
 
 from collections.abc import Callable
 
@@ -15,7 +16,11 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .temperature_units import to_internal_temperature_c, is_plausible_temperature_c
+from .temperature_units import (
+    finite_float,
+    is_plausible_temperature_c,
+    to_internal_temperature_c,
+)
 from .tpi import compute_tpi, duty_to_setpoint
 from .const import (
     DOMAIN,
@@ -30,6 +35,10 @@ from .const import (
     CONF_SCHEDULE_ENABLED,
     NOISE_FILTER_SPIKE_THRESHOLD,
     NOISE_FILTER_EMA_ALPHA,
+    SENSOR_RECOVERY_MIN_REPORTS,
+    SENSOR_RECOVERY_SPREAD_C,
+    SENSOR_RECOVERY_HOLD_S,
+    SENSOR_STALE_GAP_S,
     NEAR_TARGET_BOOST_HYSTERESIS_C,
     FAST_SIGNAL_DROP_GUARD_C,
     TEMP_NIGHT,
@@ -192,6 +201,9 @@ class ThermoSmartCoordinator(
         # authoritative; HA's last_changed is only used to reconstruct an
         # in-progress delay for sensors not yet observed (reload / HA restart).
         self._window_seen: set[str] = set()
+        # PBH3 (R6/Audit04): sensors first evaluated while HA was still starting.
+        self._window_first_checked: set[str] = set()
+        self._window_startup_initialised: set[str] = set()
         self._window_open_temp: dict[str, float] = {}
         # Cancel functions for scheduled delay-expiry refreshes (one slot per sensor)
         self._window_delay_cancel: dict[str, Callable[[], None]] = {}
@@ -278,6 +290,14 @@ class ThermoSmartCoordinator(
         # Sensor-Filterung
         self._sensor_ema: dict[str, float] = {}
         self._sensor_noise_count: dict[str, int] = {}
+        # PBH3 (F1) per-sensor recovery state (isolated per sensor id):
+        #   _sensor_candidate    — rejected-but-consistent readings gathered as evidence.
+        #   _sensor_last_seen_at — last time the sensor delivered ANY valid reading.
+        # _sensor_reseeded is set when a baseline was re-seeded; the next cycle then
+        # restarts slope/1h-EMA so the jump is not read as a real temperature trend.
+        self._sensor_candidate: dict[str, dict] = {}
+        self._sensor_last_seen_at: dict[str, datetime] = {}
+        self._sensor_reseeded: bool = False
         # H1-P1 fast-signal transient guard state (per sensor):
         #   _sensor_fast_prev_raw   — last accepted raw reading (genuine-change ref).
         #   _sensor_fast_dip_pending — True while an unconfirmed large downward step
@@ -452,7 +472,8 @@ class ThermoSmartCoordinator(
         if state is None or written is None:
             return False
         try:
-            return abs(float(state.attributes.get("temperature")) - written) > 0.4
+            reported = finite_float(state.attributes.get("temperature"))
+            return reported is not None and abs(reported - written) > 0.4
         except (TypeError, ValueError):
             return False
 
@@ -688,7 +709,10 @@ class ThermoSmartCoordinator(
                 if new_setpoint is None or last_written is None:
                     return
                 try:
-                    if abs(float(new_setpoint) - last_written) > 0.4:
+                    new_setpoint = finite_float(new_setpoint)
+                    if new_setpoint is None:
+                        return
+                    if abs(new_setpoint - last_written) > 0.4:
                         if self._cycle_running:
                             # May be the echo of the command being sent right
                             # now; decide once the cycle has recorded it.
@@ -2291,6 +2315,12 @@ class ThermoSmartCoordinator(
         self._maybe_record_room_sensor_events(cfg, _primary_room_temp, current_temp)
 
         now = self._now_local()
+        if self._sensor_reseeded:
+            # A sensor baseline was re-seeded: the jump is a sensor correction, not a
+            # real temperature trend, so restart slope and 1h-EMA from the new value.
+            self._sensor_reseeded = False
+            self._indoor_temp_prev = None
+            self._ema_1h = None
         if current_temp is not None:
             if self._indoor_temp_prev is not None:
                 prev_time, prev_temp = self._indoor_temp_prev
@@ -2520,6 +2550,11 @@ class ThermoSmartCoordinator(
             # (not the TRV current_temperature fallback). Calibration gates on this so a
             # TRV is never calibrated against its own sensor. Additive observability.
             "room_reference_available": _primary_room_temp is not None,
+            # PBH3 (F1/F4): room sensors ARE configured but none delivered a trusted reading
+            # this cycle (unavailable / implausible / rejected). current_temp is then the
+            # TRV's own fallback; Learning must not treat it as a room observation.
+            "room_reference_degraded": bool(
+                [s for s in cfg.get("temp_sensors", []) if s]) and _primary_room_temp is None,
             "window_open": window_open,
             "base_target": base_target,
             "weather_offset": weather_offset,
@@ -2638,8 +2673,12 @@ class ThermoSmartCoordinator(
                         if raw is None:
                             continue
                     else:
-                        raw = float(state.state)
-                    filtered = self._filter_sensor_value(sid, raw, is_temperature=is_temperature)
+                        raw = finite_float(state.state)
+                        if raw is None:
+                            continue
+                    ema, _fast = self._sensor_ema_step(
+                        sid, raw, is_temperature=is_temperature, state=state)
+                    filtered = ema
                     if filtered is not None:
                         values.append(filtered)
                 except ValueError:
@@ -2661,6 +2700,7 @@ class ThermoSmartCoordinator(
 
     def _sensor_ema_step(
         self, sensor_id: str, raw: float, *, is_temperature: bool = True,
+        state: Any = None, peer_ref: float | None = None,
     ) -> tuple[float | None, float | None]:
         """Shared sensor guard + EMA maintenance → ``(ema_value, fast_value)``.
 
@@ -2693,15 +2733,33 @@ class ThermoSmartCoordinator(
                 )
             return None, None
 
+        now = self._clock.now_utc()
+        last_seen = self._sensor_last_seen_at.get(sensor_id)
+        self._sensor_last_seen_at[sensor_id] = now
+        if (
+            sensor_id in self._sensor_ema and last_seen is not None
+            and (now - last_seen).total_seconds() >= SENSOR_STALE_GAP_S
+        ):
+            # Missing for a long time: the old baseline is no longer trustworthy.
+            self._sensor_ema.pop(sensor_id, None)
+            self._sensor_candidate.pop(sensor_id, None)
+            self._sensor_reseeded = True
+
         if sensor_id not in self._sensor_ema:
-            self._sensor_ema[sensor_id] = raw
-            if is_temperature:
-                self._sensor_fast_prev_raw[sensor_id] = raw
-                self._sensor_fast_dip_pending[sensor_id] = False
+            self._seed_sensor(sensor_id, raw, is_temperature)
             return raw, raw
 
         ema = self._sensor_ema[sensor_id]
         if abs(raw - ema) > NOISE_FILTER_SPIKE_THRESHOLD:
+            if self._sensor_recovery_ready(sensor_id, raw, state, now, peer_ref):
+                self._seed_sensor(sensor_id, raw, is_temperature)
+                self._sensor_reseeded = True
+                _LOGGER.info(
+                    "ThermoSmart '%s': Sensor %s neu initialisiert auf %.1f°C "
+                    "(bisherige Referenz %.1f°C, übereinstimmende Messungen)",
+                    self.zone_name, sensor_id, raw, ema,
+                )
+                return raw, raw
             count = self._sensor_noise_count.get(sensor_id, 0) + 1
             self._sensor_noise_count[sensor_id] = count
             if count == 1:
@@ -2712,9 +2770,57 @@ class ThermoSmartCoordinator(
             return None, None
 
         self._sensor_noise_count[sensor_id] = 0
+        self._sensor_candidate.pop(sensor_id, None)
         self._sensor_ema[sensor_id] = NOISE_FILTER_EMA_ALPHA * raw + (1 - NOISE_FILTER_EMA_ALPHA) * ema
         fast_out = self._guard_fast_transient(sensor_id, raw) if is_temperature else raw
         return round(self._sensor_ema[sensor_id], 1), round(fast_out, 1)
+
+    def _seed_sensor(self, sensor_id: str, raw: float, is_temperature: bool) -> None:
+        """(Re-)initialise one sensor's filter baseline; other sensors are untouched."""
+        self._sensor_ema[sensor_id] = raw
+        self._sensor_noise_count[sensor_id] = 0
+        self._sensor_candidate.pop(sensor_id, None)
+        if is_temperature:
+            self._sensor_fast_prev_raw[sensor_id] = raw
+            self._sensor_fast_dip_pending[sensor_id] = False
+
+    @staticmethod
+    def _report_token(state: Any):
+        """Identity of one sensor REPORT: HA's last_reported (changes on every report,
+        even when the value is unchanged), else last_updated. None when unknown."""
+        if state is None:
+            return None
+        for attr in ("last_reported", "last_updated"):
+            token = getattr(state, attr, None)
+            if isinstance(token, datetime):
+                return token
+        return None
+
+    def _sensor_recovery_ready(
+        self, sensor_id: str, raw: float, state: Any, now: datetime,
+        peer_ref: float | None,
+    ) -> bool:
+        """Collect a rejected reading as evidence; True when the baseline may be re-seeded.
+
+        Repeated coordinator reads of the SAME report count once. Readings that do not
+        agree with the first candidate restart the evidence, so alternating or isolated
+        values never accumulate. See SENSOR_RECOVERY_* in const.py.
+        """
+        cand = self._sensor_candidate.get(sensor_id)
+        if cand is not None and abs(raw - cand["ref"]) > SENSOR_RECOVERY_SPREAD_C:
+            cand = None
+        if cand is None:
+            cand = {"ref": raw, "tokens": [], "since": now}
+            self._sensor_candidate[sensor_id] = cand
+        token = self._report_token(state)
+        if token is not None and token not in cand["tokens"]:
+            cand["tokens"].append(token)
+            del cand["tokens"][:-SENSOR_RECOVERY_MIN_REPORTS]
+        if peer_ref is not None and abs(raw - peer_ref) > 2 * NOISE_FILTER_SPIKE_THRESHOLD:
+            return False  # other sensors of the zone disagree: not mutually plausible
+        if len(cand["tokens"]) >= SENSOR_RECOVERY_MIN_REPORTS:
+            return True
+        return (now - cand["since"]).total_seconds() >= SENSOR_RECOVERY_HOLD_S
 
     def _guard_fast_transient(self, sensor_id: str, raw: float) -> float:
         """H1-P1 asymmetric transient guard for the FAST control signal.
@@ -2776,6 +2882,7 @@ class ThermoSmartCoordinator(
         ema_vals: list[float] = []
         fast_vals: list[float] = []
         seen: set[str] = set()
+        readings: list[tuple[str, Any, float]] = []
         for sid in sensor_ids:
             if not sid or sid in seen:
                 continue
@@ -2787,7 +2894,16 @@ class ThermoSmartCoordinator(
                 self.hass, state.state, unit=state.attributes.get("unit_of_measurement"))
             if raw is None:
                 continue
-            ema, fast = self._sensor_ema_step(sid, raw, is_temperature=True)
+            readings.append((sid, state, raw))
+        for sid, state, raw in readings:
+            # Baselines of the OTHER sensors, for the multi-sensor plausibility check.
+            peers = [
+                self._sensor_ema[o] for o, _s, _r in readings
+                if o != sid and o in self._sensor_ema and o not in self._sensor_candidate
+            ]
+            peer_ref = sum(peers) / len(peers) if peers else None
+            ema, fast = self._sensor_ema_step(
+                sid, raw, is_temperature=True, state=state, peer_ref=peer_ref)
             if ema is not None:
                 ema_vals.append(ema)
             if fast is not None:

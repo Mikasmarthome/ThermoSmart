@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 
+from homeassistant.core import CoreState
+
 from .const import (
     WINDOW_SLOPE_EMA_ALPHA,
     WINDOW_SLOPE_MIN_POINTS,
@@ -50,6 +52,16 @@ class WindowMixin:
             if not isinstance(last_changed, datetime):
                 last_changed = None
 
+            # PBH3 (R6/Audit04): a sensor first evaluated while Home Assistant itself is
+            # still starting has just been initialised (unavailable/unknown -> state), so
+            # its fresh last_changed is NOT the time a real window closed. Remember that
+            # and never reconstruct a close delay from it.
+            _first_check = ws_id not in self._window_first_checked
+            if _first_check:
+                self._window_first_checked.add(ws_id)
+                if getattr(self.hass, "state", None) in (CoreState.not_running, CoreState.starting):
+                    self._window_startup_initialised.add(ws_id)
+
             if ws.state == "on":
                 if ws_id not in self._window_open_at:
                     self._window_open_at[ws_id] = last_changed if last_changed is not None else (now - open_delay)
@@ -66,6 +78,7 @@ class WindowMixin:
                 if (
                     ws_id not in self._window_close_at
                     and ws_id not in self._window_seen
+                    and ws_id not in self._window_startup_initialised
                     and last_changed is not None
                     and now - last_changed < close_delay
                 ):

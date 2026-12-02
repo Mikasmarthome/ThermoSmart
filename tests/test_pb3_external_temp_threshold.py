@@ -28,7 +28,7 @@ def _coord():
 async def _wrote(coord, *, device_val, fast, ext_unit="°C"):
     """Run the real method once; return (did_write, written_value_or_None)."""
     set_hass_states(coord, {_EXT: make_state(device_val, {"unit_of_measurement": ext_unit})})
-    await coord._async_write_external_temp(coord.zone_cfg, {"fast_room_temp": fast})
+    await coord._async_write_external_temp(coord.zone_cfg, {"fast_room_temp": fast, "room_reference_available": True})
     call = coord.hass.services.async_call
     if not call.called:
         return False, None

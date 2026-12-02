@@ -38,6 +38,24 @@ _VALID_UNITS = {
 }
 _INVALID_STATES = {"", "unknown", "unavailable", "none"}
 
+
+def finite_float(value: Any) -> Optional[float]:
+    """Return value as a finite float, or None.
+
+    Rejects None, booleans, placeholders, non-numeric text, NaN and +/-infinity
+    (float() accepts "nan"/"inf" and bool, which would poison arithmetic,
+    filters and device writes). Zero is a valid value. Never raises.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str) and value.strip().lower() in _INVALID_STATES:
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return numeric if math.isfinite(numeric) else None
+
 # Plausibility band for an already-internal-Celsius temperature reading.
 # Wide enough for any real room/TRV/outdoor sensor, narrow enough to reject
 # garbage/sentinel values a misbehaving device can still report even though
@@ -66,18 +84,14 @@ def to_internal_temperature_c(
     (the HA system unit) — the correct assumption for climate attributes,
     which HA itself already normalizes to the system unit.
     """
-    if value is None:
-        return None
-    if isinstance(value, str) and value.strip().lower() in _INVALID_STATES:
-        return None
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError):
+    numeric = finite_float(value)
+    if numeric is None:
         return None
 
     source_unit = unit if unit in _VALID_UNITS else hass.config.units.temperature_unit
     try:
-        return TemperatureConverter.convert(numeric, source_unit, UnitOfTemperature.CELSIUS)
+        converted = TemperatureConverter.convert(numeric, source_unit, UnitOfTemperature.CELSIUS)
+        return converted if math.isfinite(converted) else None
     except HomeAssistantError:
         return None
 
@@ -114,13 +128,8 @@ def is_plausible_temperature_c(value: Optional[float], *, context: Optional[str]
     and already comfortably covers all three (indoor setpoints run roughly
     5–35°C, outdoor sensors rarely exceed -30..50°C even in extreme climates).
     """
-    if value is None:
-        return False
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError):
-        return False
-    if math.isnan(numeric) or math.isinf(numeric):
+    numeric = finite_float(value)
+    if numeric is None:
         return False
     return PLAUSIBLE_TEMPERATURE_MIN_C <= numeric <= PLAUSIBLE_TEMPERATURE_MAX_C
 

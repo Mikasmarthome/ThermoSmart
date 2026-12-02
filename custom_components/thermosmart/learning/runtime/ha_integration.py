@@ -230,12 +230,16 @@ def build_runtime_cycle_input(zone_id: str, recommendation: Mapping[str, Any], *
         target = rec.get("adjusted_target")
     setpoint = rec.get("trv_setpoint")
     current = rec.get("current_temp")
-    indoor = Measurement(current, DataQuality.OK) if current is not None else None
+    # PBH3: when room sensors are configured but none is trusted this cycle, current_temp is
+    # the TRV's own fallback - not a room observation (quality UNAVAILABLE keeps it out of
+    # every episode builder, which only accept OK/STALE).
+    _room_q = DataQuality.UNAVAILABLE if rec.get("room_reference_degraded") else DataQuality.OK
+    indoor = Measurement(current, _room_q) if current is not None else None
     # Afterheat defect B: carry the validated FAST room signal alongside the EMA
     # ``indoor`` (the EMA observation is unchanged). Consumed narrowly by the
     # Afterheat builder/model; no other Learning consumer reads it.
     _fast = rec.get("fast_room_temp")
-    fast_indoor = Measurement(_fast, DataQuality.OK) if _fast is not None else None
+    fast_indoor = Measurement(_fast, _room_q) if _fast is not None else None
 
     demand = None
     # H1-P1 (truthful observation): controller_demand is the ACTUAL dispatched

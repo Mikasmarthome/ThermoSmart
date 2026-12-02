@@ -108,6 +108,9 @@ async def _zone_diagnostics(
             # Training and learned influence need BOTH switches; this is the actual state.
             "learning_effective": coord._learning_effective(),
             # Result of returning the devices when Active Control was switched off.
+            # Direct-valve zones only: parameters in use, their source and the last good ones.
+            "valve_adaptation": ((coord.data or {}).get("zone") or {}).get("tpi_valve_adaptation")
+            or {"status": "not_used"},
             "handover": coord.handover_snapshot() or {"status": "none"},
             "current_mode": getattr(coord, "_mode", None),
             "confidence": round(

@@ -235,6 +235,11 @@ class _ZoneRuntime:
         self.pending_baseline_ctx: "OrderedDict[str, Any]" = OrderedDict()
         from ..models import BaselineComparisonStore
         self.baseline_store = BaselineComparisonStore(zone_id)
+        # AL3a: adaptive parameters of the direct-valve controller (used only for zones whose
+        # TRVs are all controlled by valve position; see models/valve_tpi.py).
+        from ...const import TPI_COEF_INT_DEFAULT
+        from ..models.valve_tpi import ValveTpiModel
+        self.valve_tpi = ValveTpiModel(TPI_COEF_INT_DEFAULT)
         self.last_baseline_estimate: Any = None
         self._last_snapshot: Any = None
         # B2b-4d: at most ONE active deferred boost finalization per zone (post-reach observer).
@@ -243,6 +248,7 @@ class _ZoneRuntime:
     def discard_in_progress(self) -> None:
         """Forget what only makes sense if observation continues without interruption."""
         self.pipeline.discard_open_episodes()
+        self.valve_tpi.reset_session()
         self.capture.close_open_decision()
         self.pending_boost_contexts.clear()
         self.pending_dispatch_records.clear()
@@ -277,6 +283,7 @@ class _ZoneRuntime:
                 "models": self.orchestrator.serialize_models(),
                 "ledger": self.ledger.serialize(),
                 "baseline_store": self.baseline_store.serialize(),
+                "valve_tpi": self.valve_tpi.serialize(),
                 "pending_boost_outcome": (self.pending_boost_outcome.to_dict()
                                           if self.pending_boost_outcome is not None else None),
                 "pending_boost_contexts": _pbc,
@@ -337,6 +344,14 @@ class _ZoneRuntime:
                 self.baseline_store.restore(data["baseline_store"])
             except Exception as err:
                 errors.append(f"baseline_store:restore:{type(err).__name__}")
+        if "valve_tpi" in data:                     # absent in older stores
+            try:
+                if not self.valve_tpi.restore(data["valve_tpi"]):
+                    errors.append("valve_tpi:restore:defaults")
+            except Exception as err:
+                from ..models.valve_tpi import ValveTpiModel
+                self.valve_tpi = ValveTpiModel(self.valve_tpi.kp)
+                errors.append(f"valve_tpi:restore:{type(err).__name__}")
         if data.get("pending_boost_outcome") is not None:
             try:
                 from .boost_pending import BoostPendingOutcome

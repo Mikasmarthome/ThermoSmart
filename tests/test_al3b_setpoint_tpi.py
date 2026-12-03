@@ -328,9 +328,9 @@ def baseline_recovery(m, t, top, *, again):
     return t
 
 
-def sample(t, target, room, setpoint):
+def sample(t, target, room, setpoint, adaptive=False):
     return SetpointSample(ts=t, target=target, room=room, fast=room, outdoor=OUT, setpoint=setpoint,
-                          offset_k=0.0, anticipation_k=0.0, adaptive=False)
+                          offset_k=0.0, anticipation_k=0.0, adaptive=adaptive)
 
 
 def test_heating_again_ends_the_recovery_and_a_short_one_shortens_the_lead():
@@ -341,6 +341,21 @@ def test_heating_again_ends_the_recovery_and_a_short_one_shortens_the_lead():
     assert m.lead == 25.0
     baseline_recovery(m, t, 21.6, again=False)
     assert round(m.recoveries[-1][1], 2) == 0.6 and m.lead > 25.0
+
+
+@pytest.mark.parametrize(("adaptive", "expected"), [(False, -0.4), (True, 0.2)])
+def test_what_belongs_to_a_recovery(adaptive, expected):
+    """The warmest reading before the law heats again; the adaptive law moves its setpoint all the time."""
+    m, t = SetpointTpiModel(), T0
+    rooms = [18.0] * 20 + [18.0 + 0.2 * k for k in range(14)] + [20.6] * 3 + [20.4] * 3
+    cut = len(rooms) - 5
+    setpoints = [28.0] * cut + [20.5] * 5
+    rooms += [20.4 + 0.1 * k for k in range(9)] + [21.2] * 25
+    setpoints += [24.0] * 34
+    for k, (room, setpoint) in enumerate(zip(rooms, setpoints)):
+        m.observe(sample(t, 18.0 if k < 20 else 21.0, room, setpoint, adaptive))
+        t += timedelta(minutes=5)
+    assert [round(o, 2) for _, o, *_ in m.recoveries] == [expected]
 
 
 def test_setpoint_raised_all_the_time_is_one_recovery():

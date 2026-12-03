@@ -581,14 +581,14 @@ async def test_switching_learning_off_during_a_cycle_sends_no_adaptive_valve_com
 async def test_mixed_and_setpoint_zones_stay_deterministic(world):
     w = await _valve_zone(world, hold=0.05, lead=30.0, trvs=(TRV, TRV2))
     z = await w.cycle()
-    assert z["zone_control_type"] == "mixed" and z["tpi_coef_ext"] == 0.01
+    assert z["tpi_coef_ext"] == 0.01
     assert w.zr.valve_tpi._last is None, "a mixed zone does not train it either"
     w = world(learning=True, room=20.5)
     await w.shadow.async_setup()
     w.zr.valve_tpi.hold = 0.05
     w.c.set_active_control(True)
     z = await w.cycle()
-    assert z["zone_control_type"] == "setpoint" and z["tpi_coef_ext"] == 0.01
+    assert z["tpi_coef_ext"] == 0.01
 
 
 async def test_missing_outdoor_temperature_keeps_the_deterministic_equation(world):

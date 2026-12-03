@@ -1,6 +1,6 @@
 """Diagnostics-only learning-effectiveness surface (Phase 2 + review fixes).
 
-Covers the five read-only diagnostics blocks and the assembled
+Covers the read-only diagnostics blocks and the assembled
 ``learning_effectiveness`` export: empty-state shape, learning-disabled and
 UNINITIALIZED-zone handling (accessors never create a zone), privacy
 cleanliness, no model-state mutation, and — via real cycles / real event
@@ -8,8 +8,6 @@ paths — that the counters actually increment:
 
   * builder lifecycle events (opened/completed) from a real heating ramp
   * model-update rejection (apply_update declined)
-  * boost observer finalization and interruption
-  * more than 300 ledger decisions (proposed_attempts uncapped)
   * multi-zone isolation
   * repeated diagnostics downloads (idempotent)
   * restart/restore: persisted accepted updates vs session-only counters
@@ -21,14 +19,11 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.thermosmart.export import _learning_effectiveness_export
-from custom_components.thermosmart.learning.models import BoostOutcomeLifecycleState
 from custom_components.thermosmart.learning.privacy import scan_payload
 from custom_components.thermosmart.learning.runtime import LearningRuntimeConfig, LearningRuntimeMode
 from custom_components.thermosmart.learning.builders.base import BuilderAction
-from custom_components.thermosmart.learning.runtime.control import ControlFeature
 from custom_components.thermosmart.learning.runtime.lifecycle import _ZoneRuntime
 from tests.helpers import make_coordinator
-from tests.helpers_boost import boost_context, boost_episode
 from tests.helpers_ha_runtime import FakeStore, attach_shadow
 from tests.helpers_runtime_scenarios import heating_ramp_then_settle
 from tests.helpers_runtime_scenarios import runtime as scenario_runtime
@@ -48,16 +43,6 @@ async def _setup(cfg=None, *, init_zone=True):
         # would — the diagnostics accessors themselves must never create it.
         shadow._runtime._zone(shadow._zone)
     return coord, shadow
-
-
-def _ledger_decision(*, applied: bool):
-    """A minimal duck-typed ControlDecision the ledger.record() can read."""
-    return SimpleNamespace(
-        feature=ControlFeature.BOOST_OFFSET, baseline_value=0.0, proposed_value=1.0,
-        final_value=(1.0 if applied else 0.0), applied=applied,
-        rejection=(None if applied else "low_confidence"),
-        confidence=None, clamp_applied=0.0, policy_version=1,
-        model_version=1, parameter_version=1)
 
 
 # ── empty-state shape (zone initialized, no activity) ────────────────────────
@@ -87,19 +72,6 @@ class TestEmptyStateShape:
             assert set(counts) == _LIFECYCLE_KEYS
             assert all(v == 0 for v in counts.values())
 
-    async def test_boost_effectiveness_shape(self):
-        _, shadow = await _setup()
-        bo = shadow.boost_effectiveness_safe()
-        assert bo["available"] is True
-        assert isinstance(bo["bootstrap_credits"], int)
-        assert bo["general_samples"] == 0
-        assert bo["proposed_attempts"] == 0
-        assert bo["applied_count"] == 0
-        assert bo["pending_observer"] == {
-            "active": False, "opened": 0, "finalized": 0, "interrupted": 0}
-        assert bo["bootstrap_credits_remaining"] == bo["bootstrap_credits"]
-        assert bo["counter_scopes"]["proposed_attempts"] == "session_cumulative_uncapped"
-
     async def test_preheat_comparison_empty(self):
         _, shadow = await _setup()
         pc = shadow.preheat_comparison_stats_safe()
@@ -126,7 +98,6 @@ class TestUninitializedRuntime:
         assert shadow._zone not in shadow._runtime._zones  # precondition
         for getter in (shadow.learning_model_detail_safe,
                        shadow.builder_lifecycle_safe,
-                       shadow.boost_effectiveness_safe,
                        shadow.preheat_comparison_stats_safe):
             out = getter()
             assert out["available"] is False
@@ -173,29 +144,6 @@ class TestRealIncrements:
         heating_ramp_then_settle(rt, zone="lz")
         assert zr.model_reject_counts.get("heat_rate", 0) >= 1
         assert zr.model_update_counts.get("heat_rate", 0) == 0
-
-    def test_boost_observer_finalized_and_interrupted_increment(self):
-        rt = scenario_runtime()
-        zr = rt._zone("lz")
-        snap = SimpleNamespace(ts=boost_episode("x", (18.0,)).end_ts.isoformat(),
-                               device_states={}, boost_dispatch=None)
-
-        ep1 = boost_episode("e1", (18.0, 19.5, 20.5, 21.0, 21.0), decision_id="d1")
-        rt._open_pending_boost(zr, ep1, boost_context(ep1, zone="lz"), snap)
-        assert zr.pending_boost_opened == 1
-        assert zr.pending_boost_outcome is not None
-        rt._finalize_pending_boost(zr, zr.pending_boost_outcome, reason="deadline")
-        assert zr.pending_boost_finalized == 1
-        assert zr.pending_boost_interrupted == 0
-
-        ep2 = boost_episode("e2", (18.0, 19.5, 20.5, 21.0, 21.0), decision_id="d2")
-        rt._open_pending_boost(zr, ep2, boost_context(ep2, zone="lz"), snap)
-        assert zr.pending_boost_opened == 2
-        p2 = zr.pending_boost_outcome
-        p2.state = BoostOutcomeLifecycleState.INTERRUPTED.value
-        rt._finalize_pending_boost(zr, p2, reason="window_open")
-        assert zr.pending_boost_finalized == 2
-        assert zr.pending_boost_interrupted == 1
 
 
 # ── builder ABORTED (interrupted) and DISCARDED (rejected) real events ───────
@@ -258,22 +206,6 @@ class TestBuilderAbortedAndDiscarded:
 
 # ── proposed_attempts not capped by the 300-entry ledger buffer ──────────────
 
-class TestLedgerNotCappedAt300:
-    async def test_proposed_attempts_counts_all_decisions_past_the_buffer(self):
-        _, shadow = await _setup()
-        zr = shadow._runtime._zone(shadow._zone)
-        for i in range(200):
-            zr.control_ledger.record("z", f"d{i}", _ledger_decision(applied=True), "t")
-        for i in range(101):
-            zr.control_ledger.record("z", f"f{i}", _ledger_decision(applied=False), "t")
-        bo = shadow.boost_effectiveness_safe()
-        # 301 decisions total; the recent-entries buffer caps at 300.
-        assert zr.control_ledger.size == 300
-        assert bo["proposed_attempts"] == 301
-        assert bo["applied_count"] == 200
-        assert bo["fallback_count"] == 101
-
-
 # ── multi-zone isolation ─────────────────────────────────────────────────────
 
 class TestMultiZoneIsolation:
@@ -303,8 +235,6 @@ class TestRepeatedDownloads:
         # ages can advance between reads; compare the stable counter sub-blocks.
         assert first["models"]["models"] == second["models"]["models"]
         assert first["builders"] == second["builders"]
-        assert first["boost"]["proposed_attempts"] == second["boost"]["proposed_attempts"]
-        assert first["boost"]["pending_observer"] == second["boost"]["pending_observer"]
 
 
 # ── restart/restore: persisted accepted vs session-only counters ─────────────
@@ -315,18 +245,12 @@ class TestRestartRestore:
         src = _ZoneRuntime("lz", cfg)
         src.model_update_counts["heat_rate"] = 5          # persisted
         src.model_reject_counts["heat_rate"] = 3          # session-only
-        src.pending_boost_opened = 4                      # session-only
-        src.pending_boost_finalized = 2
-        src.pending_boost_interrupted = 1
         data = src.serialize()
 
         dst = _ZoneRuntime("lz", cfg)
         dst.restore(data)
         assert dst.model_update_counts.get("heat_rate") == 5   # survived restart
         assert dst.model_reject_counts == {}                   # reset
-        assert dst.pending_boost_opened == 0
-        assert dst.pending_boost_finalized == 0
-        assert dst.pending_boost_interrupted == 0
 
 
 # ── learning-disabled ────────────────────────────────────────────────────────
@@ -337,7 +261,6 @@ class TestLearningDisabled:
         shadow._enabled = False
         for getter in (shadow.learning_model_detail_safe,
                        shadow.builder_lifecycle_safe,
-                       shadow.boost_effectiveness_safe,
                        shadow.preheat_comparison_stats_safe):
             out = getter()
             assert out["available"] is False
@@ -347,18 +270,12 @@ class TestLearningDisabled:
 # ── export assembly + privacy + no-mutation ──────────────────────────────────
 
 class TestExportBlock:
-    async def test_export_assembles_five_blocks(self):
+    async def test_export_assembles_all_blocks(self):
         coord, _ = await _setup()
         out = _learning_effectiveness_export(coord)
         assert out["available"] is True
-        for key in ("models", "builders", "boost", "preheat_comparisons", "persistence"):
+        for key in ("models", "builders", "preheat_comparisons", "persistence"):
             assert key in out
-        assert out["boost"]["prior_configured"] is False
-
-    async def test_export_reports_prior_configured(self):
-        coord, _ = await _setup({"boost_bootstrap_prior_c": 1.0})
-        out = _learning_effectiveness_export(coord)
-        assert out["boost"]["prior_configured"] is True
 
     def test_export_without_shadow_is_unavailable(self):
         coord = make_coordinator()
@@ -380,7 +297,6 @@ class TestExportBlock:
         for _ in range(3):  # repeated downloads
             shadow.learning_model_detail_safe()
             shadow.builder_lifecycle_safe()
-            shadow.boost_effectiveness_safe()
             shadow.preheat_comparison_stats_safe()
             shadow.persistence_detail_safe()
         after = zr.orchestrator.serialize_models()

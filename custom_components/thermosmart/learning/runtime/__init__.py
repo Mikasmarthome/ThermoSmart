@@ -1,7 +1,6 @@
 """Pure-core Learning runtime foundation.
 
-Injected-dependency runtime: capture, evidence materialisation, model
-orchestration, shadow comparison and persistence policy. This core is
+Injected-dependency runtime: capture, model orchestration, shadow comparison and persistence policy. This core is
 prediction/observation-only — it never dispatches Home Assistant service
 calls and has no HA imports; the async lifecycle uses an injected store +
 clock. The separate Home Assistant integration layer
@@ -24,7 +23,6 @@ from .capture import (
     SentCommand,
     make_decision_id,
 )
-from .evidence import EvidenceItem, EvidenceMaterializer, MaterializedEvidence
 from .pipeline import CompletedEpisode, PipelineCycleResult, RuntimePipeline
 from .prediction_ledger import PredictionSnapshot, PredictionSnapshotLedger
 from .orchestration import ModelOrchestrator, OrchestrationResult, build_zone_models
@@ -65,7 +63,6 @@ __all__ = [
     "CommandStatus", "CommandType", "ControllerDecisionInput", "DecisionType",
     "RuntimeCycleInput", "ScheduleTarget", "SentCommand",
     "make_decision_id",
-    "EvidenceItem", "EvidenceMaterializer", "MaterializedEvidence",
     "CompletedEpisode", "PipelineCycleResult", "RuntimePipeline",
     "PredictionSnapshot", "PredictionSnapshotLedger",
     "ModelOrchestrator", "OrchestrationResult", "build_zone_models",

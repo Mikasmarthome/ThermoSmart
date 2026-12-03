@@ -3,8 +3,6 @@
 The coordinator reads the stored ``Prediction`` objects (keyed by ``PredictionType``)
 only through ``validated_prediction_read``, with explicit, non-implicit semantics:
 
-* ``BOOST_FACTOR`` carries an *additive* °C offset (``celsius_offset``), NOT a
-  multiplier — see boost.py ``values={"boost_factor": rec.boost_offset_c}``.
 * preheat is a *duration in minutes* (``preheat_start`` feature), distinct from the
   schedule comfort *time*.
 * ``FORECAST_BIAS`` carries a signed °C error bias (positive = reality warmer than forecast);
@@ -22,8 +20,6 @@ from ..contracts import PredictionType
 
 # feature key -> (PredictionType, value-key inside Prediction.values, unit, confidence purpose)
 _MAP: tuple[tuple[str, PredictionType, str, str, Optional[ConfidencePurpose]], ...] = (
-    ("boost_offset", PredictionType.BOOST_FACTOR, "boost_factor", "celsius_offset",
-     ConfidencePurpose.BOOST),
     ("preheat_start", PredictionType.PREHEAT_MINUTES, "preheat_minutes", "minutes",
      ConfidencePurpose.PREHEAT),
     ("heat_rate", PredictionType.HEAT_RATE, "heat_rate", "C/h", ConfidencePurpose.HEAT_RATE),

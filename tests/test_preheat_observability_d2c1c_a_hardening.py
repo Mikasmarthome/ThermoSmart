@@ -208,8 +208,8 @@ class TestN1ExportFailureIsolation:
             mdl._state, buckets={"outdoor:3": HeatRateBucket("outdoor:3", 5.0, 20.0, 0.2, 20, ts)})
         coord.data = await coord._async_update_data()
         app = _learning_application_export(coord)
-        # a conditioned-block fault must NOT remove preheat / tpi / boost blocks.
-        assert "preheat" in app and "tpi" in app and "boost" in app
+        # a conditioned-block fault must NOT remove preheat / tpi / dispatch blocks.
+        assert "preheat" in app and "tpi" in app and "dispatch" in app
         assert app["preheat"]["conditioned"] == {"available": False, "status": "unavailable"}
 
 

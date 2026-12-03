@@ -6,9 +6,6 @@ Python + MagicMock hass — runs on Windows and in Docker.
 
 ``DispatchingCoordinator`` is the E2E variant: it runs the REAL ``_apply_temperature``
 path (device clamping, step-snap, effective setpoint tracking) with mocked HA services.
-``inject_eligible_boost_model`` seeds an eligible BoostModel state into a shadow zone
-so the real ``BoostActivationReadiness`` evaluator returns ``eligibility=True``
-without patching any function.
 """
 from __future__ import annotations
 
@@ -244,44 +241,6 @@ def make_dispatching_coordinator(zone_cfg_overrides=None, *, indoor="18.0",
     coord.set_active_control(True)
 
     return coord
-
-
-def inject_eligible_boost_model(shadow, *, factor_c: float = 1.5):
-    """Seed a BoostModel with eligible state in the zone's orchestrator.
-
-    The real ``BoostActivationReadiness`` evaluator runs on this state and
-    returns ``eligibility=True``.  No function is patched — only model state
-    is injected (equivalent to seeding a DB before a test).
-
-    Args:
-        shadow: a ``LearningShadowController`` after ``async_setup()`` has run.
-        factor_c: boost offset to inject (default 1.5 °C).
-    """
-    from custom_components.thermosmart.learning.models.boost import (
-        BoostBucket, BoostState, _Dim)
-    from custom_components.thermosmart.learning.models.boost_degradation import (
-        BoostDegradationState, BoostLearningReadiness, BoostScopedDegradation)
-
-    # effective_n=15 → confidence=15/20=0.75 >= 0.55; reliability=0.75 >= 0.5
-    _ef = _Dim(value=factor_c, effective_n=15.0, dispersion=0.05, sample_count=20)
-    _general = BoostBucket(key="general", effective_factor=_ef, sample_count=20)
-    # factor_history with 3 identical values → _factor_stable=True (spread=0.0 ≤ 0.5)
-    _degrad = BoostDegradationState(
-        readiness=BoostLearningReadiness.ELIGIBLE,
-        factor_history=(factor_c, factor_c, factor_c),
-        degradation_score=0.0,
-        overshoot_evidence=0.0,
-    )
-    _state = BoostState(
-        learning_zone_id=shadow._zone,
-        general=_general,
-        degradation=BoostScopedDegradation(general=_degrad),
-    )
-    model = shadow._boost_model()
-    if model is None:
-        raise RuntimeError("inject_eligible_boost_model: no boost model in zone — "
-                           "call async_setup() before injecting state")
-    model._state = _state
 
 
 def inject_learned_thermal_state(shadow, *, heat_rate_c_per_h: float = 4.0,

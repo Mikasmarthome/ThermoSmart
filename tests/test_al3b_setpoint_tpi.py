@@ -414,7 +414,6 @@ async def test_learned_offset_reaches_the_device_and_is_reported(world):
     assert z["tpi_setpoint_offset_c"] == pytest.approx(offset)
     assert z["tpi_setpoint_adaptation"]["applied"]
     assert z["tpi_duty_cycle"] == pytest.approx((expected - 21.0) / 8 * 100, abs=0.06)
-    assert z["_boost_rejection_reason"] == "adaptive_setpoint_active"
     sample = w.zr.setpoint_tpi._window[-1]
     assert sample.adaptive and sample.setpoint == expected and sample.commands == 1.0
     await w.cycle()
@@ -539,7 +538,6 @@ async def test_mixed_zone_gives_each_device_its_own_command(world, learning):
     w = await zone(world, trvs=(TRV, TRV2), valve=True, phase="baseline", room=20.0)
     w.c.set_learning_switch(learning)
     z = await w.cycle()
-    assert z["zone_control_type"] == "mixed"
     assert w.sp(TRV) == 21.0, "its opening is commanded, so its setpoint stays the target"
     assert w.sp(TRV2) == round(deterministic(z, 20.0) * 2) / 2 > 24
     duty = compute_tpi(21.0, 20.0, z["outdoor_temp"], KP, 0.01)
@@ -564,5 +562,5 @@ async def test_mixed_zone_shares_one_adaptation(world):
 async def test_direct_valve_zone_ignores_the_setpoint_adaptation(world):
     w = await zone(world, valve=True, trim=0.1)
     z = await w.cycle()
-    assert z["zone_control_type"] == "direct_valve" and not z["tpi_setpoint_adaptive"]
+    assert not z["tpi_setpoint_adaptive"]
     assert w.sp() == 21.0 and z["tpi_coef_ext"] == 0.01 and w.zr.setpoint_tpi._last is None

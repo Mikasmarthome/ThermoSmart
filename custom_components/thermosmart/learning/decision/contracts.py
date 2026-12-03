@@ -43,15 +43,6 @@ class DecisionMode(Enum):
     CONTROL = "control"
 
 
-class BoostEvaluationStatus(Enum):
-    """B2b-3c three-state authority for the boost decision. The single authoritative
-    source is the Learning boost authority; these states must never collapse."""
-    NOT_EVALUATED = "not_evaluated"            # boost authority not invoked / data missing
-    EVALUATED_NOT_APPLIED = "evaluated_not_applied"  # evaluated, authoritatively no boost
-    APPLIED = "applied"                        # a boost offset was authoritatively applied
-    UNKNOWN = "unknown"                        # legacy / unset
-
-
 @dataclass(frozen=True)
 class DecisionTraceEntry:
     feature: str
@@ -104,30 +95,13 @@ class DecisionTrace:
     context_time_bucket: Optional[str] = None      # schedule period
     fallback_source: Optional[str] = None          # which fallback level was used
     preheat_fallback_used: bool = False
-    # Boost diagnostics: internal truth, compat adapter, adaptive cap, lifecycle
-    boost_offset_c_applied: Optional[float] = None   # internal additive °C (0.0 = neutral)
-    boost_factor_compat: Optional[float] = None       # public attr (1.0 = neutral, compat adapter)
-    boost_adaptive_cap_c: Optional[float] = None      # Learning adaptive cap in effect this cycle
-    boost_lifecycle_state: Optional[str] = None       # current lifecycle state string
     # TPI authority chain: typed fields for no-double-apply verification
     tpi_duty_percent: Optional[float] = None          # TPI duty [0–100 %] this cycle
-    tpi_baseline_setpoint_c: Optional[float] = None  # TPI setpoint before any Learning boost
-    boost_offset_requested_c: Optional[float] = None  # raw Learning prediction (pre-gate)
-    boost_rejected_reason: Optional[str] = None       # why boost was not applied (e.g. "direct_valve_control")
-    # Deescalation trace fields (populated by compute_decision_trace_safe via lifecycle state)
-    boost_release_reason: Optional[str] = None           # lifecycle release reason string
-    boost_deescalation_type: Optional[str] = None        # "hard" or "soft" release category
-    remaining_temperature_gap_c: Optional[float] = None  # deficit at deescalation check
-    predicted_time_to_target_without_boost_min: Optional[float] = None
-    remaining_time_to_target_min: Optional[float] = None  # schedule remaining time
-    tpi_sufficiency_safety_margin_min: Optional[float] = None  # versioned TPI safety margin
+    tpi_baseline_setpoint_c: Optional[float] = None  # commanded TPI setpoint
+    # Afterheat prediction (informational)
     afterheat_prediction_c: Optional[float] = None       # Learning EXPECTED_OVERSHOOT residual rise
     afterheat_prediction_status: Optional[str] = None    # "learned", "cold_start", "unavailable"
     afterheat_confidence: Optional[float] = None         # EXPECTED_OVERSHOOT prediction confidence
-    boost_outcome_overshoot_risk: Optional[bool] = None  # BOOST_OUTCOME overshoot history flag
-    expected_afterheat_c: Optional[float] = None         # alias: same as afterheat_prediction_c
-    boost_previous_offset_c: Optional[float] = None      # applied offset before this cycle
-    boost_new_offset_c: Optional[float] = None           # applied offset after this cycle
     final_device_setpoint_c: Optional[float] = None      # trv_setpoint after all authority
 
     def support_dict(self) -> dict:
@@ -153,29 +127,12 @@ class DecisionTrace:
             "context_time_bucket": self.context_time_bucket,
             "fallback_source": self.fallback_source,
             "preheat_fallback_used": self.preheat_fallback_used,
-            "boost_offset_c_applied": self.boost_offset_c_applied,
-            "boost_factor_compat": self.boost_factor_compat,
-            "boost_adaptive_cap_c": self.boost_adaptive_cap_c,
-            "boost_lifecycle_state": self.boost_lifecycle_state,
             # TPI authority chain (explicit typed fields for audit)
             "tpi_duty_percent": self.tpi_duty_percent,
             "tpi_baseline_setpoint_c": self.tpi_baseline_setpoint_c,
-            "boost_offset_requested_c": self.boost_offset_requested_c,
-            "boost_rejected_reason": self.boost_rejected_reason,
-            # Deescalation fields
-            "boost_release_reason": self.boost_release_reason,
-            "boost_deescalation_type": self.boost_deescalation_type,
-            "remaining_temperature_gap_c": self.remaining_temperature_gap_c,
-            "predicted_time_to_target_without_boost_min": self.predicted_time_to_target_without_boost_min,
-            "remaining_time_to_target_min": self.remaining_time_to_target_min,
-            "tpi_sufficiency_safety_margin_min": self.tpi_sufficiency_safety_margin_min,
             "afterheat_prediction_c": self.afterheat_prediction_c,
             "afterheat_prediction_status": self.afterheat_prediction_status,
             "afterheat_confidence": self.afterheat_confidence,
-            "boost_outcome_overshoot_risk": self.boost_outcome_overshoot_risk,
-            "expected_afterheat_c": self.expected_afterheat_c,
-            "boost_previous_offset_c": self.boost_previous_offset_c,
-            "boost_new_offset_c": self.boost_new_offset_c,
             "final_device_setpoint_c": self.final_device_setpoint_c,
             "baseline_setpoint_c": self.baseline_setpoint_c,
             "final_setpoint_c": self.final_setpoint_c, "applied_any": self.applied_any,
@@ -205,14 +162,9 @@ class LiveDecisionRecord:
     mode: str                                   # "control" | "shadow"
 
     # ── baseline (TPI output, before Learning adjustment) ─────────────────────
-    baseline_setpoint_c: Optional[float]        # TPI setpoint before any Learning boost
-    final_setpoint_c: Optional[float]           # recommendation["trv_setpoint"] after boost
+    baseline_setpoint_c: Optional[float]        # commanded TPI setpoint
+    final_setpoint_c: Optional[float]           # recommendation["trv_setpoint"]
 
-    # ── Learning boost decision ────────────────────────────────────────────────
-    boost_applied: bool                         # True when Learning boost was applied this cycle
-    boost_candidate_c: Optional[float]          # raw Learning proposal (pre-guard), °C offset
-    boost_applied_c: Optional[float]            # offset actually applied (None = not applied)
-    boost_rejected_reason: Optional[str]        # gate that blocked boost; None = not in scope
 
     # ── preheat ──────────────────────────────────────────────────────────
     preheat_minutes: float                      # command_lead_time_min (A = onset + room)
@@ -248,39 +200,3 @@ class LiveDecisionRecord:
     dispatch_targets_considered: int = 0        # devices that reached the write decision (held + attempted)
     dispatch_targets_excluded: int = 0          # devices excluded before the write decision
     dispatch_excluded_reasons: tuple = ()       # privacy-safe enum reasons: profile_inactive|unsupported|no_state
-    # ── outcome eligibility (learning attribution gate) ──────────────
-    outcome_eligible: bool = False              # True iff dispatch_status == "fully_succeeded"
-    outcome_reliability: str = "none"           # "full"|"partial"|"none"
-    # B2b-3c authoritative three-state boost evaluation. 0.0 (evaluated_not_applied) is
-    # distinct from None (not_evaluated/unknown); the two must never collapse.
-    boost_evaluation_status: str = "unknown"
-    # B2b-4b: authoritative per-device effective setpoints actually written (no entity ids).
-    dispatch_effective_setpoints: tuple = ()
-    # F1: POST-dispatch confirmed effective boost offset (coordinator counterfactual
-    # minimum across written AND held devices). This is the offset ACTUALLY realised
-    # on the devices and is the authoritative value adaptive learning must consume —
-    # distinct from ``boost_applied_c`` which is the PRE-dispatch APPROVED offset
-    # (kept for the three-state baseline semantics: None/0.0/approved). None until a
-    # boost cycle sets it; 0.0 for failed/partial/not-attempted (nothing realised).
-    dispatch_effective_boost_offset_c: Optional[float] = None
-    # F1: per-device effective setpoints of devices already HOLDING the boost (actual
-    # observed values, no entity ids) — lets the multi-TRV ambiguity check see held
-    # devices alongside written ones instead of silently omitting them.
-    dispatch_held_effective_setpoints: tuple = ()
-    # N1/M1: authoritative, dispatch-supported "any device boosted" exposure signal —
-    # True iff at least one SUCCESSFULLY-WRITTEN or currently-HELD device had a positive
-    # per-device effective offset above the zone baseline. This is INDEPENDENT of
-    # dispatch_effective_boost_offset_c (the conservative MINIMUM used for adaptive
-    # learning magnitude, which is 0.0 when any device sits at baseline). It is the
-    # single source of truth for "was this episode boost-exposed" — used for episode
-    # provenance, dispatch-record retention and close-time baseline exclusion.
-    #
-    # M1: this is INDEPENDENT of the aggregate dispatch_status. A zone-level ``failed``
-    # (or ``partially_succeeded``) status does NOT imply no exposure: one TRV's write can
-    # raise while another TRV remains HELD above its unboosted baseline, which is a real
-    # boost exposure. The signal counts only commanded-and-successful writes and observed
-    # held setpoints, so a failed/not-attempted write never, on its own, sets it True —
-    # but a held boosted device still does, whatever the aggregate status. False only
-    # when no written-successful or held device is above baseline (incl. pure non-boost
-    # cycles).
-    dispatch_any_device_boosted: bool = False

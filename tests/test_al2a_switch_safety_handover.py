@@ -183,7 +183,6 @@ async def test_status_fields_stay_truthful(world):
     w.c.set_active_control(False)
     z = await w.cycle()
     assert z["adaptation_mode"] == "shadow_only" and z["learning_effective"] is False
-    assert z["_boost_rejection_reason"] == "active_control_off"
 
 
 async def test_persistence_of_existing_data_continues_while_paused(world):
@@ -274,7 +273,7 @@ async def test_toggle_before_dispatch_prevents_every_command(world):
     w.c._async_manage_temp_source = toggled
     z = await w.cycle()
     assert z["cycle_obsolete"] and not w.sent("set_temperature")
-    assert "_boost_rejection_reason" not in z, "an obsolete decision is not developed further"
+    assert w.c._last_live_decision is None, "an obsolete decision is not developed further"
 
 
 async def test_toggle_while_waiting_for_weather_uses_the_new_state(world):
@@ -649,26 +648,6 @@ async def test_a_pause_never_becomes_part_of_an_episode(world, switch, pause_min
         await w.cycle()
     assert all(mins < pause_min + 5 or mins <= 24 * 5 for _, _, mins in seen)
     assert all(mins <= 24 * 5 for _, _, mins in seen), seen
-
-
-async def test_pause_clears_pending_boost_attribution_and_the_applied_boost(world):
-    w = world(learning=True, room=18.0, cfg={"comfort_temp": 19.0, "boost_bootstrap_prior_c": 1.5,
-                                               "schedule_enabled": True})
-    w.c.set_mode("auto")
-    w.c._now_local = lambda: w.clock.now_utc()
-    await w.shadow.async_setup()
-    w.c.set_active_control(True)
-    z = await w.cycle()
-    z = await w.cycle()
-    assert z["_boost_applied_c"] and w.zr.pending_dispatch_records
-    factor = w.shadow._boost_model()._state.general.effective_factor
-    w.c.set_learning_switch(False)
-    assert not w.zr.pending_boost_contexts and not w.zr.pending_dispatch_records
-    assert w.zr.pending_boost_outcome is None
-    assert w.shadow._boost_model()._state.lifecycle.value not in ("applied", "active")
-    assert w.shadow._boost_model()._state.general.effective_factor == factor
-    z = await w.cycle()
-    assert not z["_boost_applied_c"] and z["trv_setpoint"] <= 28.0
 
 
 @pytest.mark.parametrize(("gap_min", "kept"), [(5, True), (14, True), (16, False), (2880, False)])

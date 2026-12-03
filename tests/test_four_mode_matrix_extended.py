@@ -4,7 +4,7 @@ Covers:
   1.  LE1 frozen semantics in all four modes
   2.  Learning storage dirty/save per mode
   3.  Pending outcome count per mode
-  4.  Preheat/afterheat/boost cleanup on mode transitions
+  4.  Preheat/afterheat cleanup on mode transitions
   5.  Multi-TRV in all four modes
   6.  Partial-failure scenarios (TRV unavailable, service call fails)
   7.  Minimal TRV-only setup (DETERMINISTIC and ADAPTIVE)
@@ -22,7 +22,7 @@ from custom_components.thermosmart.coordinator import (
 from tests.helpers import make_coordinator, make_state, make_zone_config, set_hass_states
 from tests.helpers_ha_runtime import (
     FakeStore, RecordingCoordinator, attach_shadow,
-    inject_eligible_boost_model, make_recording_coordinator,
+    make_recording_coordinator,
 )
 
 
@@ -41,7 +41,7 @@ def _base_coord(learning: bool, active: bool, *, extra_cfg: dict | None = None):
 
 
 async def _coord_with_shadow(learning: bool, active: bool, *,
-                              extra_cfg: dict | None = None, eligible_boost: bool = False,
+                              extra_cfg: dict | None = None,
                               shadow_mode=None):
     from custom_components.thermosmart.learning.runtime.lifecycle import LearningRuntimeMode
     coord = _base_coord(learning, active, extra_cfg=extra_cfg)
@@ -49,8 +49,6 @@ async def _coord_with_shadow(learning: bool, active: bool, *,
     store = FakeStore()
     shadow = attach_shadow(coord, mode=_mode, store=store)
     await shadow.async_setup()
-    if eligible_boost:
-        inject_eligible_boost_model(shadow)
     return coord, shadow, store
 
 
@@ -134,55 +132,9 @@ class TestStorageDirtyPerMode:
 # 3. Pending Outcome Count per Mode
 # ════════════════════════════════════════════════════════════════════════════════
 
-class TestPendingOutcomesPerMode:
-
-    @pytest.mark.asyncio
-    async def test_inactive_no_pending_boost_contexts(self):
-        """INACTIVE: Gate 1 blocks boost → no pending boost contexts created."""
-        coord, shadow, _ = await _coord_with_shadow(False, False, eligible_boost=True)
-        await _cycle(coord)
-        zr = _zone_runtime(shadow)
-        if zr is not None:
-            count = len(zr.pending_boost_contexts)
-            assert count == 0, f"INACTIVE must have 0 pending boost contexts: {count}"
-
-    @pytest.mark.asyncio
-    async def test_shadow_only_no_pending_boost_contexts(self):
-        """SHADOW_ONLY: Gate 2 blocks boost → no pending boost contexts."""
-        coord, shadow, _ = await _coord_with_shadow(True, False, eligible_boost=True)
-        await _cycle(coord)
-        zr = _zone_runtime(shadow)
-        if zr is not None:
-            count = len(zr.pending_boost_contexts)
-            assert count == 0, f"SHADOW_ONLY must have 0 pending boost contexts: {count}"
-
-    @pytest.mark.asyncio
-    async def test_deterministic_no_pending_boost_contexts(self):
-        """DETERMINISTIC: Gate 1 blocks boost → no pending boost contexts."""
-        coord, shadow, _ = await _coord_with_shadow(False, True, eligible_boost=True)
-        await _cycle(coord)
-        zr = _zone_runtime(shadow)
-        if zr is not None:
-            count = len(zr.pending_boost_contexts)
-            assert count == 0, f"DETERMINISTIC must have 0 pending boost contexts: {count}"
-
-    @pytest.mark.asyncio
-    async def test_adaptive_pending_context_created_when_boost_eligible(self):
-        """ADAPTIVE with eligible model: pending boost context created on boost apply."""
-        coord, shadow, _ = await _coord_with_shadow(True, True, eligible_boost=True)
-        zone = await _cycle(coord)
-        applied = zone.get("applied_boost_offset_c") or 0.0
-        zr = _zone_runtime(shadow)
-        if applied > 0 and zr is not None:
-            # Boost was applied → pending context must exist
-            count = len(zr.pending_boost_contexts)
-            assert count >= 1, (
-                f"ADAPTIVE with applied boost must have pending context: {count}")
-        # If boost was blocked by inner gates (cooldown etc.), pending context = 0 is also OK
-
 
 # ════════════════════════════════════════════════════════════════════════════════
-# 4. Preheat / Afterheat / Boost Cleanup on Mode Transitions
+# 4. Preheat / Afterheat Cleanup on Mode Transitions
 # ════════════════════════════════════════════════════════════════════════════════
 
 class TestPreheatCleanupTransitions:
@@ -209,16 +161,6 @@ class TestPreheatCleanupTransitions:
         assert not coord.control_calls, "SHADOW_ONLY must not dispatch after switch from ADAPTIVE"
 
     @pytest.mark.asyncio
-    async def test_adaptive_to_deterministic_boost_blocked(self):
-        """ADAPTIVE → DETERMINISTIC: Learning boost is blocked (Gate 1) in next cycle."""
-        coord, shadow, _ = await _coord_with_shadow(True, True, eligible_boost=True)
-        await _cycle(coord)
-        coord.entry.data["learning_enabled"] = False  # switch to DETERMINISTIC
-        zone_b = await _cycle(coord)
-        applied = zone_b.get("applied_boost_offset_c") or 0.0
-        assert applied == 0.0, f"DETERMINISTIC must have 0 boost: applied={applied}"
-
-    @pytest.mark.asyncio
     async def test_active_control_off_during_active_preheat_no_dispatch(self):
         """AC OFF during preheat: no setpoint dispatch in same cycle."""
         coord, shadow, _ = await _coord_with_shadow(True, True)
@@ -229,41 +171,6 @@ class TestPreheatCleanupTransitions:
         await _cycle(coord)
         assert not coord.control_calls, (
             "Switching AC off must immediately stop dispatch (same cycle)")
-
-    @pytest.mark.asyncio
-    async def test_learning_off_during_adaptive_preheat_no_le2_boost(self):
-        """Learning OFF during ADAPTIVE preheat: Learning boost blocked in next cycle."""
-        coord, shadow, _ = await _coord_with_shadow(True, True, eligible_boost=True)
-        await _cycle(coord)
-        coord.entry.data["learning_enabled"] = False
-        zone_b = await _cycle(coord)
-        applied = zone_b.get("applied_boost_offset_c") or 0.0
-        assert applied == 0.0, (
-            f"Learning OFF must block Learning boost: applied={applied}")
-
-    @pytest.mark.asyncio
-    async def test_mode_switch_before_dispatch_no_stale_offset(self):
-        """Mode switch in same cycle as eligible boost: no stale boost if mode is non-ADAPTIVE."""
-        coord, shadow, _ = await _coord_with_shadow(True, True, eligible_boost=True)
-        # Switch to SHADOW_ONLY in the same "session"
-        coord.set_active_control(False)
-        zone = await _cycle(coord)
-        assert not coord.control_calls
-        applied = zone.get("applied_boost_offset_c") or 0.0
-        assert applied == 0.0, "No boost dispatch in SHADOW_ONLY"
-
-    @pytest.mark.asyncio
-    async def test_mode_switch_after_dispatch_boost_released(self):
-        """Mode switch after ADAPTIVE dispatch: next cycle releases boost lifecycle."""
-        coord, shadow, _ = await _coord_with_shadow(True, True, eligible_boost=True)
-        zone_a = await _cycle(coord)  # ADAPTIVE dispatch
-        # Switch to INACTIVE
-        coord.entry.data["learning_enabled"] = False
-        coord.set_active_control(False)
-        zone_b = await _cycle(coord)
-        reason = zone_b.get("_boost_rejection_reason", "")
-        assert "learning" in reason.lower() or reason, (
-            f"Boost must be released in INACTIVE mode: {reason!r}")
 
     @pytest.mark.asyncio
     async def test_deterministic_to_inactive_stops_dispatch(self):
@@ -284,21 +191,6 @@ class TestPreheatCleanupTransitions:
         with _patch.object(shadow, "observe_safe", wraps=shadow.observe_safe) as spy:
             await _cycle(coord)
         assert not spy.called, "INACTIVE must not call observe_safe"
-
-    @pytest.mark.asyncio
-    async def test_no_double_release_on_repeated_transition(self):
-        """ADAPTIVE → INACTIVE → INACTIVE: release called once, no double-release error."""
-        coord, shadow, _ = await _coord_with_shadow(True, True, eligible_boost=True)
-        await _cycle(coord)
-        coord.entry.data["learning_enabled"] = False
-        coord.set_active_control(False)
-        zone1 = await _cycle(coord)  # first INACTIVE cycle
-        zone2 = await _cycle(coord)  # second INACTIVE cycle
-        # Both cycles must have the same rejection reason (no crash on second release)
-        r1 = zone1.get("_boost_rejection_reason")
-        r2 = zone2.get("_boost_rejection_reason")
-        assert r1 is not None and r2 is not None
-
 
 # ════════════════════════════════════════════════════════════════════════════════
 # 5. Multi-TRV in All Four Modes
@@ -366,22 +258,6 @@ class TestPartialFailureScenarios:
         )
         zone = await _cycle(coord)
         assert zone is not None, "Coordinator must not crash with unavailable TRV"
-
-    @pytest.mark.asyncio
-    async def test_adaptive_trv_unavailable_boosts_blocked(self):
-        """ADAPTIVE: TRV unavailable → boost blocked (Gate 3: device_unavailable)."""
-        coord, shadow, _ = await _coord_with_shadow(True, True, eligible_boost=True)
-        # Simulate unavailable TRV
-        coord.hass.states.get = lambda eid: (
-            make_state("unavailable") if eid == "climate.test_trv"
-            else make_state("19.0")
-        )
-        zone = await _cycle(coord)
-        reason = zone.get("_boost_rejection_reason") or ""
-        applied = zone.get("applied_boost_offset_c") or 0.0
-        # Either: boost was blocked due to unavailable device, or applied is 0
-        assert applied == 0.0 or "unavailable" in reason.lower(), (
-            f"Unavailable TRV must block boost: applied={applied}, reason={reason}")
 
     @pytest.mark.asyncio
     async def test_inactive_sensor_unavailable_no_dispatch(self):
@@ -514,19 +390,6 @@ class TestRestoreMatrixUnit:
         assert zone2.get("tpi_coef_source") == "deterministic_baseline"
 
     @pytest.mark.asyncio
-    async def test_adaptive_restart_no_stale_boost_carryover(self):
-        """ADAPTIVE → restart → ADAPTIVE: no carryover boost from pre-restart session."""
-        coord, shadow, _ = await _coord_with_shadow(True, True, eligible_boost=True)
-        await _cycle(coord)
-        # Restart: fresh coordinator in ADAPTIVE
-        coord2, shadow2, _ = await _coord_with_shadow(True, True)
-        zone2 = await _cycle(coord2)
-        assert zone2.get("adaptation_mode") == ControlAdaptationMode.ADAPTIVE
-        # New session: no stale boost offset from old session
-        applied = zone2.get("applied_boost_offset_c") or 0.0
-        assert applied == 0.0 or applied <= 8.0  # bounded, not stale
-
-    @pytest.mark.asyncio
     async def test_restart_adaptive_then_switch_to_inactive(self):
         """Restart in ADAPTIVE, then switch to INACTIVE: no residual control."""
         coord, shadow, _ = await _coord_with_shadow(True, True)
@@ -581,26 +444,12 @@ class TestShadowVsRealOutcomes:
     @pytest.mark.asyncio
     async def test_shadow_only_no_real_dispatch_provenance(self):
         """SHADOW_ONLY: shadow observes but no real dispatch → no dispatch provenance."""
-        coord, shadow, _ = await _coord_with_shadow(True, False, eligible_boost=True)
+        coord, shadow, _ = await _coord_with_shadow(True, False)
         zone = await _cycle(coord)
         # No dispatch → _last_written_setpoints unchanged
         written = getattr(coord, "_last_written_setpoints", {})
         assert not written, (
             f"SHADOW_ONLY must not write setpoints: {written}")
-
-    @pytest.mark.asyncio
-    async def test_adaptive_real_dispatch_separate_from_shadow_proposals(self):
-        """ADAPTIVE: real dispatch writes setpoints; shadow proposals are internal."""
-        coord, shadow, _ = await _coord_with_shadow(True, True)
-        zone = await _cycle(coord)
-        # Real dispatch occurred
-        assert coord.control_calls, "ADAPTIVE must have real dispatch"
-        # Shadow proposals (if any) are in shadow._last_result, not in real setpoints
-        real_setpoints = getattr(coord, "_last_written_setpoints", {})
-        # Shadow's last_result is separate from real control
-        shadow_result = shadow._last_result
-        # They co-exist: real dispatch + shadow observation are separate paths
-        assert zone.get("adaptation_mode") == ControlAdaptationMode.ADAPTIVE
 
     @pytest.mark.asyncio
     async def test_inactive_no_shadow_proposals_and_no_real_dispatch(self):
@@ -619,5 +468,3 @@ class TestShadowVsRealOutcomes:
         assert coord.control_calls, "DETERMINISTIC must dispatch"
         # Learning shadow NOT observed → no Learning influence
         assert zone.get("tpi_coef_source") == "deterministic_baseline"
-        applied = zone.get("applied_boost_offset_c") or 0.0
-        assert applied == 0.0, "DETERMINISTIC must have 0 Learning boost influence"

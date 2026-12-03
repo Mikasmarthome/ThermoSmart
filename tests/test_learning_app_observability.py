@@ -23,8 +23,7 @@ def _ldr(**kw):
     # All LiveDecisionRecord required fields, overridable per test.
     base = dict(decision_id="d1", zone_id="z", ts="2025-01-01T00:00:00+00:00", mode="control",
                 baseline_setpoint_c=21.0, final_setpoint_c=21.0,
-                boost_applied=False, boost_candidate_c=None, boost_applied_c=None,
-                boost_rejected_reason=None, preheat_minutes=0.0, preheat_status=None,
+                preheat_minutes=0.0, preheat_status=None,
                 heat_rate_c_per_h=None, heat_rate_confidence=None, heat_rate_source=None,
                 onset_delay_min=None, onset_delay_source=None)
     base.update(kw)
@@ -150,68 +149,41 @@ class TestTpiApplication:
         assert tpi["coef_source"] == "deterministic_baseline"
 
 
-# ── Application export: BOOST ─────────────────────────────────────────────────
+# ── Application export: dispatch ─────────────────────────────────────────────────
 
-class TestBoostApplication:
+class TestDispatchApplication:
     def test_applied_with_new_write(self):
-        ldr = _ldr(boost_candidate_c=2.0, boost_applied_c=1.2, boost_applied=True,
-                   final_setpoint_c=22.2, baseline_setpoint_c=21.0,
-                   dispatch_attempted=True, dispatch_path="setpoint",
+        ldr = _ldr(final_setpoint_c=22.2, dispatch_attempted=True, dispatch_path="setpoint",
                    dispatch_effective_setpoint_min_c=22.0, dispatch_effective_setpoint_max_c=22.2,
                    dispatch_status="fully_succeeded", dispatch_targets_total=1,
                    dispatch_targets_succeeded=1, dispatch_targets_failed=0,
-                   dispatch_succeeded=True, outcome_eligible=True,
-                   boost_evaluation_status="evaluated_applied")
+                   dispatch_succeeded=True)
         b = _learning_application_export(_coord(
-            zone={"applied_boost_offset_c": 1.2}, ldr=ldr))["boost"]
-        assert b["proposed_offset_c"] == 2.0
-        assert b["approved_offset_c"] == 1.2                       # renamed from applied_offset_c
+            ldr=ldr))["dispatch"]
         assert b["requested_setpoint_c"] == 22.2
-        assert b["dispatch_confirmed_offset_c"] == 1.2             # coordinator post-dispatch truth
         assert b["dispatch_effective_setpoint_min_c"] == 22.0
         assert b["dispatch_effective_setpoint_max_c"] == 22.2
-        assert b["baseline_setpoint_c"] == 21.0
-        assert b["policy_approved"] is True
-        assert b["lifecycle_approved"] is True
         assert b["dispatch_attempted"] is True
         assert b["dispatch_path"] == "setpoint"
-        assert b["boost_evaluation_status"] == "evaluated_applied"
         assert b["dispatch_write_issued"] is True                  # renamed from new_write
-        assert b["within_tolerance_no_write_inferred"] is False
         assert b["service_call_succeeded"] is True                 # tri-state: attempted + succeeded
-        assert b["outcome_eligible"] is True
         assert b["heating_effect_confirmed"] is None   # never inferred from dispatch
 
     def test_within_tolerance_no_write_is_observable(self):
-        # D5a symptom made observable: boost applied, but no new service call.
-        ldr = _ldr(boost_applied=True, boost_applied_c=1.0, dispatch_attempted=False,
+        # no new service call
+        ldr = _ldr(dispatch_attempted=False,
                    dispatch_status="not_attempted", dispatch_targets_total=0,
                    dispatch_succeeded=False)
-        b = _learning_application_export(_coord(ldr=ldr))["boost"]
-        assert b["lifecycle_approved"] is True
+        b = _learning_application_export(_coord(ldr=ldr))["dispatch"]
         assert b["dispatch_write_issued"] is False
-        assert b["within_tolerance_no_write_inferred"] is True     # inference, not a device read
         assert b["service_call_succeeded"] is None                 # tri-state: no call attempted
         assert b["heating_effect_confirmed"] is None
 
-    def test_guard_rejected(self):
-        ldr = _ldr(boost_candidate_c=2.0, boost_applied=False, boost_rejected_reason="guard_rejected")
-        b = _learning_application_export(_coord(ldr=ldr))["boost"]
-        assert b["policy_approved"] is False
-        assert b["lifecycle_approved"] is False
-        assert b["block_reason"] == "guard_rejected"
-
-    def test_lifecycle_blocked_is_policy_approved_only(self):
-        ldr = _ldr(boost_applied=False, boost_rejected_reason="lifecycle_blocked")
-        b = _learning_application_export(_coord(ldr=ldr))["boost"]
-        assert b["policy_approved"] is True
-        assert b["lifecycle_approved"] is False
-
-    def test_no_decision_record_boost_unavailable(self):
+    def test_no_decision_record_dispatch_unavailable(self):
         out = _learning_application_export(_coord(zone={"tpi_coef_source": "valid_learning"}, ldr=None))
         assert out["available"] is True
-        assert out["boost"]["available"] is False
-        assert out["boost"]["reason"] == "no_decision_record"
+        assert out["dispatch"]["available"] is False
+        assert out["dispatch"]["reason"] == "no_decision_record"
         assert out["tpi"]["coef_source"] == "valid_learning"   # TPI still available from zone
 
 
@@ -220,15 +192,13 @@ class TestBoostApplication:
 class TestObservabilityProperties:
     def test_multi_zone_isolation(self):
         a = _coord(zone={"tpi_coef_source": "valid_learning"},
-                   ldr=_ldr(boost_applied=True, boost_applied_c=1.0, dispatch_targets_total=1))
+                   ldr=_ldr(dispatch_targets_total=1))
         b = _coord(zone={"tpi_coef_source": "deterministic_baseline"},
-                   ldr=_ldr(boost_applied=False, boost_rejected_reason="guard_rejected"))
+                   ldr=_ldr())
         oa = _learning_application_export(a)
         ob = _learning_application_export(b)
         assert oa["tpi"]["coef_source"] == "valid_learning"
         assert ob["tpi"]["coef_source"] == "deterministic_baseline"
-        assert oa["boost"]["lifecycle_approved"] is True
-        assert ob["boost"]["lifecycle_approved"] is False
 
     def test_missing_data_is_graceful(self):
         c = make_coordinator()
@@ -236,12 +206,11 @@ class TestObservabilityProperties:
         c._last_live_decision = None
         out = _learning_application_export(c)
         assert out["available"] is True
-        assert out["boost"]["available"] is False
+        assert out["dispatch"]["available"] is False
         assert out["preheat"]["active_window"] is False
 
     def test_privacy_clean(self):
-        ldr = _ldr(boost_candidate_c=2.0, boost_applied_c=1.2, boost_applied=True,
-                   dispatch_status="fully_succeeded", dispatch_targets_total=1)
+        ldr = _ldr(dispatch_status="fully_succeeded", dispatch_targets_total=1)
         out = _learning_application_export(_coord(
             zone={"preheat_active": True, "current_temp": 19.0, "preheat_status": "valid",
                   "tpi_coef_source": "valid_learning", "tpi_coef_int": 0.6,
@@ -250,12 +219,12 @@ class TestObservabilityProperties:
         assert scan_payload(out) == []
 
     def test_repeated_downloads_identical(self):
-        ldr = _ldr(boost_applied=True, boost_applied_c=1.0, dispatch_targets_total=1)
+        ldr = _ldr(dispatch_targets_total=1)
         c = _coord(zone={"preheat_active": True, "current_temp": 19.0}, ldr=ldr)
         assert _learning_application_export(c) == _learning_application_export(c)
 
     def test_no_control_write_and_no_runtime_state(self):
-        ldr = _ldr(boost_applied=True, boost_applied_c=1.0, dispatch_targets_total=1)
+        ldr = _ldr(dispatch_targets_total=1)
         c = _coord(zone={"preheat_active": True, "current_temp": 19.0,
                          "tpi_coef_source": "valid_learning"}, ldr=ldr)
         before_zone = dict(c.data["zone"])

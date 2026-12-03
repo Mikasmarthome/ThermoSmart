@@ -12,7 +12,6 @@ The full path is:
 """
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Optional
@@ -31,37 +30,7 @@ from ..episode_schemas import ControllerKind
 from ..features import FeatureExtractor
 from ..episode_schemas import Trajectory, TrajectoryPoint
 from ..regime import RegimeInput, RegimeResult, ThermalRegimeClassifier
-from .capture import CapturedSnapshot, DecisionType, record_any_device_boosted
-
-
-def _tracked_realized_offset(bd) -> Optional[float]:
-    """R1/F1/F2: the realized boost offset to track for EPISODE-scoped mixed-offset
-    detection. Present only on cycles where a boost was INTENDED this cycle (a finite
-    positive pre-dispatch APPROVED offset, boost_applied_c > 0), and then equal to the
-    POST-dispatch effective offset ACTUALLY realized — which is 0.0 for a failed boost
-    dispatch and the held offset for an already-satisfied (held) cycle.
-
-    Returns None (not tracked) on cycles with no boost intent (a normal/released cycle,
-    boost_applied_c 0/None) so a legitimate boost release is never mistaken for a changed
-    offset, and on unreliable records (handled separately by evidence_unreliable). This is
-    what lets the episode tracker distinguish:
-      * write(1.0) -> failed(approved>0, effective 0.0)   -> range [0.0, 1.0] -> MIXED (F2)
-      * write(1.0) -> held(approved>0, effective 1.0)     -> range [1.0, 1.0] -> clean
-      * write(1.0) -> released(approved 0/None)           -> not tracked      -> clean
-      * PREHEAT boost 1.0 then NORMAL boost 0.5           -> range [0.5, 1.0] -> MIXED (F1)
-    """
-    if bd is None:
-        return None
-    if getattr(bd, "persistence_unreliable", False):
-        return None
-    approved = getattr(bd, "boost_applied_c", None)
-    if not (isinstance(approved, (int, float)) and not isinstance(approved, bool)
-            and math.isfinite(approved) and approved > 0.0):
-        return None
-    eff = getattr(bd, "effective_offset_c", None)
-    if isinstance(eff, (int, float)) and not isinstance(eff, bool) and math.isfinite(eff):
-        return float(eff)
-    return None
+from .capture import CapturedSnapshot
 
 
 @dataclass(frozen=True)
@@ -112,7 +81,7 @@ _BUILDER_MODEL = (
 
 # Existing drive-end / afterheat time window (seconds). Previously an inline literal
 # gating how long AFTER the drive end the captured setpoint evidence may still be used
-# (matches regime BoostActivationReadiness' max_seconds_since_drive_end == 1800.0).
+# (matches the classifier's max_seconds_since_drive_end == 1800.0).
 # Reused unchanged for the evidence-AGE gate: an above-target setpoint captured more
 # than this long BEFORE the drive end is stale and must not be attributed to afterheat.
 _DRIVE_END_WINDOW_S = 1800
@@ -369,38 +338,6 @@ class RuntimePipeline:
                          if seconds_since is not None and seconds_since <= _DRIVE_END_WINDOW_S
                          else None)
 
-        # H1/F2/N1/M1: DISPATCH-SUPPORTED Boost exposure this cycle. Uses the SINGLE
-        # authoritative "any device boosted" predicate (record_any_device_boosted) —
-        # NOT the conservative effective-offset MINIMUM, which is 0.0 in a mixed zone
-        # where one device sits at baseline while another was boosted (the N1 bug).
-        #
-        # M1: there is NO aggregate-dispatch-status gate here. A record can report
-        # ``failed`` at the ZONE level (e.g. one TRV write raised) while another TRV
-        # remains HELD above its unboosted baseline — a genuinely boost-exposed cycle.
-        # Gating exposure on ``fully/partially_succeeded/already_satisfied`` (the old
-        # code) dropped that exposure, so when the decision_id changed on the same cycle
-        # the episode could close without the relevant record and be stored as a CLEAN
-        # baseline. record_any_device_boosted() already reads only SUCCESSFULLY-WRITTEN
-        # and OBSERVED-HELD devices above baseline, so a failed write (absent from
-        # effective_setpoints and never a held device) can never, on its own, mark
-        # exposure — the authoritative flag is the correct and sufficient gate.
-        _bd = getattr(snapshot, "boost_dispatch", None)
-        _boost_exposed = record_any_device_boosted(_bd)
-        # F-D (live-record episode ownership): if THIS cycle's dispatch record is
-        # unreliable (corrupt persisted record or a non-finite live setpoint/offset),
-        # latch that onto the currently-open outcome episode. At a decision transition
-        # (target jump / PREHEAT->NORMAL) the unreliable record is keyed under the NEW
-        # decision_id while the previous episode is still open and closes under the OLD
-        # id — so the close-time per-record check would miss it. Latching per-cycle on the
-        # active episode (exactly like boost_exposed) attributes the unreliable evidence to
-        # the episode whose trajectory actually spanned that cycle, so it fails closed.
-        _evidence_unreliable = bool(getattr(_bd, "persistence_unreliable", False))
-        # R1/F1: the realized boost offset for this cycle (None when no boost intended),
-        # latched EPISODE-scoped by the OutcomeEpisodeBuilder so a mixed realized offset is
-        # detected across the whole open episode — even when it spans multiple decision ids
-        # (PREHEAT->NORMAL) and the decision-keyed context tracker alone would miss it.
-        _boost_realized = _tracked_realized_offset(_bd)
-
         _fast_temp = _usable_indoor(snapshot.fast_indoor_temp)
         binp = BuilderInput(
             ts=datetime.fromisoformat(snapshot.ts), regime=regime, indoor_temp=temp,
@@ -410,9 +347,7 @@ class RuntimePipeline:
             outdoor_temp=snapshot.outdoor_temp,
             outdoor_source=getattr(snapshot, "outdoor_source", None),
             indoor_temp_quality=snapshot.indoor_temp_quality, decision_start=decision_start,
-            drive_end_setpoint_c=_drive_end_sp, boost_exposed=_boost_exposed,
-            evidence_unreliable=_evidence_unreliable,
-            boost_realized_offset_c=_boost_realized)
+            drive_end_setpoint_c=_drive_end_sp)
 
         # Call each builder exactly once per step, then fan out the result to every
         # model that shares the builder key.  Without this, two models that share a
@@ -460,45 +395,6 @@ class RuntimePipeline:
             regime=regime.regime.value, previous_regime=prev, completed=tuple(completed),
             feature_valid_points=valid, deduplicated=False,
             disturbed=regime.regime is _R.DISTURBED)
-
-    def open_outcome_decision_id(self) -> Optional[str]:
-        """F4: the decision_id the currently-open OutcomeEpisode will close under, or
-        None when no outcome episode is open. Used to prune pending boost contexts /
-        dispatch records whose episode can no longer consume them, without deleting the
-        open episode's own pending entries."""
-        b = self._builders.get("outcome")
-        try:
-            if b is not None and getattr(b, "_active", False):
-                return b._extra.get("decision_id")
-        except Exception:
-            return None
-        return None
-
-    def outcome_offset_range(self) -> tuple:
-        """F3: the episode-scoped realized-offset (min, max) the open OutcomeEpisode has
-        latched, for restore-time corruption validation. (None, None) when no episode is
-        open. Reads the raw (possibly corrupt) persisted values — the caller validates."""
-        b = self._builders.get("outcome")
-        try:
-            if b is not None and getattr(b, "_active", False):
-                return b._extra.get("boost_off_min"), b._extra.get("boost_off_max")
-        except Exception:
-            pass
-        return None, None
-
-    def mark_outcome_unreliable(self) -> bool:
-        """F3: latch the episode-scoped evidence_unreliable poison on the OPEN OutcomeEpisode
-        (the existing F-D fail-closed mechanism). Returns True iff an open episode was
-        poisoned. The flag persists in builder _extra and is cleared only at the next
-        episode boundary (_reset_episode), so a later valid cycle cannot un-poison it."""
-        b = self._builders.get("outcome")
-        try:
-            if b is not None and getattr(b, "_active", False):
-                b._extra["evidence_unreliable"] = True
-                return True
-        except Exception:
-            pass
-        return False
 
     def builder_lifecycle_summary(self) -> dict:
         """Read-only copy of the per-builder lifecycle tallies (diagnostics).

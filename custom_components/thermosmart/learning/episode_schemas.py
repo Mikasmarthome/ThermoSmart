@@ -291,26 +291,6 @@ class OutcomeEpisode:
     time_quality: DataQuality = DataQuality.OK
     confounder_flags: tuple[str, ...] = ()
     legacy_peak_temp: Optional[float] = None
-    # H1: episode-scoped Boost provenance — True iff this heating episode saw a
-    # positive, dispatch-supported Boost offset at ANY cycle (written or held),
-    # latched by the builder across decision_id changes and restarts. The runtime
-    # uses it to guarantee a boosted episode is never accepted as a clean baseline.
-    # Default False keeps older serialized/reconstructed episodes backward compatible.
-    boost_exposed: bool = False
-    # F-D (live-record ownership): True iff this episode saw UNRELIABLE dispatch evidence
-    # (a corrupt persisted record or a non-finite live setpoint/offset) at ANY cycle while
-    # it was open — latched by the builder exactly like boost_exposed, so it is attributed
-    # to the episode that spanned the unreliable cycle regardless of which decision_id the
-    # live record was keyed under. The runtime fails such an episode closed (no clean
-    # baseline, no adaptive Boost sample). Default False keeps older episodes compatible.
-    evidence_unreliable: bool = False
-    # R1/F1: episode-scoped realized-Boost-offset range (min/max of the post-dispatch
-    # effective offset over the cycles of THIS episode where a boost was intended), latched
-    # by the OutcomeEpisodeBuilder across decision_id changes and restarts. The runtime
-    # flags a materially-changing range (BOOST_OFFSET_CHANGED) so a mixed-offset episode is
-    # not attributed to a single offset. Both None on older/uniform/non-boost episodes.
-    boost_realized_offset_min_c: Optional[float] = None
-    boost_realized_offset_max_c: Optional[float] = None
 
     def __post_init__(self) -> None:
         s, e = _validate_common(

@@ -189,7 +189,7 @@ class RoomResponse:
             started = self._target is not None and s.target - s.fast >= RECOVERY_MIN_DEFICIT_K
             self._target, self._since, self._window = s.target, s.ts, []
             self._recovery = ({"start": s.ts, "rise": 0.0, "near": None, "reached": None,
-                               "last": [], "peak": -math.inf} if started else None)
+                               "last": [], "peak": -math.inf, "best": -math.inf} if started else None)
         elif abs(s.target - s.room) > MAX_WINDOW_ERROR_K:
             self._since = s.ts                    # still on the way: not settled yet
         changed = self._observe_recovery(s)
@@ -210,6 +210,9 @@ class RoomResponse:
         r["rise"] = max(r["rise"], self.rise(s.ts, s.fast))
         r["last"] = (r["last"] + [s.fast])[-3:]
         value = median(r["last"])                 # one noisy reading is no peak
+        if self._heats_again(s, r):
+            return self._finish_recovery(s.ts, r["best"] - s.target, r["rise"], stalled=False)
+        r["best"] = max(r["best"], value)
         if r["reached"] is None:
             if r["near"] is None and value >= s.target - STALL_BAND_K:
                 r["near"] = s.ts
@@ -230,7 +233,7 @@ class RoomResponse:
         if stalled and self.lead <= 0:
             return False                          # a weak supply, not our anticipation
         self.recoveries = (self.recoveries + [(ts, overshoot, rise, stalled)])[-12:]
-        if self.lead_trust.paused(ts) or not self._lead_in_use():
+        if self.lead_trust.paused(ts):
             return True
         if stalled:
             if len(self.recoveries) >= 2 and self.recoveries[-2][3]:
@@ -270,9 +273,9 @@ class RoomResponse:
             return True
         return not self.recoveries and _days(ts, self.first_seen) >= 7.0
 
-    def _lead_in_use(self) -> bool:
-        """Does the controller act on ``lead`` now? Only then can an overshoot judge it."""
-        return True
+    def _heats_again(self, s: Any, recovery: dict[str, Any]) -> bool:
+        """Has the controller started to heat anew? What follows is not the radiator's afterheat."""
+        return False
 
     def _observe_window(self, window: list[Any]) -> bool:
         raise NotImplementedError

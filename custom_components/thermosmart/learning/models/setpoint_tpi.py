@@ -17,11 +17,12 @@ Adaptive command (``tpi.AdaptiveSetpoint``)::
              device: a lasting room error e at the difference d means that trim has to change by
              e / d. That holds for every device whose room follows its setpoint, and whether it
              does is observed (see below).
-  * ``lead`` rise anticipation, as on direct valves (room_response.py).
+  * ``lead`` rise anticipation, as on direct valves (room_response.py). It does not depend on
+             the trim: the recoveries of the deterministic law end by it as well (tpi.CoastSetpoint).
 
 Course
   ``baseline``  The deterministic controller runs. Its error, overshoot and number of commands
-                are measured. Nothing is applied.
+                are measured. Only ``lead`` is applied, once it is confirmed.
   ``active``    Starts after enough settled hours from several days, if there is something to
                 improve. The start value of ``trim`` comes from the setpoints the deterministic
                 controller needed. It is then corrected in small steps from observed errors.
@@ -44,7 +45,7 @@ from typing import Any, Iterable, Mapping, Optional
 
 from .base import clamp, median
 from .room_response import (
-    CONFIRM_MIN_DAYS, LEAD_MAX_MIN, LEAD_MIN_RECOVERIES, MAX_WINDOW_ERROR_K, OVERSHOOT_GOAL_K, WINDOW_MAX_AGE_D,
+    LEAD_MAX_MIN, LEAD_MIN_RECOVERIES, MAX_WINDOW_ERROR_K, WINDOW_MAX_AGE_D,
     RoomResponse, _LOG, _Trust, _days, _num, _ts,
 )
 from .valve_tpi import HOLD_DEFAULT, HOLD_MAX
@@ -78,8 +79,6 @@ BASE_MIN_WINDOWS = 12
 BASE_MIN_DAYS = 3
 BASE_GOOD_ERROR_K = 0.12          # nothing to gain below these two
 BASE_GOOD_OVERSHOOT_K = 0.25
-LEAD_START_MAX_MIN = 15.0
-LEAD_START_SHARE = 0.5
 HARM_WINDOWS = 6
 HARM_MARGIN_K = 0.08
 HARM_MIN_K = 0.25
@@ -169,13 +168,13 @@ class SetpointTpiModel(RoomResponse):
     # -- control ------------------------------------------------------------
 
     def parameters(self, now: datetime) -> SetpointParameters:
+        lead = 0.0 if self.lead_trust.applicable(now) else clamp(self.lead, 0.0, LEAD_MAX_MIN)
         if self.phase != "active":
             why = "paused:" + self.last_end if self.trust.paused(now) else "learning"
-            return SetpointParameters(False, why)
+            return SetpointParameters(False, why, lead_min=lead)
         why = self.trust.applicable(now)
         if why:
-            return SetpointParameters(False, why)
-        lead = 0.0 if self.lead_trust.applicable(now) else clamp(self.lead, 0.0, LEAD_MAX_MIN)
+            return SetpointParameters(False, why, lead_min=lead)
         return SetpointParameters(True, "adaptive", clamp(self.trim, TRIM_MIN, TRIM_MAX), lead, self.coarse)
 
     @staticmethod
@@ -213,10 +212,17 @@ class SetpointTpiModel(RoomResponse):
         self.devices, self._other_since = self._key(devices), None
         return True
 
-    def _lead_in_use(self) -> bool:
-        return self.phase == "active"
-
     # -- learning -------------------------------------------------------------
+
+    def _heats_again(self, s: SetpointSample, recovery: dict[str, Any]) -> bool:
+        """The deterministic law raises the setpoint again after it had ended the recovery. A room
+        that stopped short says as much about ``lead`` as one that went too far."""
+        if s.adaptive:
+            return False
+        if s.setpoint <= s.target:
+            recovery["cut"] = recovery["best"] > -math.inf
+            return False
+        return bool(recovery.get("cut")) and s.setpoint > s.target + 0.25
 
     def observe(self, s: SetpointSample) -> bool:
         before = self._last
@@ -308,13 +314,6 @@ class SetpointTpiModel(RoomResponse):
         # and it is too high: a device with a narrow band saturates far below such setpoints.
         self.trim = clamp(
             TRIM_START_SHARE * sum(x.estimate for x in estimates) / len(estimates), 0.0, TRIM_START_MAX)
-        rises = [r for _, _, r, stalled in self.recoveries if not stalled and r > 0]
-        self.lead = self.good_lead = 0.0
-        if over is not None and over > OVERSHOOT_GOAL_K and rises:
-            self.lead = self.good_lead = clamp(
-                LEAD_START_SHARE * (over - OVERSHOOT_GOAL_K) / median(rises), 0.0, LEAD_START_MAX_MIN)
-        self.lead_trust = _Trust()
-        self.lead_trust.confirmed = [t for t, _, _, stalled in self.recoveries if not stalled]
         self.phase, self.started, self.changed_at, self.coarse = "active", ts, ts, False
         self.trial = None
         self._clear_observations()

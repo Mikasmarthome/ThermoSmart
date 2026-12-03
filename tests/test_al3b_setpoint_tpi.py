@@ -117,10 +117,10 @@ class Feed:
             self.cycle(18.0, 18.0 - self.error(18.0))
         room = 18.0
         while room < 21.0 + self.over:
-            self.cycle(21.0, room, recovering=True)
+            self.cycle(21.0, room, recovering=True, setpoint=24.0)
             room += 0.1
         for _ in range(18):
-            self.cycle(21.0, 21.0 + self.over)
+            self.cycle(21.0, 21.0 + self.over, setpoint=21.0)
         while self.t.hour or self.t.minute:
             e = self.error(21.0) if hold is None else hold
             self.cycle(21.0, 21.0 - e, **kw)
@@ -186,13 +186,14 @@ def test_a_good_baseline_stays_deterministic():
     assert f.m.parameters(f.t).lead_min > 0
 
 
-def test_first_lead_comes_from_the_baseline_overshoot():
+def test_lead_is_learned_and_offered_before_the_adaptation_starts():
     f = Feed(over=0.6).days(3)
-    f.m._move_lead = None                                          # the baseline never moves it
-    while f.m.phase == "baseline":
-        f.cycle(21.0, 20.8)
-    assert 5 < f.m.lead <= st.LEAD_START_MAX_MIN
-    assert f.m.parameters(f.t).lead_min == f.m.lead, "confirmed by the recoveries it comes from"
+    p = f.m.parameters(f.t)
+    assert f.m.phase == "baseline" and not p.adaptive
+    assert 0 < p.lead_min == f.m.lead <= st.LEAD_MAX_MIN
+    before = f.m.lead
+    f.day()
+    assert f.m.phase == "active" and f.m.lead >= before, "it goes on from there"
 
 
 @pytest.mark.parametrize("kw", [
@@ -310,13 +311,46 @@ def test_unconfirmed_values_are_not_applied_and_the_baseline_starts_again():
     assert f.m.phase == "active", "no failure: no pause"
 
 
-def test_learned_lead_moves_only_while_it_is_used():
-    f = Feed(over=0.6).days(3)
-    assert f.m.recoveries and f.m.lead == 0.0
-    f = active(over=0.6)
-    before = f.m.lead
-    f.days(2)
-    assert f.m.lead > before
+def baseline_recovery(m, t, top, *, again):
+    """Deterministic law: heat up, end it at ``top``, then raise the setpoint again or hold."""
+    for _ in range(40):
+        m.observe(sample(t, 18.0, 18.0, 18.0))
+        t += timedelta(minutes=5)
+    room = 18.0
+    while room < top:
+        room = min(top, room + 0.2)
+        m.observe(sample(t, 21.0, room, 28.0))
+        t += timedelta(minutes=5)
+    for k in range(40):
+        m.observe(sample(t, 21.0, top if k < 6 else min(21.5, top + 0.1 * (k - 5)) if again else top,
+                         21.0 if k < 6 or not again else 24.0))
+        t += timedelta(minutes=5)
+    return t
+
+
+def sample(t, target, room, setpoint):
+    return SetpointSample(ts=t, target=target, room=room, fast=room, outdoor=OUT, setpoint=setpoint,
+                          offset_k=0.0, anticipation_k=0.0, adaptive=False)
+
+
+def test_heating_again_ends_the_recovery_and_a_short_one_shortens_the_lead():
+    m = SetpointTpiModel()
+    m.lead = 30.0
+    t = baseline_recovery(m, T0, 20.5, again=True)
+    assert [round(o, 2) for _, o, *_ in m.recoveries] == [-0.5], "the second rise is not its peak"
+    assert m.lead == 25.0
+    baseline_recovery(m, t, 21.6, again=False)
+    assert round(m.recoveries[-1][1], 2) == 0.6 and m.lead > 25.0
+
+
+def test_setpoint_raised_all_the_time_is_one_recovery():
+    """An ordinary raise without an end in between is the recovery itself."""
+    m, t = SetpointTpiModel(), T0
+    for k in range(90):
+        room = 18.0 if k < 20 else min(21.4, 18.0 + 0.1 * (k - 20))
+        m.observe(sample(t, 18.0 if k < 20 else 21.0, room, 28.0))
+        t += timedelta(minutes=5)
+    assert [round(o, 2) for _, o, *_ in m.recoveries] == [0.4]
 
 
 def test_gap_starts_a_new_observation():

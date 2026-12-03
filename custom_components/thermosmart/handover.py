@@ -1,15 +1,16 @@
 """Controlled device handover when Active Control is switched off.
 
-ThermoSmart drives a setpoint TRV with a temporarily boosted setpoint. Switching
-Active Control off must not leave that control signal on the device, because
-nothing would ever correct it. The handover replaces it ONCE by the ordinary
-(non-boosted) target, and then ThermoSmart sends nothing more.
+ThermoSmart drives a setpoint TRV with a temporarily raised setpoint, and for the end of
+a recovery with one below the target. Switching Active Control off must not leave that
+control signal on the device, because nothing would ever correct it. The handover replaces
+it ONCE by the ordinary target, and then ThermoSmart sends nothing more.
 
 Contract
   * Runs inside a regular, serialized control cycle with Active Control off, so it
     can neither overlap nor be overtaken by a command of an earlier cycle. A command
     that is still running on a device keeps that device blocked (device_commands).
-  * Only ever REDUCES demand: a device at or below the ordinary target is untouched.
+  * A device at or below the ordinary target is untouched, unless it still holds the lower
+    setpoint ThermoSmart itself sent for this very target.
   * An open window keeps the window setpoint, summer keeps the frost setpoint.
   * Bounded: at most HANDOVER_MAX_ATTEMPTS per device. Afterwards the device is
     reported as incomplete; there is no endless retry with Active Control off.
@@ -101,7 +102,7 @@ async def async_lower_setpoints(hass: Any, setpoints: dict[str, float]) -> None:
         for entity, value in setpoints.items()], return_exceptions=True)
     for entity, result in zip(setpoints, results):
         if isinstance(result, BaseException):
-            _LOGGER.warning("ThermoSmart: %s keeps a raised setpoint, please check it: %s",
+            _LOGGER.warning("ThermoSmart: %s keeps a temporary setpoint, please check it: %s",
                             entity, result)
 
 
@@ -118,6 +119,8 @@ class HandoverMixin:
         # Last setpoint ISSUED per device, whatever became of the command: a failed or
         # timed-out command may still have reached the device (see device_commands).
         self._last_commanded_setpoints: dict[str, float] = {}
+        # The target for which devices were last given a setpoint BELOW it, until none holds it.
+        self._lowered_for: float | None = None
         # Evidence of who supplies a TRV's external temperature input, per TRV:
         # {"value": last value written, "before": older values its report may still show,
         #  "seen": the device's report of it, "foreign": time another supplier was noticed}
@@ -235,6 +238,39 @@ class HandoverMixin:
             target = finite_float(recommendation.get("adjusted_target"))
         return target
 
+    def _note_control_setpoint(self, recommendation: dict) -> None:
+        """Called right before the setpoint of a control cycle is dispatched."""
+        target = finite_float(recommendation.get("effective_target"))
+        setpoint = finite_float(recommendation.get("trv_setpoint"))
+        lowered = (target is not None and setpoint is not None
+                   and not recommendation.get("window_open")
+                   and setpoint < target - HANDOVER_TOLERANCE_C)
+        if lowered:
+            self._lowered_for = target
+        elif self._lowered_for is not None and not (setpoint is not None and any(
+                self._reports_below(e, min(setpoint, self._lowered_for))
+                for e in self.zone_cfg.get("climate_entities", []) if e)):
+            self._lowered_for = None
+        if self._lowered_for is not None:
+            # Neither the way down nor the way back may get lost in a wide configured tolerance.
+            recommendation["_setpoint_tolerance"] = min(
+                0.25, finite_float(self.zone_cfg.get("temp_tolerance")) or 0.25)
+
+    def _reports_below(self, entity_id: str, setpoint: float) -> bool:
+        state = self.hass.states.get(entity_id)
+        reported = None if state is None else to_internal_temperature_c(
+            self.hass, state.attributes.get("temperature"))
+        return reported is not None and reported < setpoint - HANDOVER_TOLERANCE_C
+
+    def _holds_our_lowered_setpoint(self, entity_id: str, reported: float | None,
+                                    target: float, ordinary: float) -> bool:
+        # The way back may have been commanded already without having arrived.
+        ours = [v for v in (self._last_commanded_setpoints.get(entity_id),
+                            self._last_written_setpoints.get(entity_id)) if v is not None]
+        return (self._lowered_for is not None and abs(self._lowered_for - target) < 0.05
+                and reported is not None and any(abs(reported - v) <= 0.3 for v in ours)
+                and reported < ordinary - HANDOVER_TOLERANCE_C)
+
     async def _handover_setpoint(self, h: dict, entity_id: str, target: float) -> None:
         profile = self._device_profiles.get(entity_id)
         if profile is not None and not profile.is_active:
@@ -254,7 +290,14 @@ class HandoverMixin:
         # outcome may still have arrived: both count as "possibly elevated".
         commanded = [v for v in (self._last_written_setpoints.get(entity_id),
                                  self._last_commanded_setpoints.get(entity_id)) if v is not None]
-        if reported is not None and reported <= limit and all(v <= limit for v in commanded):
+        # A raised device is confirmed by its report only, as a lowered one.
+        raised = h.setdefault("raised", set())
+        if self._holds_our_lowered_setpoint(entity_id, reported, target, ordinary):
+            raised.add(entity_id)
+        elif entity_id in raised and reported is not None and reported >= ordinary - HANDOVER_TOLERANCE_C:
+            raised.discard(entity_id)
+        if (entity_id not in raised
+                and reported is not None and reported <= limit and all(v <= limit for v in commanded)):
             h["devices"][entity_id] = CONFIRMED
             return
         attempts = h["attempts"].get(entity_id, 0)
@@ -455,6 +498,7 @@ class HandoverMixin:
             "open": h.get("status") == "pending",
             "resumes": h.get("resumes", 0),
             "commanded": dict(self._last_commanded_setpoints),
+            "lowered_for": self._lowered_for,
             "released": {k: list(v) for k, v in self._released_selects.items()},
             "supply": {k: {"value": v["value"], "seen": v["seen"],
                            "foreign": v["foreign"].isoformat() if v["foreign"] else None}
@@ -476,6 +520,8 @@ class HandoverMixin:
             number = finite_float(value)
             if number is not None:
                 self._last_commanded_setpoints.setdefault(entity, number)
+        if self._lowered_for is None:
+            self._lowered_for = finite_float(data.get("lowered_for"))
         for entity, value in part("released").items():
             if isinstance(value, (list, tuple)) and len(value) == 2 \
                     and all(isinstance(v, str) for v in value):
@@ -535,7 +581,7 @@ class HandoverMixin:
         return [e for e in self._auto_valve_map if self._direct_valve(e)]
 
     def elevated_setpoints(self) -> dict[str, float]:
-        """Devices still holding a boosted setpoint of ours -> their ordinary setpoint.
+        """Devices still holding a raised or lowered setpoint of ours -> their ordinary setpoint.
 
         Empty unless Active Control is on. A setpoint the user changed on the device is not
         ours any more and is left alone."""
@@ -555,7 +601,8 @@ class HandoverMixin:
             reported = to_internal_temperature_c(self.hass, state.attributes.get("temperature"))
             ours = self._last_commanded_setpoints.get(entity_id)
             if (reported is not None and ours is not None and abs(reported - ours) <= 0.3
-                    and reported > ordinary + HANDOVER_TOLERANCE_C):
+                    and reported > ordinary + HANDOVER_TOLERANCE_C
+                    or self._holds_our_lowered_setpoint(entity_id, reported, target, ordinary)):
                 result[entity_id] = ordinary
         return result
 

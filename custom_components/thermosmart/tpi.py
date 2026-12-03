@@ -93,24 +93,14 @@ class CoastSetpoint:
     A setpoint TRV keeps its valve open as long as its setpoint is above the room. Holding it at
     the target until the room gets there adds everything the radiator still stores. Once the
     anticipated temperature reaches the target, the setpoint goes just below the room, so that
-    the valve closes whatever the law of the device is, and back to the target when the rise ends.
-
-    A room that stops slightly short, or falls slightly short later, is first left to the device
-    at the plain target: the strong raise of the ordinary law would start another recovery right
-    at the target. The ordinary law takes over when the time is up, and at once when the room
-    falls further: a device with a wide hysteresis does not hold it there.
-
-    Used only while an anticipation has been learned for the zone, so never without Learning.
+    the valve closes whatever the law of the device is. When the rise ends the ordinary law is
+    back. It only ever lowers the setpoint, and only while an anticipation has been learned for
+    the zone, so never without Learning.
     """
 
     STEP_K = 0.5
     BELOW_K = 2.0
-    REST_S = 2700.0               # after coasting
-    REST_DEFICIT_K = 0.8
-    SHORT_K = 0.3                 # while holding: from here on the ordinary law raises the setpoint
-    PATIENCE_S = 900.0
-    PATIENCE_DEFICIT_K = 0.6
-    FALL_K = 0.1
+    FLICKER_K = 0.1               # a slightly smaller slope does not end it
 
     def __init__(self) -> None:
         self.reset()
@@ -118,40 +108,21 @@ class CoastSetpoint:
     def reset(self) -> None:
         self.command: float | None = None
         self._target: float | None = None
-        self._reached = False                             # the room was at this target
-        self._rest: tuple[datetime, float, float] | None = None       # (start, seconds, warmest)
 
-    def next(self, now: datetime, *, target: float, room: float, anticipation: float) -> float | None:
+    def next(self, *, target: float, room: float, anticipation: float) -> float | None:
         """Setpoint of this cycle, or None: the ordinary law applies."""
         if self._target is None or abs(self._target - target) >= 0.05:
             self.reset()
             self._target = target
         deficit = target - room
-        if anticipation > 0 and deficit > 0 and (
-                anticipation >= deficit or self.command is not None and anticipation >= deficit - 0.1):
-            wish = math.floor((target - anticipation) / self.STEP_K + 1e-6) * self.STEP_K
-            wish = max(target - self.BELOW_K, wish)
-            self.command = wish if self.command is None else min(self.command, wish)
-            return self.command
-        if self.command is not None:
-            self.command, self._rest = None, (now, self.REST_S, room)
-            self._reached = True
-        if deficit < self.SHORT_K:
-            self._reached = True
-            if self._rest is not None and self._rest[1] == self.PATIENCE_S:
-                self._rest = None
-        elif deficit > self.REST_DEFICIT_K:
-            self._reached, self._rest = False, None
-        elif self._reached and self._rest is None and deficit <= self.PATIENCE_DEFICIT_K:
-            self._rest = (now, self.PATIENCE_S, room)
-        if self._rest is None:
+        margin = 0.0 if self.command is None else self.FLICKER_K
+        if not (anticipation > 0 and 0 < deficit <= anticipation + margin):
+            self.command = None
             return None
-        start, seconds, warmest = self._rest
-        if room <= warmest - self.FALL_K or not 0 <= (now - start).total_seconds() < seconds:
-            self._reached, self._rest = False, None       # the device does not make up for it
-            return None
-        self._rest = (start, seconds, max(warmest, room))
-        return target
+        wish = math.floor((target - anticipation) / self.STEP_K + 1e-6) * self.STEP_K
+        wish = max(target - self.BELOW_K, wish)
+        self.command = wish if self.command is None else min(self.command, wish)
+        return self.command
 
 
 class AdaptiveSetpoint:

@@ -1345,8 +1345,7 @@ class ThermoSmartCoordinator(
                         self._coast_setpoint.reset()
                     else:
                         _coast = self._coast_setpoint.next(
-                            self._clock.now_utc(), target=target, room=tpi_room - _coast_ant,
-                            anticipation=_coast_ant)
+                            target=target, room=tpi_room - _coast_ant, anticipation=_coast_ant)
                     if _coast is not None:
                         trv_setpoint = _coast
                     if _coast_ant > 0:

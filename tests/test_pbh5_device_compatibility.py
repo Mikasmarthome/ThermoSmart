@@ -128,6 +128,22 @@ async def test_manual_mode_chosen_by_the_user_enables_direct_control_with_full_r
     assert z["zone_control_type"] == "direct_valve"
 
 
+async def test_reported_position_is_compared_in_percent(world):
+    w = spzb(world, room=20.5)
+    z = await w.cycle()
+    assert float(w.states[VALVE][0]) == pytest.approx(255 * z["tpi_duty_cycle"] / 100, abs=1.5)
+    await w.cycle()
+    assert not w.sent("set_value"), "unchanged"
+
+
+async def test_valve_that_lost_its_range_gets_no_command(world):
+    w = spzb(world)
+    w.states[VALVE][1].clear()
+    z = await w.cycle()
+    assert z["tpi_valve_direct"]
+    assert not w.sent("set_value")
+
+
 async def test_automatic_mode_means_setpoint_control_and_no_valve_write(world):
     w = spzb(world, mode="2")
     for _ in range(3):
@@ -350,6 +366,14 @@ async def test_no_repetition_without_a_reason(world, case):
     if case == "off":
         w.c.set_active_control(False)
     assert sum(await count(w, 15)) == 0
+
+
+async def test_no_repetition_in_summer(world):
+    w = external(world)
+    w.states[T][0] = "20.0"
+    due = lambda summer: w.c._external_refresh_due(w.c.zone_cfg, {"is_summer": summer}, TRV)
+    w.reported[T] = w.clock.now_utc()
+    assert due(False) and not due(True)
 
 
 async def test_a_silent_room_sensor_is_not_kept_alive(world):

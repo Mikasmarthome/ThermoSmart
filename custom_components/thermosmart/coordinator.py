@@ -23,7 +23,7 @@ from .temperature_units import (
     is_plausible_temperature_c,
     to_internal_temperature_c,
 )
-from .tpi import compute_tpi, duty_to_setpoint
+from .tpi import AdaptiveSetpoint, compute_tpi, duty_to_setpoint
 from .const import (
     DOMAIN,
     DEFAULT_SCAN_INTERVAL,
@@ -393,6 +393,8 @@ class ThermoSmartCoordinator(
         # which the previous cycle wanted to change it (see _valve_min_change).
         self._valve_sent_duty: float | None = None
         self._valve_direction: int = 0
+        # Adaptive setpoint TRVs: the last command and when it was decided (session only).
+        self._adaptive_setpoint = AdaptiveSetpoint()
 
         # Injectable clock — replaced by FakeClock in simulation/tests.
         # All fachliche Zeitaufrufe in this coordinator must go through self._clock.
@@ -1224,10 +1226,31 @@ class ThermoSmartCoordinator(
                 else:
                     duty_cycle = 0.0
 
+                _setpoint_trvs = self._setpoint_trvs(cfg)
                 has_valve = any(
                     self._direct_valve(eid)
                     for eid in cfg.get("climate_entities", [])
                 )
+
+                # AL3b: zones with setpoint TRVs may use a learned holding offset and rise
+                # anticipation (models/setpoint_tpi.py). Without effective Learning, without
+                # enough evidence or without benefit they keep the deterministic controller.
+                _setpoint_tpi = {}
+                if _learning_mode_on and self._learning_shadow is not None and _setpoint_trvs:
+                    _setpoint_tpi = self._learning_shadow.read_setpoint_tpi_safe(
+                        target=target, fast=recommendation.get("fast_room_temp"),
+                        outdoor=weather_data.get("temperature"),
+                        devices=self._trv_kinds(cfg))
+                    recommendation["tpi_setpoint_adaptation"] = _setpoint_tpi.get("diag")
+                _grid = self._adaptive_setpoint_grid(cfg, _setpoint_trvs)
+                if _grid is None and _setpoint_tpi.get("adaptive"):
+                    _setpoint_tpi["diag"].update(applied=False, reason="setpoint_steps_too_coarse")
+                _adaptive_sp = bool(_setpoint_tpi.get("adaptive")) and _grid is not None
+                if not _adaptive_sp:
+                    self._adaptive_setpoint.reset()
+                recommendation["tpi_setpoint_adaptive"] = _adaptive_sp
+                recommendation["tpi_setpoint_offset_c"] = (
+                    _setpoint_tpi["offset_c"] if _adaptive_sp else 0.0)
 
                 if has_valve:
                     # TRV mit Ventilsteuerung: Setpoint = Ziel (kein Boost nötig)
@@ -1241,9 +1264,15 @@ class ThermoSmartCoordinator(
                     # maximum valve-opening-limit device (VALVE_MAX_LIMIT) is excluded
                     # from _auto_valve_map upstream and never reaches this path.
                     # AL3a: zones whose TRVs are ALL valve-controlled may use a learned holding
-                    # coefficient and rise anticipation (models/valve_tpi.py). Mixed zones and
-                    # every zone without effective Learning keep the deterministic controller.
+                    # coefficient and rise anticipation (models/valve_tpi.py). In mixed zones
+                    # the valves follow the zone's setpoint adaptation, so that all radiators of
+                    # the room work towards the same temperature. Every zone without effective
+                    # Learning keeps the deterministic controller.
                     _valve_tpi = {}
+                    if _adaptive_sp:
+                        _valve_tpi = {
+                            "adaptive": True, "anticipation_c": _setpoint_tpi["anticipation_c"],
+                            "hold": _setpoint_tpi["valve_hold"]}
                     if (_learning_mode_on and self._learning_shadow is not None
                             and self._all_trvs_valve_controlled(cfg)):
                         _valve_tpi = self._learning_shadow.read_valve_tpi_safe(
@@ -1276,18 +1305,23 @@ class ThermoSmartCoordinator(
                     else:
                         dispatch_duty = duty_cycle
                     diag_src = current_temp if current_temp is not None else tpi_room
-                else:
+                # What direct-valve TRVs get as setpoint. In a mixed zone the setpoint TRVs need
+                # the setpoint law like in any other zone: at the bare target they leave the
+                # whole recovery to the valves.
+                recommendation["_direct_valve_setpoint"] = target
+                if _setpoint_trvs or not has_valve:
                     # TRV ohne Ventilsteuerung: Duty-Cycle → Boost-Setpoint
                     trv_setpoint = duty_to_setpoint(target, duty_cycle, TPI_MAX_BOOST_CELSIUS)
-                    dispatch_duty = duty_cycle
-                    diag_src = tpi_room
+                    if not has_valve:
+                        dispatch_duty = duty_cycle
+                        diag_src = tpi_room
                     # H1 overshoot guard: once the validated fast room signal has
                     # REACHED OR EXCEEDED the effective target, no positive boost is
                     # appropriate — the only remaining boost would be TPI residual
                     # (EMA rounding) or the outdoor feed-forward term, both of which
                     # merely drive overshoot above target. Remove positive boost only.
                     # Scope/justification:
-                    #   • Applies to the setpoint-boost path only (has_valve is False).
+                    #   • Applies to the setpoint TRVs only.
                     #   • NEVER lowers the setpoint below target and NEVER forces
                     #     setpoint == target while below target — legitimate heat-up
                     #     boost (fast_room < target) is fully preserved.
@@ -1330,6 +1364,22 @@ class ThermoSmartCoordinator(
                     ):
                         trv_setpoint = target
                         recommendation["boost_suppressed_at_target"] = True
+                    if _adaptive_sp:
+                        trv_setpoint = self._adaptive_setpoint.next(
+                            self._clock.now_utc(), target=target, room=tpi_room,
+                            offset=_setpoint_tpi["offset_c"],
+                            anticipation=_setpoint_tpi["anticipation_c"],
+                            grid=AdaptiveSetpoint.COARSE_GRID_K if _setpoint_tpi["coarse"]
+                            else _grid)
+                        recommendation["boost_suppressed_at_target"] = False
+                        recommendation["tpi_anticipation_c"] = round(_setpoint_tpi["anticipation_c"], 3)
+                        recommendation["tpi_coef_source"] = "adaptive_setpoint"
+                        # The grid already limits the number of commands.
+                        recommendation["_setpoint_tolerance"] = 0.25
+                        if not has_valve:
+                            # Heat is requested as far as the setpoint is above the room.
+                            dispatch_duty = max(0.0, min(
+                                100.0, (trv_setpoint - tpi_room) / TPI_MAX_BOOST_CELSIUS * 100.0))
 
                 # H1-B1: expose the at-target suppression regime so the single boost
                 # authority (adjust_recommendation_safe) releases learned boost on the
@@ -1353,13 +1403,9 @@ class ThermoSmartCoordinator(
                 recommendation["tpi_valve_direct"] = has_valve
                 # Mixed-zone detection: a zone combining setpoint-TRVs and direct-valve-TRVs
                 # cannot safely receive a per-device boost split → boost blocked conservatively.
-                _climate_eids = [e for e in cfg.get("climate_entities", []) if e]
-                _has_valve_ctrl = has_valve
-                _has_setpoint_ctrl = any(
-                    not self._direct_valve(eid) for eid in _climate_eids)
                 recommendation["zone_control_type"] = (
-                    "mixed" if (_has_valve_ctrl and _has_setpoint_ctrl) else
-                    "direct_valve" if _has_valve_ctrl else
+                    "mixed" if (has_valve and _setpoint_trvs) else
+                    "direct_valve" if has_valve else
                     "setpoint"
                 )
                 # Enrich tpi_coef_diag with duty-level trace for transition audit.
@@ -1871,24 +1917,39 @@ class ThermoSmartCoordinator(
                         schedule_comfort_temperature_c=_sched_temp,
                         heating_failure=self._heating_failure_since is not None,
                         live_record=self._last_live_decision)
+                    _observed = dict(
+                        target=recommendation.get("effective_target"),
+                        room=recommendation.get("current_temp"),
+                        fast=recommendation.get("fast_room_temp"),
+                        outdoor=weather_data.get("temperature"),
+                        anticipation_c=recommendation.get("tpi_anticipation_c") or 0.0)
+                    # Anything that breaks the link between demand and temperature.
+                    _disturbed = bool(
+                        recommendation.get("window_open") or effective_summer
+                        # Confirmed only: at the start of a recovery the room still
+                        # cools for a while, which already raises a suspicion.
+                        or self._heating_failure_notified
+                        or not recommendation.get("room_reference_available")
+                        or recommendation.get("room_signal_discontinuity")
+                        or _vv_stats.targets_failed)
                     if self._all_trvs_valve_controlled(cfg):
                         self._learning_shadow.observe_valve_tpi_safe(
-                            target=recommendation.get("effective_target"),
-                            room=recommendation.get("current_temp"),
-                            fast=recommendation.get("fast_room_temp"),
-                            outdoor=weather_data.get("temperature"),
+                            **_observed, disturbed=_disturbed,
                             duty=(recommendation.get("tpi_duty_cycle") or 0.0) / 100.0,
-                            hold_used=recommendation.get("tpi_coef_ext") or 0.0,
-                            anticipation_c=recommendation.get("tpi_anticipation_c") or 0.0,
-                            # Anything that breaks the link between demand and temperature.
-                            disturbed=bool(
-                                recommendation.get("window_open") or effective_summer
-                                # Confirmed only: at the start of a recovery the room still
-                                # cools for a while, which already raises a suspicion.
-                                or self._heating_failure_notified
-                                or not recommendation.get("room_reference_available")
-                                or recommendation.get("room_signal_discontinuity")
-                                or _vv_stats.targets_failed))
+                            hold_used=recommendation.get("tpi_coef_ext") or 0.0)
+                    elif _trvs := self._setpoint_trvs(cfg):
+                        self._learning_shadow.observe_setpoint_tpi_safe(
+                            **_observed,
+                            # A TRV that did not get its setpoint is not what the model judges.
+                            disturbed=bool(_disturbed or _sp_stats.targets_failed
+                                           or _sp_stats.targets_excluded),
+                            setpoint=recommendation.get("trv_setpoint"),
+                            offset_c=recommendation.get("tpi_setpoint_offset_c") or 0.0,
+                            adaptive=bool(recommendation.get("tpi_setpoint_adaptive")),
+                            recovering=self._adaptive_setpoint.recovering,
+                            commands=sum(e in _sp_stats.effective_setpoints_by_entity
+                                         for e in _trvs) / len(_trvs),
+                            devices=self._trv_kinds(cfg))
                 except Exception:  # never let Learning affect the heating path
                     pass
 
@@ -1929,6 +1990,21 @@ class ThermoSmartCoordinator(
     def _all_trvs_valve_controlled(self, cfg: dict) -> bool:
         trvs = [e for e in cfg.get("climate_entities", []) if e]
         return bool(trvs) and all(self._direct_valve(e) for e in trvs)
+
+    def _setpoint_trvs(self, cfg: dict) -> list[str]:
+        return [e for e in cfg.get("climate_entities", []) if e and not self._direct_valve(e)]
+
+    def _trv_kinds(self, cfg: dict) -> list[str]:
+        return [f"{e}:{self._direct_valve(e)}" for e in cfg.get("climate_entities", []) if e]
+
+    def _adaptive_setpoint_grid(self, cfg: dict, trvs: list[str]) -> float | None:
+        """Smallest setpoint change worth a command, or None: too coarse for small corrections."""
+        steps = [AdaptiveSetpoint.GRID_K, finite_float(cfg.get("temp_tolerance")) or 0.0]
+        for entity_id in trvs:
+            state = self.hass.states.get(entity_id)
+            if state is not None:
+                steps.append(finite_float(state.attributes.get("target_temp_step")) or 0.0)
+        return max(steps) if max(steps) <= AdaptiveSetpoint.COARSE_GRID_K else None
 
     def _obsolete_cycle_result(self, weather_data: dict, recommendation: dict, presence) -> dict:
         """Result of a cycle whose decision became obsolete: display data only."""

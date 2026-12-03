@@ -61,6 +61,7 @@ class BoostBlockReason(StrEnum):
     LEARNING_MODE_OFF = "learning_mode_off"
     ACTIVE_CONTROL_OFF = "active_control_off"
     MIXED_CONTROL_TYPES = "mixed_control_types_unsupported"
+    ADAPTIVE_SETPOINT = "adaptive_setpoint_active"
     DEVICE_UNAVAILABLE = "device_unavailable"
     FAILED_DISPATCH = "failed_dispatch"
     PARTIAL_DISPATCH = "partial_dispatch"
@@ -1493,6 +1494,67 @@ class LearningShadowController:
         except Exception as err:
             self._record_error("valve_tpi_observe", err)
 
+    # ── AL3b: adaptive setpoint parameters ───────────────────────────────────
+
+    def read_setpoint_tpi_safe(self, *, target, fast: Optional[float],
+                               outdoor: Optional[float], devices: list) -> dict:
+        """Parameters of the setpoint controller for THIS cycle. Never raises.
+
+        ``{}`` or ``adaptive`` False means: use the deterministic controller unchanged."""
+        if not self._enabled or fast is None or target is None:
+            return {}
+        try:
+            from datetime import datetime
+            model = self._runtime._zone(self._zone).setpoint_tpi
+            now = datetime.fromisoformat(self._utcnow_iso())
+            p = model.parameters(now)
+            diag = model.diagnostics(now)
+            # The offset depends on the outdoor temperature; without one there is none to apply.
+            blocked = ("no_outdoor_temperature" if outdoor is None else
+                       "other_devices" if not model.fits(devices) else None)
+            if p.adaptive and blocked:
+                diag.update(applied=False, reason=blocked)
+            if not p.adaptive or blocked:
+                return {"adaptive": False, "diag": diag}
+            offset = model.offset(p.trim, float(target), float(outdoor))
+            anticipation = model.anticipation(now, float(fast), p.lead_min)
+            if not (math.isfinite(offset) and math.isfinite(anticipation)):
+                return {}
+            return {"adaptive": True, "offset_c": offset, "anticipation_c": anticipation,
+                    "valve_hold": model.valve_hold(p.trim), "coarse": p.coarse, "diag": diag}
+        except Exception as err:
+            self._record_error("setpoint_tpi_read", err)
+            return {}
+
+    def observe_setpoint_tpi_safe(self, *, target, room, fast, outdoor, setpoint, offset_c,
+                                  anticipation_c, adaptive: bool, recovering: bool,
+                                  commands: float, devices: list, disturbed: bool) -> None:
+        """Train the setpoint parameters with one executed cycle. Never raises."""
+        if not self._enabled:
+            return
+        try:
+            from datetime import datetime
+            from ..models.setpoint_tpi import SetpointSample
+            model = self._runtime._zone(self._zone).setpoint_tpi
+            now = datetime.fromisoformat(self._utcnow_iso())
+            if not model.use_devices(devices, now):
+                return
+            if any(v is None or not math.isfinite(float(v)) for v in (target, room, fast, setpoint)):
+                model.reset_session()
+                return
+            if outdoor is not None and not math.isfinite(float(outdoor)):
+                outdoor = None
+            if model.observe(SetpointSample(
+                    ts=now, target=float(target), room=float(room), fast=float(fast),
+                    outdoor=None if outdoor is None else float(outdoor),
+                    setpoint=float(setpoint), offset_k=float(offset_c),
+                    anticipation_k=float(anticipation_c), adaptive=bool(adaptive),
+                    commands=float(commands), recovering=bool(recovering),
+                    disturbed=bool(disturbed))):
+                self._runtime.mark_dirty()
+        except Exception as err:
+            self._record_error("setpoint_tpi_observe", err)
+
     def freshness_gate_snapshot(self) -> dict:
         """Last gate verdict per model (``fresh``/``aging`` applied; others fell back, e.g.
         ``unconfirmed`` = too few recent episodes to trust the value)."""
@@ -2392,6 +2454,10 @@ class LearningShadowController:
             # a per-device split; the entire zone is blocked with a clear typed reason.
             if recommendation.get("zone_control_type") == "mixed":
                 return _blocked(BoostBlockReason.MIXED_CONTROL_TYPES, release=True)
+
+            # The adaptive setpoint already contains what Boost would add (AL3b).
+            if recommendation.get("tpi_setpoint_adaptive"):
+                return _blocked(BoostBlockReason.ADAPTIVE_SETPOINT, release=True)
 
             # Gate 3.5: Pre-dispatch device availability.
             # If any setpoint TRV was unavailable when the coordinator sampled states

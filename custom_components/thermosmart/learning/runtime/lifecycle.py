@@ -240,6 +240,9 @@ class _ZoneRuntime:
         from ...const import TPI_COEF_INT_DEFAULT
         from ..models.valve_tpi import ValveTpiModel
         self.valve_tpi = ValveTpiModel(TPI_COEF_INT_DEFAULT)
+        # AL3b: the same for zones with setpoint TRVs (models/setpoint_tpi.py).
+        from ..models.setpoint_tpi import SetpointTpiModel
+        self.setpoint_tpi = SetpointTpiModel()
         self.last_baseline_estimate: Any = None
         self._last_snapshot: Any = None
         # B2b-4d: at most ONE active deferred boost finalization per zone (post-reach observer).
@@ -249,6 +252,7 @@ class _ZoneRuntime:
         """Forget what only makes sense if observation continues without interruption."""
         self.pipeline.discard_open_episodes()
         self.valve_tpi.reset_session()
+        self.setpoint_tpi.reset_session()
         self.capture.close_open_decision()
         self.pending_boost_contexts.clear()
         self.pending_dispatch_records.clear()
@@ -284,6 +288,7 @@ class _ZoneRuntime:
                 "ledger": self.ledger.serialize(),
                 "baseline_store": self.baseline_store.serialize(),
                 "valve_tpi": self.valve_tpi.serialize(),
+                "setpoint_tpi": self.setpoint_tpi.serialize(),
                 "pending_boost_outcome": (self.pending_boost_outcome.to_dict()
                                           if self.pending_boost_outcome is not None else None),
                 "pending_boost_contexts": _pbc,
@@ -352,6 +357,8 @@ class _ZoneRuntime:
                 from ..models.valve_tpi import ValveTpiModel
                 self.valve_tpi = ValveTpiModel(self.valve_tpi.kp)
                 errors.append(f"valve_tpi:restore:{type(err).__name__}")
+        if "setpoint_tpi" in data and not self.setpoint_tpi.restore(data["setpoint_tpi"]):
+            errors.append("setpoint_tpi:restore:defaults")
         if data.get("pending_boost_outcome") is not None:
             try:
                 from .boost_pending import BoostPendingOutcome

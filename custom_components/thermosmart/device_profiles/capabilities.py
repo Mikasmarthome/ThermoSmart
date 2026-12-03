@@ -61,6 +61,14 @@ class DeviceProfile:
     calibration_plausibility_limit: float = 7.0
     minimum_setpoint: float | None = None
     maximum_setpoint: float | None = None
+    # "heat" is a boost on this device; its normal regulation is the mode "auto" (where the
+    # integration offers it).
+    normal_mode_is_auto: bool = False
+    # The reported temperature already contains the calibration offset, so a new offset is
+    # derived from the current one (checked against the device's reaction, see trv_control).
+    calibration_in_reading: bool = False
+    # Repeat the external temperature this often although it did not change. None: never.
+    external_temp_refresh_seconds: float | None = None
 
 
 def device_profile_status(profile: DeviceProfile) -> dict:

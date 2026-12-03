@@ -4,6 +4,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from collections.abc import Mapping
+from datetime import timedelta
+from typing import Any
 
 from homeassistant.components.climate import ClimateEntityFeature
 from homeassistant.const import UnitOfTemperature
@@ -13,6 +16,9 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .device_commands import async_device_command, is_dispatch_revoked, is_shutting_down
 from .device_profiles import DeviceProfile, get_profile, SETPOINT_HVAC_FIRST
+from .temperature_source import (
+    SOURCE_OPTIONS, TemperatureSource, async_set_option, option_pair, read_source,
+)
 from .temperature_units import (
     finite_float,
     from_internal_temperature_c,
@@ -23,13 +29,17 @@ from .const import (
     AUTO_CALIBRATION_PATTERNS,
     AUTO_EXT_TEMP_PATTERNS,
     AUTO_TEMP_SOURCE_PATTERNS,
+    AUTO_TEMP_SOURCE_SWITCH_PATTERNS,
     AUTO_VALVE_MODE_PATTERNS,
     AUTO_VALVE_PATTERNS,
+    CALIBRATION_SETTLE_SECONDS,
     CONF_CALIBRATION_ENTITIES,
     CONF_CALIBRATION_INVERT,
     CONF_MANAGE_TEMP_SOURCE,
     CONF_QUIRK_ENTITIES,
     CONF_WINDOW_OPEN_TEMP,
+    EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS,
+    EXTERNAL_TEMP_RETRY_SECONDS,
     TEMP_SOURCE_SENSOR_GRACE_SECONDS,
     WINDOW_OPEN_SETPOINT,
     TPI_VALVE_BUMP_PCT,
@@ -37,6 +47,9 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# Documented direct-valve mode selects: (automatic, manual valve control).
+VALVE_MODE_OPTIONS = (("2", "1"),)                 # Eurotronic SPZB0001 ``trv_mode``
 
 
 # ── Dispatch statistics (privacy-safe, no entity IDs) ────────────────────────
@@ -188,6 +201,32 @@ def _normalize_dispatch_error(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+def _entity_text(entry: Any) -> str:
+    """Everything an entity is recognised by: entity id, translation key and name."""
+    parts = (entry.entity_id, getattr(entry, "translation_key", None),
+             getattr(entry, "original_name", None))
+    return " ".join(p for p in parts if isinstance(p, str)).lower().replace(" ", "_")
+
+
+def _number_range(attributes: Mapping) -> tuple[float, float, float] | None:
+    """(min, max, step) of a number entity; None without a usable range."""
+    low, high = finite_float(attributes.get("min")), finite_float(attributes.get("max"))
+    if low is None or high is None or high <= low:
+        return None
+    step = finite_float(attributes.get("step"))
+    return low, high, step if step is not None and 0 < step <= high - low else 0.0
+
+
+def _on_grid(value: float, low: float, high: float, step: float) -> float:
+    """Nearest value the entity accepts."""
+    value = max(low, min(high, value))
+    if step > 0:
+        value = low + math.floor((value - low) / step + 0.5) * step
+        if value > high + 1e-9:
+            value -= step
+    return round(value, 3)
+
+
 class TRVControlMixin:
     """TRV-Steuerung, automatische Kalibrierung, Quirk-Management und Geräteerkennung."""
 
@@ -217,7 +256,10 @@ class TRVControlMixin:
         for device_id, climate_id in device_to_climate.items():
             dev_entry = dev_reg.async_get(device_id)
             manufacturer = dev_entry.manufacturer if dev_entry else None
-            model = dev_entry.model if dev_entry else None
+            # Newer integrations put a description into ``model`` and the type into ``model_id``.
+            model = " ".join(
+                m for m in (getattr(dev_entry, "model", None), getattr(dev_entry, "model_id", None))
+                if isinstance(m, str)) or None
             profile = get_profile(model, manufacturer)
             profile_map[climate_id] = profile
             _LOGGER.debug(
@@ -269,45 +311,42 @@ class TRVControlMixin:
                 self.zone_name, ext_temp_map,
             )
 
-        # Direct valve position control (TPI duty-cycle written as 0–100%).
+        # Direct valve position control: position number AND documented mode select of the
+        # same device, and a range the duty cycle can be scaled to.
         valve_map: dict[str, str] = {}
+        valve_mode_map: dict[str, str] = {}
+        temp_source_map: dict[str, str] = {}
         for device_id, climate_id in device_to_climate.items():
+            position = mode = source = None
             for entry in er.async_entries_for_device(ent_reg, device_id):
-                if entry.entity_id.split(".")[0] != "number":
-                    continue
-                eid_lower = entry.entity_id.lower()
-                tk = (getattr(entry, "translation_key", None) or "").lower()
-                name = (getattr(entry, "original_name", None) or "").lower()
-                for pattern in AUTO_VALVE_PATTERNS:
-                    if pattern in eid_lower or pattern in tk or pattern in name:
-                        # Nicht mit ext_temp_map überschneiden
-                        if entry.entity_id not in ext_temp_map.values():
-                            valve_map[climate_id] = entry.entity_id
-                        break
+                domain, text = entry.entity_id.split(".")[0], _entity_text(entry)
+                if domain == "number":
+                    if any(p in text for p in AUTO_VALVE_PATTERNS) \
+                            and _number_range(self._capabilities(entry)) is not None:
+                        position = entry.entity_id
+                elif domain == "select":
+                    options = self._capabilities(entry).get("options")
+                    if any(p in text for p in AUTO_VALVE_MODE_PATTERNS) \
+                            and option_pair(options, VALVE_MODE_OPTIONS):
+                        mode = entry.entity_id
+                    elif any(p in text for p in AUTO_TEMP_SOURCE_PATTERNS) or (
+                            "sensor" in text and option_pair(options, SOURCE_OPTIONS)):
+                        source = entry.entity_id
+                elif domain == "switch" and source is None \
+                        and any(p in text for p in AUTO_TEMP_SOURCE_SWITCH_PATTERNS):
+                    source = entry.entity_id
+            if mode:
+                valve_mode_map[climate_id] = mode
+                if position and position not in ext_temp_map.values():
+                    valve_map[climate_id] = position
+            if source:
+                temp_source_map[climate_id] = source
 
         if valve_map:
             _LOGGER.info(
-                "ThermoSmart '%s': Ventil-Autodetect (direkte %-Steuerung): %s",
+                "ThermoSmart '%s': direct valve position available: %s",
                 self.zone_name, valve_map,
             )
-
-        # temperature_sensor select entity (SONOFF TRVZB: switches TRV between
-        # internal and external temperature source)
-        temp_source_map: dict[str, str] = {}
-        valve_mode_map: dict[str, str] = {}
-        for device_id, climate_id in device_to_climate.items():
-            for entry in er.async_entries_for_device(ent_reg, device_id):
-                if entry.entity_id.split(".")[0] != "select":
-                    continue
-                eid_lower = entry.entity_id.lower()
-                tk = (getattr(entry, "translation_key", None) or "").lower()
-                name = (getattr(entry, "original_name", None) or "").lower()
-                for pattern in AUTO_TEMP_SOURCE_PATTERNS:
-                    if pattern in eid_lower or pattern in tk or pattern in name:
-                        temp_source_map[climate_id] = entry.entity_id
-                        break
-                if any(p in eid_lower or p in tk or p in name for p in AUTO_VALVE_MODE_PATTERNS):
-                    valve_mode_map[climate_id] = entry.entity_id
 
         if temp_source_map:
             _LOGGER.info(
@@ -323,6 +362,34 @@ class TRVControlMixin:
         self._auto_valve_map = valve_map
         self._auto_temp_source_map = temp_source_map
         self._auto_valve_mode_map = valve_mode_map
+
+    def _capabilities(self, entry) -> Mapping:
+        """Static attributes of an entity: registry first, it also covers a late integration."""
+        stored = getattr(entry, "capabilities", None)
+        if isinstance(stored, Mapping) and stored:
+            return stored
+        state = self.hass.states.get(entry.entity_id)
+        attributes = getattr(state, "attributes", None)
+        return attributes if isinstance(attributes, Mapping) else {}
+
+    def _direct_valve(self, climate_id: str) -> bool:
+        """True while ThermoSmart may control this TRV by its valve position.
+
+        Only while the device reports its manual mode. ThermoSmart does not enter that mode by
+        itself (except to undo its own handover): a manually controlled valve keeps its opening
+        when Home Assistant fails, so it is the user's choice on the device. In every other
+        mode the TRV is controlled by its setpoint."""
+        if not self._auto_valve_map.get(climate_id):
+            return False
+        mode_entity = self._auto_valve_mode_map.get(climate_id)
+        if mode_entity is None:
+            return True                              # detection only accepts valves with a mode
+        state = self.hass.states.get(mode_entity)
+        if state is not None and state.state not in ("unavailable", "unknown"):
+            pair = option_pair(state.attributes.get("options"), VALVE_MODE_OPTIONS)
+            manual = pair is not None and state.state == pair[1]
+            (self._valve_manual.add if manual else self._valve_manual.discard)(climate_id)
+        return climate_id in self._valve_manual
 
     # ── TRV-Offline-Tracking ─────────────────────────────────────────
 
@@ -387,6 +454,13 @@ class TRVControlMixin:
     # - "off"       → Watchdog setzt zurück auf heat
     _UNWANTED_MODES = {"auto", "heat_cool", "cool", "dry", "fan_only", "off"}
 
+    @staticmethod
+    def _regulating_mode(profile: DeviceProfile | None, hvac_modes) -> str:
+        """HVAC mode in which the device regulates on the setpoint it is given."""
+        if profile is not None and profile.normal_mode_is_auto and "auto" in (hvac_modes or ()):
+            return "auto"
+        return (profile.hvac_mode_before_write if profile is not None else None) or "heat"
+
     async def _watchdog_hvac(self, cfg: dict, recommendation: dict) -> None:
         """TRVs in unerwünschten Modi auf 'heat' zurücksetzen.
 
@@ -418,26 +492,28 @@ class TRVControlMixin:
                 )
                 continue
 
-            if state.state not in self._UNWANTED_MODES:
-                continue  # TRV ist in 'heat' – alles gut
-
             hvac_modes = state.attributes.get("hvac_modes", [])
-            if "heat" not in hvac_modes:
+            wanted = self._regulating_mode(_profile, hvac_modes)
+            if state.state == wanted or (
+                    state.state not in self._UNWANTED_MODES and wanted == "heat"):
+                continue  # TRV regelt auf den Setpoint – alles gut
+
+            if wanted not in hvac_modes:
                 _LOGGER.debug(
-                    "ThermoSmart '%s': %s hat keinen 'heat'-Mode – Watchdog übersprungen",
-                    self.zone_name, entity_id,
+                    "ThermoSmart '%s': %s hat keinen '%s'-Mode – Watchdog übersprungen",
+                    self.zone_name, entity_id, wanted,
                 )
                 continue
 
             _LOGGER.info(
-                "ThermoSmart Watchdog '%s': %s ist im Modus '%s' → erzwinge 'heat'",
-                self.zone_name, entity_id, state.state,
+                "ThermoSmart Watchdog '%s': %s ist im Modus '%s' → erzwinge '%s'",
+                self.zone_name, entity_id, state.state, wanted,
             )
             if is_dispatch_revoked(self):
                 return
             await self.hass.services.async_call(
                 "climate", "set_hvac_mode",
-                {"entity_id": entity_id, "hvac_mode": "heat"},
+                {"entity_id": entity_id, "hvac_mode": wanted},
                 blocking=False,
             )
 
@@ -487,21 +563,18 @@ class TRVControlMixin:
                 )
                 continue
 
-            # Skip calibration write when the TRV is confirmed to be using its
-            # external temperature source – the offset is ignored by the firmware
-            # in that mode, so writing it would be a no-op at best.
-            # Only skip on state == "external"; unavailable/unknown means we
-            # cannot be sure, so we fall through and calibrate as normal.
-            _temp_source_map = getattr(self, "_auto_temp_source_map", {})
-            _sel_entity = _temp_source_map.get(climate_id)
-            if _sel_entity:
-                _sel_state = self.hass.states.get(_sel_entity)
-                if _sel_state is not None and _sel_state.state == "external":
-                    _LOGGER.debug(
-                        "ThermoSmart '%s': skipping calibration for %s – temperature_sensor is 'external'",
-                        self.zone_name, climate_id,
-                    )
-                    continue
+            # Never calibrate against a temperature ThermoSmart may have supplied itself: with an
+            # external source selected (also after a fallback, which ends by itself) the reported
+            # temperature is, or can any moment become, the supplied one. With an unreadable or
+            # unknown source that holds as soon as ThermoSmart has supplied a value.
+            _source = read_source(self.hass, self._auto_temp_source_map.get(climate_id))
+            if (_source.is_external or _source.fallen_back) if _source and _source.known \
+                    else climate_id in self._external_supply:
+                _LOGGER.debug(
+                    "ThermoSmart '%s': skipping calibration for %s – external temperature source",
+                    self.zone_name, climate_id,
+                )
+                continue
 
             trv_state = self._get_trv_state(climate_id)
             trv_temp: float | None = None
@@ -548,12 +621,6 @@ class TRVControlMixin:
                 )
                 continue
 
-            prev = finite_float(self._calibration_offsets.get(cal_entity))
-            if prev is None:
-                prev = raw_offset  # never carry a corrupt retained offset forward
-            smoothed = round(0.25 * raw_offset + 0.75 * prev, 1)
-            self._calibration_offsets[cal_entity] = smoothed
-
             # PB1 defect 2: do not calibrate when the existing calibration value cannot
             # be reliably read. The change-threshold below compares against this value,
             # so a guessed 0.0 (the previous behaviour on an unreadable state) could
@@ -577,10 +644,29 @@ class TRVControlMixin:
                 )
                 continue
 
-            if abs(smoothed - current_cal) < 0.5:
-                continue
+            # Where the reading already contains the offset, the remaining difference is added
+            # to the current offset. Everywhere else the long-standing absolute offset stays:
+            # adding up on a device that reports its raw temperature would run away.
+            if _cal_profile is not None and _cal_profile.calibration_in_reading:
+                relative = self._calibration_is_relative(
+                    cal_entity, current_cal, trv_temp - room_temp, -1.0 if _invert else 1.0)
+                if relative is None:
+                    continue                     # the last change has not settled yet
+                if relative:
+                    raw_offset += current_cal
+
+            prev = finite_float(self._calibration_offsets.get(cal_entity))
+            if prev is None:
+                prev = raw_offset  # never carry a corrupt retained offset forward
+            smoothed = round(0.25 * raw_offset + 0.75 * prev, 1)
+            self._calibration_offsets[cal_entity] = smoothed
 
             clamped = max(-5.0, min(5.0, smoothed))
+            _range = _number_range(cal_state.attributes)
+            if _range is not None:
+                clamped = _on_grid(clamped, *_range)
+            if abs(clamped - current_cal) < 0.5 - 1e-9:
+                continue
             _LOGGER.info(
                 "ThermoSmart '%s': TRV-Kalibrierung %s → %.1f°C (Raum=%.1f°C, TRV=%.1f°C)",
                 self.zone_name, cal_entity, clamped, room_temp, trv_temp,
@@ -592,6 +678,33 @@ class TRVControlMixin:
                 {"entity_id": cal_entity, "value": clamped},
                 blocking=False,
             ))
+
+    def _calibration_is_relative(self, cal_entity: str, offset: float, difference: float,
+                                 sign: float) -> bool | None:
+        """Does the reported temperature contain the offset? None: wait, a change is settling.
+
+        The profile says so. The device's own reaction decides: after an offset change the
+        difference between device and room has to follow. If it does not, the profile is wrong
+        for this device and the absolute offset is used from then on."""
+        check = self._calibration_check.get(cal_entity)
+        if check is None:
+            check = self._calibration_check[cal_entity] = {
+                "offset": offset, "difference": difference, "since": None, "relative": True}
+        now = self._clock.now_utc()
+        if abs(offset - check["offset"]) > 0.05:     # changed, by whomever
+            check["change"], check["offset"], check["since"] = offset - check["offset"], offset, now
+        if check["since"] is not None:
+            if (now - check["since"]).total_seconds() < CALIBRATION_SETTLE_SECONDS:
+                return None
+            check["since"] = None
+            moved = (difference - check["difference"]) * sign
+            if abs(check["change"]) >= 0.5 and moved / check["change"] < 0.3:
+                _LOGGER.info("ThermoSmart '%s': %s does not change the reported temperature",
+                             self.zone_name, cal_entity)
+                check["relative"] = False
+            self._calibration_offsets.pop(cal_entity, None)
+        check["difference"] = difference
+        return check["relative"]
 
     # ── Quirks ───────────────────────────────────────────────────────
 
@@ -908,7 +1021,7 @@ class TRVControlMixin:
                 # Sequential write: set HVAC mode first, wait, then write setpoint.
                 # Required for TRVs that silently ignore climate.set_temperature unless
                 # they are already in the correct HVAC mode (e.g. Eurotronic Spirit).
-                mode = _profile.hvac_mode_before_write or "heat"
+                mode = self._regulating_mode(_profile, state.attributes.get("hvac_modes"))
                 if state.state != mode:
                     try:
                         await async_device_command(
@@ -980,9 +1093,9 @@ class TRVControlMixin:
     ) -> "_DispatchStats":
         """Schreibt TPI Duty-Cycle direkt als Ventilprozent (0–100%) auf unterstützte TRVs.
 
-        Unterstützte Entities: valve_position, pi_heating_demand, heating_demand, level.
-        valve_opening_degree is intentionally excluded (max-opening limit, not a live
-        position — see AUTO_VALVE_PATTERNS in const.py).
+        Nur für TRVs in ihrer manuellen Ventilbetriebsart (``_direct_valve``). Der Duty-Cycle
+        wird genau einmal auf den Wertebereich der Entity skaliert (SPZB0001: 0–255); ohne
+        bekannten Wertebereich wird nichts geschrieben.
 
         Valve-Bump-Workaround (TRVZB-Motor):
         Beim Schließen (neuer Wert < letzter Wert) kurz weiter öffnen und dann
@@ -1009,23 +1122,25 @@ class TRVControlMixin:
             if is_dispatch_revoked(self):
                 break
             valve_entity = valve_map.get(climate_id)
-            if not valve_entity:
+            if not valve_entity or not self._direct_valve(climate_id):
                 continue
 
             state = self.hass.states.get(valve_entity)
             if state is None or state.state in ("unavailable", "unknown"):
                 continue
+            scale = _number_range(state.attributes)
+            if scale is None:
+                _LOGGER.debug("ThermoSmart '%s': %s has no usable range – no valve command",
+                              self.zone_name, valve_entity)
+                continue
+            low, high, step = scale
 
-            # Homematic IP (hahomematic) uses 0.0–1.0 scale instead of 0–100.
-            # Detect by checking if current state value is <= 1.0 and entity contains "level".
-            is_fractional = "level" in valve_entity.lower()
+            def _native(pct: float) -> float:
+                value = _on_grid(low + pct / 100 * (high - low), low, high, step)
+                return int(value) if value == int(value) else value
 
             raw = finite_float(state.state)
-            try:
-                current_pct = (
-                    round(raw * 100 if is_fractional else raw) if raw is not None else None)
-            except (TypeError, ValueError, OverflowError):
-                current_pct = None
+            current_pct = round((raw - low) / (high - low) * 100) if raw is not None else None
 
             # Small corrections are not worth a radio command and a motor move. Fully closed
             # and fully open are never held back.
@@ -1043,7 +1158,7 @@ class TRVControlMixin:
                 and (current_pct - target_pct) >= 5
             ):
                 bump_pct = min(100, current_pct + TPI_VALVE_BUMP_PCT)
-                bump_val = round(bump_pct / 100, 2) if is_fractional else bump_pct
+                bump_val = _native(bump_pct)
                 _LOGGER.debug(
                     "ThermoSmart '%s': Valve-Bump %s → %d%% → %d%%",
                     self.zone_name, valve_entity, bump_pct, target_pct,
@@ -1067,7 +1182,7 @@ class TRVControlMixin:
                 # Not added to stats because no command was issued.
                 continue
 
-            write_val = round(target_pct / 100, 2) if is_fractional else target_pct
+            write_val = _native(target_pct)
             _LOGGER.debug(
                 "ThermoSmart '%s': Ventil %s → %d%%",
                 self.zone_name, valve_entity, target_pct,
@@ -1103,7 +1218,10 @@ class TRVControlMixin:
         Das macht die TRV-eigene Regelung deutlich präziser und vermeidet
         Konflikte zwischen TRV-interner Logik und ThermoSmart-Kalibrierung.
 
-        Schreibt nur wenn Wert sich um mindestens 0.3°C geändert hat (PB3).
+        Schreibt nur wenn Wert sich um mindestens 0.3°C geändert hat (PB3). Geräte, die ohne
+        neue Werte auf ihren eigenen Sensor zurückfallen, bekommen den aktuellen Wert außerdem
+        regelmäßig (``external_temp_refresh_seconds``), aber nur solange die Raumsensoren
+        nachweislich noch melden und das Gerät die externe Quelle benutzt.
         Klemmt auf 0–99.9°C (TRVZB-Wertebereich).
 
         Nur bei aktiver Steuerung (Active Control): Im Beobachtungsmodus schreibt
@@ -1140,6 +1258,7 @@ class TRVControlMixin:
         if not ext_map:
             return
 
+        writes = []
         for climate_id in cfg.get("climate_entities", []):
             _profile = self._device_profiles.get(climate_id)
             if _profile is not None and not _profile.allow_external_temp_input:
@@ -1158,14 +1277,16 @@ class TRVControlMixin:
             # unit_of_measurement, not the HA system unit.
             ext_unit = state.attributes.get("unit_of_measurement")
             current_val = to_internal_temperature_c(self.hass, state.state, unit=ext_unit)
-            self._track_external_supply(climate_id, current_val)
+            step = finite_float(state.attributes.get("step"))
+            self._track_external_supply(climate_id, current_val, step)
 
             # PB3: transmission threshold reduced 0.5°C → 0.3°C (write when the absolute
             # difference reaches/exceeds 0.3°C). The `- 1e-9` keeps the inclusive
             # boundary robust against 0.1°C-quantized floating-point deltas (e.g. a
             # genuine 0.3°C change computing as 0.2999…) without rounding arbitrary
             # device-side differences. Still a skip condition.
-            if current_val is not None and abs(current_val - room_temp) < 0.3 - 1e-9:
+            changed = current_val is None or abs(current_val - room_temp) >= 0.3 - 1e-9
+            if not changed and not self._external_refresh_due(cfg, recommendation, climate_id):
                 continue
 
             clamped = round(max(0.0, min(99.9, room_temp)), 1)
@@ -1178,30 +1299,77 @@ class TRVControlMixin:
                 self.zone_name, clamped, ext_entity,
             )
             if is_dispatch_revoked(self):
-                return
-            self._record_external_write(climate_id, clamped)
-            self.hass.async_create_task(
-                self.hass.services.async_call(
-                    "number", "set_value",
-                    {"entity_id": ext_entity, "value": write_value},
-                    blocking=False,
-                )
-            )
+                break
+            self._record_external_write(climate_id, clamped, current_val)
+            writes.append((climate_id, async_device_command(
+                self, "number", "set_value", {"entity_id": ext_entity, "value": write_value})))
+        if not writes:
+            return
+        results = await asyncio.gather(*[c for _, c in writes], return_exceptions=True)
+        for (climate_id, _), result in zip(writes, results):
+            if isinstance(result, BaseException):
+                # Nothing is known to have arrived: the next cycle tries again.
+                _LOGGER.debug("ThermoSmart '%s': external temperature for %s failed: %s",
+                              self.zone_name, climate_id, result)
+            else:
+                self._external_sent_at[climate_id] = self._clock.now_utc()
+
+    def _external_refresh_due(self, cfg: dict, recommendation: dict, climate_id: str) -> bool:
+        """Must an unchanged external temperature be repeated so the device keeps using it?"""
+        source = read_source(self.hass, self._auto_temp_source_map.get(climate_id))
+        in_use = source is not None and (source.is_external or source.fallen_back)
+        if not in_use:
+            # A source that becomes external later needs a value at once.
+            if source is None or source.known:
+                self._external_sent_at.pop(climate_id, None)
+            return False
+        profile = self._device_profiles.get(climate_id)
+        interval = profile.external_temp_refresh_seconds if profile is not None else None
+        if interval is None or recommendation.get("is_summer") or not self._room_sensors_fresh(cfg):
+            return False
+        if source.fallen_back:
+            interval = min(interval, EXTERNAL_TEMP_RETRY_SECONDS)
+        sent = self._external_sent_at.get(climate_id)
+        return sent is None or (self._clock.now_utc() - sent).total_seconds() >= interval
+
+    def _room_sensors_fresh(self, cfg: dict) -> bool:
+        """True when every room sensor in use has reported recently.
+
+        A repeated value must not keep a dead sensor alive on the device. ``last_reported`` also
+        moves when a sensor repeats an unchanged value; a missing timestamp is not fresh."""
+        limit = timedelta(seconds=EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS)
+        now, fresh = self._clock.now_utc(), False
+        for entity_id in cfg.get("temp_sensors", []):
+            state = self.hass.states.get(entity_id) if entity_id else None
+            if state is None or finite_float(state.state) is None:
+                continue
+            reported = getattr(state, "last_reported", None) or getattr(state, "last_updated", None)
+            try:
+                if not timedelta(minutes=-5) <= now - reported <= limit:
+                    return False
+            except TypeError:
+                return False
+            fresh = True
+        return fresh
 
     # ── Temperature Source Management (external/internal select) ─────
 
     async def _async_manage_temp_source(self, cfg: dict, recommendation: dict) -> None:
-        """Switch TRV temperature_sensor select between 'external' and 'internal'.
+        """Switch a TRV between its own and the externally supplied temperature.
 
         Only operates when manage_temp_source is enabled for this zone.  Supported
-        TRVs (e.g. SONOFF TRVZB) expose a select entity that controls whether the
-        TRV firmware uses its built-in sensor ('internal') or an externally-provided
-        value written to external_temperature_input ('external').
+        TRVs (e.g. SONOFF TRVZB) expose an entity that controls whether the TRV
+        firmware uses its built-in sensor ('internal' below) or the value written to
+        external_temperature_input ('external' below).  The actual names depend on the
+        integration, see temperature_source.py.
 
         Active control + external sensors available  →  set to 'external'
         Observation mode or summer mode              →  restore to 'internal' if owned
         All sensors unavailable > grace period       →  restore to 'internal' if owned
         Sensor recovery during active control        →  set back to 'external'
+
+        A device that has fallen back by itself still has the external source selected:
+        the next value (see _external_refresh_due) brings it back, not a new selection.
 
         Ownership: ThermoSmart only restores to 'internal' when it was the one that
         last set the select to 'external'.  Manual changes are detected and ownership
@@ -1221,8 +1389,9 @@ class TRVControlMixin:
         ext_map: dict[str, str] = getattr(self, "_auto_ext_temp_map", {})
         now = self._now_local()
 
-        # Zone-wide sensor availability check
-        sensors_available = any(
+        # Zone-wide sensor availability check. Readings that were rejected as implausible are
+        # not written either, so they leave the device with a frozen value just the same.
+        sensors_available = recommendation.get("room_reference_available", True) and any(
             (st := self.hass.states.get(sid)) is not None
             and st.state not in ("unavailable", "unknown", "None")
             for sid in temp_sensors
@@ -1266,10 +1435,10 @@ class TRVControlMixin:
                 )
                 continue
 
-            options = select_state.attributes.get("options", [])
-            if "external" not in options:
+            source = read_source(self.hass, select_entity)
+            if source is None:
                 _LOGGER.debug(
-                    "ThermoSmart '%s': %s has no 'external' option – skipping",
+                    "ThermoSmart '%s': %s has no documented source options – skipping",
                     self.zone_name, select_entity,
                 )
                 continue
@@ -1284,23 +1453,22 @@ class TRVControlMixin:
                     )
                     continue
 
-            current_value = select_state.state
+            selected = source.is_external or source.fallen_back
             owned = self._temp_source_owned.get(select_entity)
 
             # Detect manual override: user changed a select we thought we owned
-            if owned and current_value != owned:
+            if owned and not selected:
                 _LOGGER.info(
                     "ThermoSmart '%s': %s changed to '%s' by user – abandoning ownership",
-                    self.zone_name, select_entity, current_value,
+                    self.zone_name, select_entity, source.state,
                 )
                 self._temp_source_owned.pop(select_entity, None)
                 owned = None
 
             # ── Observation / summer mode: restore if owned ──────────
             if not effectively_active:
-                if owned == "external" and current_value == "external":
-                    if "internal" in options:
-                        await self._set_temp_source(select_entity, "internal", climate_id)
+                if owned:
+                    await self._set_temp_source(select_entity, source.own, climate_id)
                     self._temp_source_owned.pop(select_entity, None)
                 continue
 
@@ -1315,14 +1483,13 @@ class TRVControlMixin:
                     )
                 elapsed = (now - self._sensor_unavail_since).total_seconds()
                 if elapsed >= TEMP_SOURCE_SENSOR_GRACE_SECONDS:
-                    if owned == "external" and current_value == "external":
-                        if "internal" in options:
-                            _LOGGER.warning(
-                                "ThermoSmart '%s': Grace period elapsed (%.0fs) – "
-                                "switching %s to internal",
-                                self.zone_name, elapsed, select_entity,
-                            )
-                            await self._set_temp_source(select_entity, "internal", climate_id)
+                    if owned:
+                        _LOGGER.warning(
+                            "ThermoSmart '%s': Grace period elapsed (%.0fs) – "
+                            "switching %s to internal",
+                            self.zone_name, elapsed, select_entity,
+                        )
+                        await self._set_temp_source(select_entity, source.own, climate_id)
                         self._temp_source_owned.pop(select_entity, None)
             else:
                 # Sensors back: clear grace period timer, set to external if needed
@@ -1333,12 +1500,12 @@ class TRVControlMixin:
                     )
                     self._sensor_unavail_since = None
 
-                if current_value != "external":
-                    await self._set_temp_source(select_entity, "external", climate_id)
-                    self._temp_source_owned[select_entity] = "external"
+                if not selected:
+                    self._temp_source_owned[select_entity] = source.external
+                    await self._set_temp_source(select_entity, source.external, climate_id)
 
     async def _set_temp_source(self, select_entity: str, option: str, climate_id: str) -> None:
-        """Write a temperature_sensor select option.
+        """Select a temperature source.
 
         Awaited (bounded): an unfinished switch to ``external`` must not be able to arrive
         after a handover has already returned the device to its own sensor."""
@@ -1349,64 +1516,38 @@ class TRVControlMixin:
         if is_dispatch_revoked(self):
             return
         try:
-            await async_device_command(
-                self, "select", "select_option",
-                {"entity_id": select_entity, "option": option})
+            await async_set_option(self, select_entity, option)
         except Exception as err:
             _LOGGER.warning("ThermoSmart '%s': temperature source %s → '%s' failed: %s",
                             self.zone_name, select_entity, option, err)
 
     async def _async_restore_temp_source(self) -> None:
-        """Restore all owned temperature_sensor selects to 'internal' on cleanup.
+        """Return every TRV whose source ThermoSmart selected to its own sensor on cleanup.
 
         Called at entry unload / zone remove.  Best-effort: logs and skips any
         entity that is unavailable or was already changed by the user.
         """
-        temp_source_map: dict[str, str] = getattr(self, "_auto_temp_source_map", {})
-        if not temp_source_map:
-            return
-
-        for climate_id, select_entity in temp_source_map.items():
-            if self._temp_source_owned.get(select_entity) != "external":
+        for select_entity in dict.fromkeys(self._auto_temp_source_map.values()):
+            if not self._temp_source_owned.get(select_entity):
                 continue
-
-            select_state = self.hass.states.get(select_entity)
-            if select_state is None or select_state.state in ("unavailable", "unknown"):
+            source: TemperatureSource | None = read_source(self.hass, select_entity)
+            if source is None or not (source.is_external or source.fallen_back):
                 _LOGGER.info(
-                    "ThermoSmart '%s': Cannot restore %s – entity unavailable, skipping",
+                    "ThermoSmart '%s': %s is unavailable or no longer external – not restored",
                     self.zone_name, select_entity,
                 )
                 continue
-
-            if select_state.state != "external":
-                _LOGGER.info(
-                    "ThermoSmart '%s': %s already at '%s' – skipping restore",
-                    self.zone_name, select_entity, select_state.state,
-                )
-                continue
-
-            options = select_state.attributes.get("options", [])
-            if "internal" not in options:
-                _LOGGER.debug(
-                    "ThermoSmart '%s': %s has no 'internal' option – cannot restore",
-                    self.zone_name, select_entity,
-                )
-                continue
-
             _LOGGER.info(
-                "ThermoSmart '%s': Restoring %s → internal (cleanup/unload)",
-                self.zone_name, select_entity,
+                "ThermoSmart '%s': Restoring %s → %s (cleanup/unload)",
+                self.zone_name, select_entity, source.own,
             )
             try:
-                await async_device_command(
-                    self, "select", "select_option",
-                    {"entity_id": select_entity, "option": "internal"},
-                    allow_during_shutdown=True,
-                )
+                await async_set_option(
+                    self, select_entity, source.own, allow_during_shutdown=True)
             except Exception as err:
                 _LOGGER.warning(
-                    "ThermoSmart '%s': Failed to restore %s to internal: %s",
-                    self.zone_name, select_entity, err,
+                    "ThermoSmart '%s': Failed to restore %s to %s: %s",
+                    self.zone_name, select_entity, source.own, err,
                 )
 
         self._temp_source_owned.clear()

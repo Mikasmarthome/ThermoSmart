@@ -56,7 +56,7 @@ class TestExternalTemperatureInputGating:
         coord.hass.services.async_call.assert_called_once_with(
             "number", "set_value",
             {"entity_id": _EXT_TEMP, "value": 21.3},
-            blocking=False,
+            blocking=True,
         )
 
     async def test_switching_active_control_off_stops_the_writes(self):

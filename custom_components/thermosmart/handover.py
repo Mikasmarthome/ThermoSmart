@@ -15,33 +15,44 @@ Contract
     reported as incomplete; there is no endless retry with Active Control off.
   * Switching Active Control on again supersedes a pending handover immediately.
   * A temperature source is returned to the device's own sensor first when ThermoSmart
-    set it, or when it demonstrably is the one supplying the external reading (that
-    reading would freeze). A source someone else supplies is not touched.
+    selected it. A source selected by the user is returned only if the user has declared
+    that ThermoSmart manages the source (``manage_temp_source``) AND ThermoSmart supplied
+    the reading AND nothing points to another supplier. A matching value alone proves
+    nothing: another supplier may send the same one. Otherwise the source is reported.
   * A directly controlled valve is returned to the device's automatic mode where the
     device documents one. A position is never invented: neither 0 nor 100 % is safe.
-  * What was changed on a select entity is remembered and put back when Active Control
-    is switched on again.
+  * What was changed on a select or switch entity is remembered and put back when Active
+    Control is switched on again.
+  * Unload and Home Assistant stop: a directly controlled valve goes back to its automatic
+    mode, because it would otherwise keep its opening for as long as nobody controls it.
+    Disabling or removing the zone also takes back a boosted setpoint, once.
   * An accepted service call is not a confirmation. Only the device's own report is.
   * A handover interrupted by a restart or reload is resumed with a new, equally bounded
-    budget (``handover_persist`` / ``handover_restore``, stored with the switch state).
+    budget (``handover_persist`` / ``handover_restore``, stored with the switch state). The
+    stored state is written to disk when a handover starts and ends, not only periodically.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from homeassistant.core import callback
+from homeassistant.helpers import restore_state
 from homeassistant.helpers.event import async_call_later
 
-from .const import CONF_WINDOW_OPEN_TEMP, TEMP_FROST_PROTECTION, WINDOW_OPEN_SETPOINT
+from .const import CONF_MANAGE_TEMP_SOURCE, CONF_WINDOW_OPEN_TEMP, TEMP_FROST_PROTECTION, WINDOW_OPEN_SETPOINT
 from .device_commands import (
     DeviceCommandPending, async_device_command, is_command_running, is_dispatch_revoked,
     is_shutting_down,
 )
+from .temperature_source import async_set_option, option_pair, read_source
 from .temperature_units import (
     finite_float, from_internal_temperature_c, to_internal_temperature_c,
 )
+from .trv_control import VALVE_MODE_OPTIONS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -70,28 +81,28 @@ SOURCE_FAILED = "temperature_source_failed"
 SOURCE_UNCONFIRMED = "temperature_source_unconfirmed"
 _RETRYABLE = (VALVE_FAILED, VALVE_UNCONFIRMED, SOURCE_FAILED, SOURCE_UNCONFIRMED)
 
-# Documented option pairs of temperature-source selects: (device's own sensor, external).
-SOURCE_OPTIONS = (
-    ("internal", "external"),                      # ZHA / earlier converters
-    ("local_temperature", "remote_temperature"),   # Zigbee2MQTT (SONOFF TRVZB)
-)
-# Reported while a device has already fallen back to its own sensor.
-_SOURCE_FALLBACK = "remote_source_offline"
-# Documented direct-valve mode selects: (automatic, manual valve control).
-VALVE_MODE_OPTIONS = (("2", "1"),)                 # Eurotronic SPZB0001 ``trv_mode``
-
-# How far a device may round an external temperature written to it.
-_SUPPLY_ECHO_TOLERANCE_C = 0.5
+# How far the device's report may differ from the value written, beyond half its step.
+_SUPPLY_ECHO_MARGIN_C = 0.03
+# Evidence of another supplier is forgotten after this time without new evidence.
+_FOREIGN_MEMORY = timedelta(hours=24)
 # A restart may resume an interrupted handover this often.
 HANDOVER_MAX_RESUMES = 2
 
 
-def option_pair(options: Any, pairs: tuple) -> tuple[str, str] | None:
-    """The documented (own, external/manual) pair a select offers, else None."""
-    offered = set(options or ())
-    return next((p for p in pairs if offered.issuperset(p)), None)
-
 _FINAL = (CONFIRMED, NOT_CONTROLLED)
+
+
+async def async_lower_setpoints(hass: Any, setpoints: dict[str, float]) -> None:
+    """One command per device that ThermoSmart leaves for good (zone disabled or removed)."""
+    owner = SimpleNamespace(hass=hass)
+    results = await asyncio.gather(*[
+        async_device_command(owner, "climate", "set_temperature", {
+            "entity_id": entity, "temperature": from_internal_temperature_c(hass, value)})
+        for entity, value in setpoints.items()], return_exceptions=True)
+    for entity, result in zip(setpoints, results):
+        if isinstance(result, BaseException):
+            _LOGGER.warning("ThermoSmart: %s keeps a raised setpoint, please check it: %s",
+                            entity, result)
 
 
 class HandoverMixin:
@@ -101,14 +112,15 @@ class HandoverMixin:
         self._handover: dict[str, Any] | None = None
         self._handover_retry_cancel = None
         self._handover_notified = False
-        # Select entities changed by a handover: entity -> (option set, original option).
+        # Select and switch entities changed by a handover: entity -> (option set, original option).
         self._released_selects: dict[str, tuple[str, str]] = {}
         self._restore_attempts: dict[str, int] = {}
         # Last setpoint ISSUED per device, whatever became of the command: a failed or
         # timed-out command may still have reached the device (see device_commands).
         self._last_commanded_setpoints: dict[str, float] = {}
         # Evidence of who supplies a TRV's external temperature input, per TRV:
-        # {"value": last value written, "seen": the device's report of it, "foreign": bool}
+        # {"value": last value written, "before": older values its report may still show,
+        #  "seen": the device's report of it, "foreign": time another supplier was noticed}
         self._external_supply: dict[str, dict[str, Any]] = {}
 
     # ── Lifecycle ────────────────────────────────────────────────────
@@ -122,6 +134,18 @@ class HandoverMixin:
             "devices": {},
             "unresolved": [],
         }
+        self._save_handover_state()
+
+    def _save_handover_state(self) -> None:
+        """Write the restore states to disk now: a crash must not lose an open handover."""
+        async def _dump() -> None:
+            await asyncio.sleep(0)               # the switch entity shows its new state first
+            try:
+                await restore_state.async_get(self.hass).async_dump_states()
+            except Exception as err:             # the periodic dump remains
+                _LOGGER.debug("ThermoSmart '%s': handover state not saved early: %s",
+                              self.zone_name, err)
+        self.hass.async_create_task(_dump())
 
     def _supersede_handover(self) -> None:
         """Active Control is on again: regular control owns the devices."""
@@ -194,6 +218,7 @@ class HandoverMixin:
         else:
             h["status"] = "incomplete" if (open_devices or h["unresolved"]) else "completed"
             self._log_handover(h)
+            self._save_handover_state()
         recommendation["handover"] = self.handover_snapshot()
 
     def _handover_obsolete(self, h: dict) -> bool:
@@ -270,9 +295,7 @@ class HandoverMixin:
             # Remembered before the command: it may take effect even if it fails here.
             self._released_selects.setdefault(select_entity, (target, original))
             try:
-                await async_device_command(
-                    self, "select", "select_option",
-                    {"entity_id": select_entity, "option": target})
+                await async_set_option(self, select_entity, target)
                 rejected.discard(select_entity)
             except DeviceCommandPending:
                 h["attempts"][select_entity] = attempts
@@ -297,9 +320,8 @@ class HandoverMixin:
             return
         if supply is None and owned is None and not select_entity:
             return                                  # nothing external on this TRV
-        state = self.hass.states.get(select_entity) if select_entity else None
-        pair = option_pair(state.attributes.get("options"), SOURCE_OPTIONS) if state else None
-        if state is None or pair is None:
+        source = read_source(self.hass, select_entity)
+        if source is None:
             # Without a known switch the reading we supplied stays on the device.
             if supply is not None:
                 h["unresolved"].append(EXTERNAL_UNSUPPORTED)
@@ -308,17 +330,18 @@ class HandoverMixin:
             h["waiting"] = True                     # its report is not final yet
             h["unresolved"].append(SOURCE_UNCONFIRMED)
             return
-        own, external = pair
-        if state.state in (own, _SOURCE_FALLBACK):
+        own, external = source.own, source.external
+        if source.is_own or source.fallen_back:     # regulates on its own sensor
             self._temp_source_owned.pop(select_entity, None)
             return
-        if state.state in ("unavailable", "unknown"):
+        if not source.known:
             if supply is not None or owned is not None:
                 h["unresolved"].append(SOURCE_UNCONFIRMED)
             return
-        if state.state != external:
+        if not source.is_external:
             return                                  # some other documented mode: not ours
-        if owned is None and not self._supplies_external_temperature(entity_id):
+        if owned is None and not (self.zone_cfg.get(CONF_MANAGE_TEMP_SOURCE, False)
+                                  and self._supplies_external_temperature(entity_id)):
             h["unresolved"].append(EXTERNAL_UNCLEAR)
             return
         already = self._released_selects.get(select_entity)
@@ -357,24 +380,35 @@ class HandoverMixin:
 
     # ── Who supplies the external temperature? ───────────────────────
 
-    def _track_external_supply(self, entity_id: str, reported: float | None) -> None:
-        """Compare the device's report with what ThermoSmart wrote last.
+    def _track_external_supply(self, entity_id: str, reported: float | None,
+                               step: float | None = None) -> None:
+        """Compare the device's report with what ThermoSmart wrote.
 
-        The first report near the written value is its (possibly rounded) echo. Any later
-        change without a write of ours comes from somewhere else."""
+        Our value, rounded to the step of the entity, is the echo. Until it arrives the report
+        may still show an older value. Anything else was written by someone else."""
         supply = self._external_supply.get(entity_id)
         if supply is None or reported is None:
             return
-        if supply["seen"] is None:
-            if abs(reported - supply["value"]) <= _SUPPLY_ECHO_TOLERANCE_C:
-                supply["seen"] = reported
-        elif abs(reported - supply["seen"]) > 0.01:
-            supply["foreign"] = True
+        if supply["foreign"] is not None \
+                and not timedelta(0) <= self._clock.now_utc() - supply["foreign"] < _FOREIGN_MEMORY:
+            supply["foreign"] = None
+        echo = max(step or 0.0, 0.1) / 2 + _SUPPLY_ECHO_MARGIN_C
+        if abs(reported - supply["value"]) <= echo:
             supply["seen"] = reported
+            supply["before"] = []
+        elif not (supply["seen"] is None
+                  and any(abs(reported - old) <= echo for old in supply["before"])):
+            supply["foreign"] = self._clock.now_utc()
 
-    def _record_external_write(self, entity_id: str, value: float) -> None:
-        foreign = (self._external_supply.get(entity_id) or {}).get("foreign", False)
-        self._external_supply[entity_id] = {"value": value, "seen": None, "foreign": foreign}
+    def _record_external_write(self, entity_id: str, value: float,
+                               reported: float | None = None) -> None:
+        last = self._external_supply.get(entity_id)
+        before = [] if reported is None else [reported]
+        if last is not None:
+            before += [last["value"], *last["before"]]
+        self._external_supply[entity_id] = {
+            "value": value, "before": before[:3], "seen": None,
+            "foreign": last["foreign"] if last is not None else None}
 
     def _supplies_external_temperature(self, entity_id: str) -> bool:
         """True only when the reading on the device demonstrably is ThermoSmart's."""
@@ -383,9 +417,10 @@ class HandoverMixin:
             return False
         reported = to_internal_temperature_c(
             self.hass, state.state, unit=state.attributes.get("unit_of_measurement"))
-        self._track_external_supply(entity_id, reported)
+        self._track_external_supply(
+            entity_id, reported, finite_float(state.attributes.get("step")))
         supply = self._external_supply.get(entity_id)
-        return (supply is not None and not supply["foreign"]
+        return (supply is not None and supply["foreign"] is None
                 and supply["seen"] is not None and reported is not None)
 
     # ── Active Control on again ──────────────────────────────────────
@@ -405,9 +440,7 @@ class HandoverMixin:
                 continue
             self._restore_attempts[select_entity] = attempts + 1
             try:
-                await async_device_command(
-                    self, "select", "select_option",
-                    {"entity_id": select_entity, "option": original})
+                await async_set_option(self, select_entity, original)
             except Exception as err:
                 _LOGGER.warning("ThermoSmart '%s': %s could not be set back to '%s': %s",
                                 self.zone_name, select_entity, original, err)
@@ -418,18 +451,20 @@ class HandoverMixin:
         """What a later session needs to finish or undo a handover (stored with the switch)."""
         h = self._handover or {}
         return {
-            "version": 1,
+            "version": 2,
             "open": h.get("status") == "pending",
             "resumes": h.get("resumes", 0),
             "commanded": dict(self._last_commanded_setpoints),
             "released": {k: list(v) for k, v in self._released_selects.items()},
-            "supply": {k: dict(v) for k, v in self._external_supply.items()},
+            "supply": {k: {"value": v["value"], "seen": v["seen"],
+                           "foreign": v["foreign"].isoformat() if v["foreign"] else None}
+                       for k, v in self._external_supply.items()},
             "owned": dict(self._temp_source_owned),
         }
 
     def handover_restore(self, data: Any) -> None:
         """Take over a previous session's handover state. Malformed parts are ignored."""
-        if not isinstance(data, dict) or data.get("version") != 1:
+        if not isinstance(data, dict) or data.get("version") not in (1, 2):
             return
 
         def part(key: str) -> dict:
@@ -445,24 +480,84 @@ class HandoverMixin:
             if isinstance(value, (list, tuple)) and len(value) == 2 \
                     and all(isinstance(v, str) for v in value):
                 self._released_selects.setdefault(entity, (value[0], value[1]))
-        for entity, value in part("supply").items():
+        # Version 1 judged the supplier by a rule that accepted and rejected wrong reports.
+        for entity, value in part("supply").items() if data["version"] == 2 else ():
             if not isinstance(value, dict):
                 continue
             written, seen = finite_float(value.get("value")), finite_float(value.get("seen"))
+            foreign = value.get("foreign")
+            try:
+                foreign = None if foreign is None else datetime.fromisoformat(foreign)
+                if foreign is not None and foreign.tzinfo is None:
+                    raise ValueError("naive timestamp")
+            except (TypeError, ValueError):
+                foreign = self._clock.now_utc()
             if written is not None:
                 self._external_supply.setdefault(entity, {
-                    "value": written, "seen": seen, "foreign": value.get("foreign") is not False})
-        if self._active_control:
-            return
+                    "value": written, "before": [], "seen": seen, "foreign": foreign})
         for entity, value in part("owned").items():
             if isinstance(value, str):
                 self._temp_source_owned.setdefault(entity, value)
+        if self._active_control:
+            return
         resumes = data.get("resumes")
         resumes = resumes if isinstance(resumes, int) and not isinstance(resumes, bool) else 0
         if data.get("open") is True and self._handover is None and resumes < HANDOVER_MAX_RESUMES:
             _LOGGER.info("ThermoSmart '%s': resuming an interrupted handover", self.zone_name)
             self._begin_handover(resumes + 1)
             self._request_event_refresh()
+
+    # ── Leaving the devices ──────────────────────────────────────────
+
+    async def async_release_valves(self) -> None:
+        """Give directly controlled valves back to the device (unload, Home Assistant stop).
+
+        Remembered like a handover, so the next session puts the mode back."""
+        if not self._active_control:
+            return                                   # a handover already took care of it
+        async def _release(entity_id: str) -> None:
+            mode_entity = self._auto_valve_mode_map.get(entity_id)
+            state = self.hass.states.get(mode_entity) if mode_entity else None
+            pair = option_pair(state.attributes.get("options"), VALVE_MODE_OPTIONS) \
+                if state else None
+            if pair is None or state.state != pair[1]:
+                return
+            self._released_selects.setdefault(mode_entity, pair)
+            try:
+                await async_set_option(self, mode_entity, pair[0], allow_during_shutdown=True)
+            except Exception as err:
+                _LOGGER.warning("ThermoSmart '%s': valve of %s not released: %s",
+                                self.zone_name, entity_id, err)
+
+        await asyncio.gather(*map(_release, self.direct_valves()))
+
+    def direct_valves(self) -> list[str]:
+        return [e for e in self._auto_valve_map if self._direct_valve(e)]
+
+    def elevated_setpoints(self) -> dict[str, float]:
+        """Devices still holding a boosted setpoint of ours -> their ordinary setpoint.
+
+        Empty unless Active Control is on. A setpoint the user changed on the device is not
+        ours any more and is left alone."""
+        data = (self.data or {}).get("zone") or {}
+        target = self._handover_target(self.zone_cfg, data) if self._active_control else None
+        result: dict[str, float] = {}
+        if target is None:
+            return result
+        for entity_id in self.zone_cfg.get("climate_entities", []):
+            state = self.hass.states.get(entity_id) if entity_id else None
+            profile = self._device_profiles.get(entity_id)
+            if (state is None or state.state in ("unavailable", "unknown")
+                    or (profile is not None and not profile.is_active)
+                    or not self._supports_single_setpoint(entity_id, state)):
+                continue
+            ordinary = self.resolve_device_effective_setpoint(entity_id, state, target, profile)
+            reported = to_internal_temperature_c(self.hass, state.attributes.get("temperature"))
+            ours = self._last_commanded_setpoints.get(entity_id)
+            if (reported is not None and ours is not None and abs(reported - ours) <= 0.3
+                    and reported > ordinary + HANDOVER_TOLERANCE_C):
+                result[entity_id] = ordinary
+        return result
 
     # ── Retry and reporting ──────────────────────────────────────────
 

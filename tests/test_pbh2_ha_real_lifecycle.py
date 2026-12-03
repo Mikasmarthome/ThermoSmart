@@ -511,7 +511,7 @@ async def test_unload_during_dispatch_stops_the_remaining_commands(hass):
         valve.append(dict(service_call.data))
 
     hass.services.async_register("number", "set_value", set_value)
-    hass.states.async_set("number.valve_a", "3")
+    hass.states.async_set("number.valve_a", "3", {"min": 0, "max": 100, "step": 1})
     coordinator._auto_valve_map = {"climate.trv_a": "number.valve_a"}
     await coordinator.async_refresh()
     await hass.async_block_till_done()
@@ -777,7 +777,7 @@ async def test_failed_setup_leaves_no_listeners(hass, monkeypatch):
 
 def _stop_listeners(hass) -> int:
     return sum(
-        "_async_flush_learning_on_stop" in repr(job)
+        "_listen_stop" in repr(job)              # Learning flush and valve release
         for job in hass.bus._listeners.get(EVENT_HOMEASSISTANT_STOP, []))
 
 
@@ -785,15 +785,15 @@ def _runtime_keys(hass_storage):
     return [k for k in hass_storage if _RUNTIME_KEY.match(k)]
 
 
-async def test_one_stop_listener_per_runtime_and_none_after_unload(hass, caplog):
+async def test_stop_listeners_once_per_runtime_and_none_after_unload(hass, caplog):
     (trv,) = await add_trvs(hass, "trv_a")
     entry = zone_entry(hass, "a")
     await setup_entry(hass, entry)
-    assert _stop_listeners(hass) == 1
+    assert _stop_listeners(hass) == 2
     for _ in range(3):
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
-        assert _stop_listeners(hass) == 1
+        assert _stop_listeners(hass) == 2
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert _stop_listeners(hass) == 0
 

@@ -17,6 +17,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .handover import HandoverMixin
+from .temperature_source import read_source
 from .temperature_units import (
     finite_float,
     is_plausible_temperature_c,
@@ -277,6 +278,9 @@ class ThermoSmartCoordinator(
         self._auto_valve_map: dict[str, str] = {}
         self._auto_temp_source_map: dict[str, str] = {}
         self._auto_valve_mode_map: dict[str, str] = {}
+        self._valve_manual: set[str] = set()         # TRVs last seen in manual valve mode
+        self._calibration_check: dict[str, dict] = {}
+        self._external_sent_at: dict[str, datetime] = {}
         self._trv_offline: set[str] = set()
         # Per-entity consecutive setpoint-dispatch-failure counter (Device
         # Compatibility P1) — reset to 0 on any successful dispatch for that
@@ -1221,7 +1225,7 @@ class ThermoSmartCoordinator(
                     duty_cycle = 0.0
 
                 has_valve = any(
-                    self._auto_valve_map.get(eid)
+                    self._direct_valve(eid)
                     for eid in cfg.get("climate_entities", [])
                 )
 
@@ -1352,7 +1356,7 @@ class ThermoSmartCoordinator(
                 _climate_eids = [e for e in cfg.get("climate_entities", []) if e]
                 _has_valve_ctrl = has_valve
                 _has_setpoint_ctrl = any(
-                    not self._auto_valve_map.get(eid) for eid in _climate_eids)
+                    not self._direct_valve(eid) for eid in _climate_eids)
                 recommendation["zone_control_type"] = (
                     "mixed" if (_has_valve_ctrl and _has_setpoint_ctrl) else
                     "direct_valve" if _has_valve_ctrl else
@@ -1924,7 +1928,7 @@ class ThermoSmartCoordinator(
 
     def _all_trvs_valve_controlled(self, cfg: dict) -> bool:
         trvs = [e for e in cfg.get("climate_entities", []) if e]
-        return bool(trvs) and all(self._auto_valve_map.get(e) for e in trvs)
+        return bool(trvs) and all(self._direct_valve(e) for e in trvs)
 
     def _obsolete_cycle_result(self, weather_data: dict, recommendation: dict, presence) -> dict:
         """Result of a cycle whose decision became obsolete: display data only."""
@@ -2886,6 +2890,11 @@ class ThermoSmartCoordinator(
             seen.add(eid)
             state = self.hass.states.get(eid)
             if state and state.state not in ("unknown", "unavailable"):
+                if eid in self._external_supply:
+                    # Regulating on the value we supplied, the TRV only repeats that value.
+                    source = read_source(self.hass, self._auto_temp_source_map.get(eid))
+                    if source is not None and source.is_external:
+                        continue
                 trv_t = state.attributes.get("current_temperature")
                 c = to_internal_temperature_c(self.hass, trv_t)
                 if c is None:

@@ -131,7 +131,7 @@ Real-world tested with active ThermoSmart control:
 
 | Device | Protocol | Notes |
 |---|---|---|
-| SONOFF TRVZB | Zigbee (Z2M) | Fully tested — external temperature, valve control, motor-protection |
+| SONOFF TRVZB | Zigbee (Z2M) | Setpoint control and external room temperature |
 | Eve Thermo (SEA80x) | HomeKit | Fully tested — observation mode, read-only valve sensor |
 
 **Using a different TRV?** Open a [GitHub Discussion](https://github.com/Mikasmarthome/ThermoSmart/discussions) with your device model and protocol — real-world feedback is the fastest path to a dedicated profile.
@@ -142,9 +142,9 @@ These devices have a named profile with device-specific handling applied automat
 
 | Device | Protocol | Profile-specific behavior |
 |---|---|---|
-| SONOFF TRVZB | Zigbee (Z2M) | `valve_opening_degree` treated as max-opening limit (not written). While Active Control is on, the room temperature is pushed to `external_temperature_input` for improved TRV-internal accuracy. Motor-protection on valve close. HVAC watchdog active. |
-| Eurotronic Spirit | Zigbee (Z2M / ZHA) | HVAC mode written to `heat` before each setpoint — required for the TRV to accept external setpoints reliably. |
-| Eurotronic SPZB0001 | Zigbee (Z2M / ZHA) | Same HVAC-first setpoint workflow as Eurotronic Spirit. |
+| SONOFF TRVZB | Zigbee (Z2M / ZHA) | Controlled by its setpoint. `valve_opening_degree` is a maximum-opening limit and is not written. While Active Control is on, the room temperature is pushed to the external temperature input, and repeated every 30 minutes while the TRV uses it, because the TRV returns to its own sensor when no values arrive. The source selection is supported for Zigbee2MQTT (`temperature_sensor_select`) and ZHA (`external_temperature_sensor`). HVAC watchdog active. |
+| Eurotronic Spirit | Zigbee (Z2M / ZHA) | The normal HVAC mode is written before each setpoint where needed: `auto` if the integration offers it, otherwise `heat`. |
+| Eurotronic SPZB0001 | Zigbee (Z2M / ZHA) | Same workflow. In Zigbee2MQTT `heat` is the boost function of the device, so ThermoSmart uses `auto`. Direct valve control only while you have set `trv_mode` to `1` (see FAQ). |
 | Avatto ME167 | Zigbee (Z2M) | Calibration offset sign is inverted to match this device's firmware convention. |
 | Eve Thermo (HomeKit / SEA80x) | HomeKit | Valve position exposed as read-only sensor — ThermoSmart reads it for learning but does not write to it. External temperature, temperature source select, and calibration writes are disabled. |
 | Beca BHT-002 | Zigbee (Z2M) | Calibration plausibility limit tightened to ±3 °C to account for known firmware offset behaviour on some revisions. |
@@ -186,17 +186,17 @@ Any `climate` entity supporting `set_temperature` that does not match a named pr
 
 | Protocol | Obs. Mode | Active Control | Direct Valve | Auto-Calibration |
 |---|---|---|---|---|
-| **Zigbee2MQTT** | ✅ | ✅ | ✅ auto-detected¹ | ✅ auto-detected¹ |
-| **ZHA** | ✅ | ✅ setpoint boost | ⚠️ device-dependent | ⚠️ device-dependent |
+| **Zigbee2MQTT** | ✅ | ✅ | ⚠️ Eurotronic SPZB0001 only¹ | ✅ auto-detected¹ |
+| **ZHA** | ✅ | ✅ setpoint boost | ❌ | ⚠️ device-dependent |
 | **Z-Wave JS** | ✅ | ✅ setpoint boost | ❌ | ⚠️ rarely exposed |
 | **Matter** | ✅ | ✅ setpoint boost | ❌ | ❌ |
-| **Homematic IP** (local) | ✅ | ✅ setpoint boost | ⚠️ `level` pattern, untested | ⚠️ `temperature_offset` |
+| **Homematic IP** (local) | ✅ | ✅ setpoint boost | ❌ | ⚠️ `temperature_offset` |
 | **Fritz!DECT / Bosch** | ✅ | ✅ setpoint boost | ❌ | ❌ |
 | **Tado / Netatmo** | ⚠️ | ⚠️ not recommended | ❌ | ❌ |
 
 ¹ Auto-detection finds a matching entity and writes values to it — it does not guarantee physical function on every device.
 
-**Direct valve control** auto-detects writable `number` entities matching: `pi_heating_demand`, `valve_position`, `heating_demand`, or `level`. Note: `valve_opening_degree` (used on some devices as a max-opening limit, not a live position) is intentionally excluded and not written by ThermoSmart.
+**Direct valve control** needs a valve position entity with a known range *and* a documented way to give the valve back to the TRV on the same device. Today that is only the Eurotronic SPZB0001 in Zigbee2MQTT. Entities such as `level`, `pi_heating_demand` or `heating_demand` are not written: their meaning differs between devices and nothing tells how the TRV takes over again. `valve_opening_degree` is a maximum-opening limit, not a position, and is not written either.
 
 **Setpoint boost** converts TPI duty-cycle to `setpoint = target + duty% × 8 °C` via `climate.set_temperature`. Works on all devices; less precise than direct valve control.
 
@@ -249,10 +249,10 @@ Active Control OFF: ThermoSmart monitors and shows its recommendation, but does 
 
 ThermoSmart drives many TRVs with a temporarily raised setpoint. When you switch Active Control off, it replaces that once by the normal target temperature (or the window / frost temperature while one of those applies), so the TRV is not left heating at full power. It only ever lowers a setpoint, tries at most three times per TRV, and then sends nothing more. If a device could not be returned to normal operation you get a notification. Two cases always need your attention:
 
-- **Directly controlled valves** (see *Which TRVs use direct valve control?*) are returned to the TRV's automatic mode where the device documents one (Eurotronic SPZB0001 `trv_mode`). On other devices they keep their last opening, because no position is safe for every device. Return the valve to its own control.
-- **External room temperature:** ThermoSmart stops updating it, so a TRV regulating on it would use a frozen reading. If ThermoSmart supplied the reading, it switches the TRV to its own sensor — also when you selected the external source yourself — and restores your setting when you switch Active Control on again. A reading supplied by something else is not touched.
+- **Directly controlled valves** (see *Which TRVs use direct valve control?*) are returned to the automatic mode of the TRV and back again when you switch Active Control on. If the TRV does not confirm that, return the valve to its own control.
+- **External room temperature:** ThermoSmart stops updating it, so a TRV regulating on it would use a frozen reading. ThermoSmart switches the TRV to its own sensor if it selected the external source itself, or if you enabled *Automatically use external room temperature* and nothing else supplies the reading. Otherwise it leaves the source alone and tells you, because it cannot know whether something else supplies the same value.
 
-A handover interrupted by a restart or reload is continued afterwards. Unloading, reloading or removing a zone, and stopping Home Assistant, do not trigger this handover. Switch Active Control off first if you want to stop using ThermoSmart.
+A handover interrupted by a restart or reload is continued afterwards. Removing or disabling a zone while Active Control is on also takes back a raised setpoint, once. Reloading a zone and stopping Home Assistant do not, because ThermoSmart takes over again. A directly controlled valve is given back to the TRV in all of these cases. If Home Assistant crashes or stays off, a TRV keeps its last setpoint or valve opening until ThermoSmart or you change it.
 
 One more thing is restored, never newly changed: if you enabled *Automatically use external room temperature* and ThermoSmart itself switched a TRV's temperature source to `external` while Active Control was on, it switches that TRV back to `internal` when Active Control is turned off, in summer mode, or when the zone is unloaded. Apart from the handover described above, a temperature source ThermoSmart did not set itself is never touched.
 
@@ -278,16 +278,9 @@ ThermoSmart averages the remaining sensors. Temperature decisions pause only if 
 Learning data is stored locally under Home Assistant's `/config/.storage/` directory. For debugging or support, download ThermoSmart's diagnostics (see below) instead of sharing raw storage files. Do not share or manually edit files under `/config/.storage` unless specifically asked by a maintainer.
 
 **Which TRVs use direct valve control?**  
-ThermoSmart auto-detects a direct-valve entity on each TRV device and writes the TPI duty-cycle (0–100%) to it when one is found. Recognised patterns:
+Currently the Eurotronic SPZB0001 in Zigbee2MQTT, and only while its `trv_mode` is set to `1` (manual). You decide this on the device: ThermoSmart does not switch a TRV into this mode by itself, because a manually controlled valve keeps its opening if Home Assistant fails. In mode `2` (default) the TRV is controlled by its setpoint. The opening is scaled to the range of the entity (0–255). This follows the Zigbee2MQTT documentation and has not been confirmed on a real device yet.
 
-| Pattern | Example devices |
-|---|---|
-| `valve_position` | Eurotronic Spirit (SPZB0001) |
-| `pi_heating_demand` | Tuya TS0601_3/5, some Danfoss |
-| `heating_demand` | Alternative name for the above |
-| `level` | Homematic IP (hahomematic, 0.0–1.0 scaled) |
-
-TRVs without a recognised pattern — including **SONOFF TRVZB** — are controlled via setpoint boost (`climate.set_temperature`). On SONOFF TRVZB, ThermoSmart additionally writes the room temperature to `external_temperature_input` while Active Control is on, which feeds the TRV's own internal controller for better accuracy (re-sent only when the room temperature changes by at least 0.3 °C, to avoid needless TRV writes). `valve_opening_degree` is intentionally not written: on this device it configures a maximum-opening limit, not the live valve position.
+All other TRVs — including **SONOFF TRVZB** — are controlled via setpoint boost (`climate.set_temperature`). On SONOFF TRVZB, ThermoSmart additionally writes the room temperature to `external_temperature_input` while Active Control is on, which feeds the TRV's own internal controller for better accuracy (sent when the room temperature changes by at least 0.3 °C, and every 30 minutes while the TRV uses it and your room sensor keeps reporting). `valve_opening_degree` is intentionally not written: on this device it configures a maximum-opening limit, not the live valve position.
 
 **SONOFF TRVZB via Zigbee2MQTT — `heat` vs `auto` mode and internal weekly schedule**  
 Zigbee2MQTT exposes two HVAC modes on the SONOFF TRVZB:

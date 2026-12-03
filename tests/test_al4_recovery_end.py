@@ -85,6 +85,16 @@ def test_a_small_deficit_while_holding_gets_a_quarter_of_an_hour():
     assert c(20.5) is None, "falling"
 
 
+def test_patience_is_for_a_small_deficit_only():
+    c = Coast()
+    assert c(21.0) is None and c(20.3) is None
+
+
+def test_patience_starts_anew_once_the_room_was_back():
+    c = Coast()
+    assert [c(r) for r in (21.0, 20.65, 20.9, 20.9, 20.9, 20.65)] == [None, 21.0, None, None, None, 21.0]
+
+
 def test_the_way_up_gets_no_patience():
     c = Coast()
     assert [c(r) for r in (18.0, 20.3, 20.5, 20.65)] == [None] * 4
@@ -98,6 +108,11 @@ def test_a_new_target_starts_afresh():
     assert c(20.5) is None
     c.target = 18.0
     assert c(20.5) is None
+    c = Coast()
+    c(20.6, 1.2)
+    assert c(20.8) == 21.0
+    c.target = 21.3
+    assert c(20.8) is None, "the rest belonged to the old target"
 
 
 def test_a_clock_going_backwards_ends_the_rest():
@@ -153,11 +168,13 @@ async def test_without_a_usable_lead_the_command_is_exactly_the_deterministic_on
         m.devices = "something"
     plain = world(room=19.0)                                       # no Learning at all
     plain.c.set_active_control(True)
-    for room in (19.0, 19.2, 19.4, 19.6, 19.8, 20.0, 20.2, 20.4, 20.6, 21.0, 20.8, 20.65, 20.65, 20.6):
+    for room in (19.0, 19.2, 19.4, 19.6, 19.8, 20.0, 20.2, 20.4, 20.6, 21.0, 21.0, 21.0, 20.8, 20.6, 20.6, 20.6,
+                 20.55, 20.55):
         w.states[T][0] = plain.states[T][0] = str(room)
         z, expected = await w.cycle(), await plain.cycle()
         assert z["trv_setpoint"] == expected["trv_setpoint"] and w.sp() == plain.sp()
         assert z["tpi_duty_cycle"] == expected["tpi_duty_cycle"]
+        assert z["trv_setpoint"] > 23 or room > 20.6, "raised at once, as ever"
         assert "tpi_anticipation_c" not in z
 
 

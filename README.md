@@ -200,6 +200,10 @@ Any `climate` entity supporting `set_temperature` that does not match a named pr
 
 **Setpoint boost** converts TPI duty-cycle to `setpoint = target + duty% × 8 °C` via `climate.set_temperature`. Works on all devices; less precise than direct valve control.
 
+**Adaptive setpoint** (Learning and Active Control both on): a TRV does not expose how it turns a setpoint into heat, and every model does it differently. ThermoSmart first measures for at least three complete days how well the normal controller does in this room: temperature error, overshoot and number of commands. Then it learns two values from the room temperature, the setpoint offset this room and TRV need to hold the target, and how early heating has to end because the radiator is still warm, and applies them in small steps. If the result is worse or not clearly better than what was measured before, or takes too many commands, it returns to the normal controller and tries again later. Rooms that are already regulated well are left alone. The setpoint on the TRV can then be up to 2 °C below or a few degrees above your target while the room is on target. With Learning off, everything learned is kept but not used.
+
+**Rooms with both kinds of TRVs:** directly controlled valves receive the opening, setpoint TRVs the setpoint. Both follow the same room target and the same learned values.
+
 ---
 
 ## Summer & Vacation Mode
@@ -261,12 +265,12 @@ ThermoSmart combines two independent switches:
 
 - **Learning enabled + Active Control off** — ThermoSmart only monitors. Learning is paused and resumes with Active Control; everything learned so far is kept.
 - **Learning disabled + Active Control on** — ThermoSmart controls deterministically using TPI, without any adaptive learning adjustments.
-- **Learning enabled + Active Control on** — ThermoSmart controls adaptively: the Learning runtime supplies the preheat timing and boost it has learned for the zone, falling back to deterministic defaults until there is enough evidence. On zones whose TRVs are all controlled by valve position it also learns how far the valve must stay open to hold the temperature and how early it has to close before the target. All other zones keep the deterministic TPI values.
+- **Learning enabled + Active Control on** — ThermoSmart controls adaptively: the Learning runtime supplies the preheat timing and boost it has learned for the zone, falling back to deterministic defaults until there is enough evidence. On zones whose TRVs are all controlled by valve position it also learns how far the valve must stay open to hold the temperature and how early it has to close before the target. Zones with setpoint TRVs learn the same for the setpoint (see *Adaptive setpoint* above); learned boost is not added on top of it.
 - **Both off** — ThermoSmart only monitors that zone.
 
 **Does ThermoSmart still use the outdoor temperature?**
 
-Yes. The proportional TPI gain is fixed. Only on zones with direct valve control the weight of the outdoor difference is learned within narrow limits; everywhere else it is the default. Outdoor temperature still influences heating effort through TPI's built-in outdoor term and shortens or lengthens pre-heating, and the separate weather-forecast suppression still trims heating when a warm day is coming. ThermoSmart no longer applies a hidden outdoor-dependent offset to your desired room temperature; the number written to a TRV can still be a temporary *boosted setpoint* (a control signal to drive the valve harder), which is distinct from the room temperature you asked for.
+Yes. The proportional TPI gain is fixed. The weight of the outdoor difference is learned within narrow limits where the adaptive valve or setpoint control is in use; everywhere else it is the default. Outdoor temperature still influences heating effort through TPI's built-in outdoor term and shortens or lengthens pre-heating, and the separate weather-forecast suppression still trims heating when a warm day is coming. ThermoSmart no longer applies a hidden outdoor-dependent offset to your desired room temperature; the number written to a TRV can still be a temporary *boosted setpoint* (a control signal to drive the valve harder), which is distinct from the room temperature you asked for.
 
 **How long until the learning algorithm is effective?**  
 Learning builds from active heating observations while Active Control is on. The `sensor.*_confidence` value (0–100%) is a calibrated combination of how much data has accumulated, how diverse and clean it is, and how well outcomes have been validated — not a simple observation count. It measures how mature and trustworthy the collected data is; it is **not** a percentage of energy saved, of optimization achieved, or of guaranteed comfort, and it does not mean every learned model is driving your heating (some models are observational or feed diagnostics only). Early on, built-in physical defaults carry more weight; as real heating cycles accumulate the learned pre-heating and boost increasingly inform control. How quickly this happens depends on how often your heating runs.

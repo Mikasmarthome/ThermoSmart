@@ -952,7 +952,7 @@ class TRVControlMixin:
             return stats
 
         trv_setpoint = recommendation.get("trv_setpoint", target)
-        tolerance = cfg.get("temp_tolerance", 0.5)
+        tolerance = recommendation.get("_setpoint_tolerance", cfg.get("temp_tolerance", 0.5))
         # H1-P1 (§5) boost-release intent: the controller is in the at-target
         # suppression regime (hysteresis-aware) and therefore commands no positive
         # boost this cycle. Any device setpoint still sitting above the device-resolved
@@ -981,7 +981,9 @@ class TRVControlMixin:
                 stats.record_excluded("unsupported")
                 continue
             effective_setpoint = self.resolve_device_effective_setpoint(
-                entity_id, state, trv_setpoint, _profile)
+                entity_id, state,
+                recommendation.get("_direct_valve_setpoint", trv_setpoint)
+                if self._direct_valve(entity_id) else trv_setpoint, _profile)
             current_setpoint = to_internal_temperature_c(self.hass, state.attributes.get("temperature"))
             if current_setpoint is not None:
                 # H1-P1 (§5) corrective-reduction override: while the controller is in

@@ -111,6 +111,9 @@ async def _zone_diagnostics(
             # Direct-valve zones only: parameters in use, their source and the last good ones.
             "valve_adaptation": ((coord.data or {}).get("zone") or {}).get("tpi_valve_adaptation")
             or {"status": "not_used"},
+            # Zones with setpoint TRVs: the same, plus the measured baseline it is judged by.
+            "setpoint_adaptation": ((coord.data or {}).get("zone") or {}).get("tpi_setpoint_adaptation")
+            or {"status": "not_used"},
             "handover": coord.handover_snapshot() or {"status": "none"},
             "current_mode": getattr(coord, "_mode", None),
             "confidence": round(

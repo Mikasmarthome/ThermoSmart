@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from custom_components.thermosmart.const import TPI_COEF_INT_DEFAULT as KP, TPI_VALVE_MIN_CHANGE_PCT
-from custom_components.thermosmart.learning.models import valve_tpi as vt
+from custom_components.thermosmart.learning.models import room_response as rr, valve_tpi as vt
 from custom_components.thermosmart.learning.models.valve_tpi import ValveSample, ValveTpiModel
 from custom_components.thermosmart.tpi import compute_tpi
 from tests.helpers_ha_runtime import FakeStore
@@ -113,7 +113,7 @@ def test_rise_is_in_kelvin_per_minute_and_lead_in_minutes():
     assert m.rise(f.t, 19.25) == pytest.approx(0.05, abs=1e-6)
     assert m.anticipation(f.t, 19.25, 20.0) == pytest.approx(1.0, abs=1e-6)
     assert m.anticipation(f.t, 19.25, 0.0) == 0.0
-    assert m.anticipation(f.t, 19.25, 60.0) == vt.ANTICIPATION_MAX_K
+    assert m.anticipation(f.t, 19.25, 60.0) == rr.ANTICIPATION_MAX_K
 
 
 def test_noise_quantisation_and_slow_rooms_cause_no_anticipation():
@@ -188,7 +188,7 @@ def test_coefficient_is_bounded():
     f.m.hold = 0.5
     assert f.m.parameters(f.t).hold == vt.HOLD_MAX, "whatever is stored, the controller gets at most this"
     f.m.lead = 500.0
-    assert f.m.parameters(f.t).lead_min <= vt.LEAD_MAX_MIN
+    assert f.m.parameters(f.t).lead_min <= rr.LEAD_MAX_MIN
 
 
 def test_few_windows_are_no_candidate():
@@ -199,7 +199,7 @@ def test_few_windows_are_no_candidate():
 
 
 def test_two_confirmations_are_not_enough():
-    t = vt._Trust()
+    t = rr._Trust()
     for d, expected in ((3, "unconfirmed"), (2, "unconfirmed"), (1, "")):
         t.confirm(T0 - timedelta(days=d))
         assert t.applicable(T0) == expected
@@ -315,7 +315,7 @@ def test_repeated_failures_suspend_the_adaptation_and_use_deterministic_values()
     f = mature(0.018, days=6)
     assert f.m.parameters(f.t).hold_source == "adaptive"
     pauses = []
-    for _ in range(vt.FAILURES_TO_SUSPEND):
+    for _ in range(rr.FAILURES_TO_SUSPEND):
         f.m.hold_trust.fail(f.t)
         pauses.append((f.m.hold_trust.pause_until - f.t).days)
     assert pauses == [3, 6, 30]
@@ -332,7 +332,7 @@ def test_anticipation_starts_only_after_several_overshooting_recoveries():
     f.recovery_day(0.8)
     assert f.m.lead == 0.0
     f.recovery_day(0.8)
-    assert 0 < f.m.lead <= vt.LEAD_MAX_STEP_MIN
+    assert 0 < f.m.lead <= rr.LEAD_MAX_STEP_MIN
     p = f.m.parameters(f.t)
     assert p.lead_source == "adaptive" and p.lead_min == f.m.lead
 
@@ -360,16 +360,16 @@ def test_anticipation_step_day_and_total_limits():
     last = 0.0
     for _ in range(20):
         f.recovery_day(2.0, rise=0.02)
-        assert f.m.lead - last <= vt.LEAD_MAX_STEP_MIN + 1e-9
+        assert f.m.lead - last <= rr.LEAD_MAX_STEP_MIN + 1e-9
         last = f.m.lead
-    assert f.m.lead == vt.LEAD_MAX_MIN
+    assert f.m.lead == rr.LEAD_MAX_MIN
     f = Feed()
     for _ in range(3):
         f.recovery_day(2.0, rise=0.02)
     start = f.m.lead
     for _ in range(3):
         f.recovery(2.0, rise=0.02)
-    assert f.m.lead - start <= vt.LEAD_MAX_DAY_MIN + 1e-9
+    assert f.m.lead - start <= rr.LEAD_MAX_DAY_MIN + 1e-9
 
 
 def test_undershoot_shortens_the_anticipation():

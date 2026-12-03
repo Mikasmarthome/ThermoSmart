@@ -162,6 +162,7 @@ class TestZoneEntryDiagnostics:
             "learning_enabled": True,
             "learning_effective": False,
             "valve_adaptation": {"status": "not_used"},
+            "setpoint_adaptation": {"status": "not_used"},
             "handover": {"status": "completed"},
             "current_mode": "auto",
             "confidence": 0.73,

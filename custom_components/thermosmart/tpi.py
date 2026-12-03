@@ -20,6 +20,8 @@ Koeffizienten nötig – alles läuft aus den eigenen Lerndaten.
 from __future__ import annotations
 
 import logging
+import math
+from datetime import datetime
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -83,6 +85,59 @@ def duty_to_setpoint(target: float, duty_pct: float, max_boost: float = 8.0) -> 
     boost = (duty_pct / 100.0) * max_boost
     setpoint = min(target + boost, target + max_boost, 28.0)
     return round(setpoint, 1)
+
+
+class AdaptiveSetpoint:
+    """Command to setpoint TRVs while the adaptive controller is in charge of the zone.
+
+    The law is documented in learning/models/setpoint_tpi.py. It leaves the fast regulation to
+    the device, so the command changes slowly; this class also decides when a new command is
+    worth sending. All temperatures in K / °C.
+    """
+
+    NEAR_GAIN = 1.5
+    FAR_GAIN = 3.0
+    FAR_FROM_K = 0.5
+    BELOW_K, ABOVE_K, MAXIMUM_C = 2.0, 8.0, 28.0
+    GRID_K, COARSE_GRID_K = 0.5, 1.0
+    # Keep the last command while the wish is this close to it (beyond half a step).
+    HYSTERESIS_K = 0.1
+    # One step up only this long after the last command. Down, two steps and a new target: at once.
+    RAISE_AFTER_S = 14 * 60
+    OVERHEAT_K = 0.3
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.command: float | None = None
+        self.recovering = False
+        self._target: float | None = None
+        self._changed: datetime | None = None
+
+    def next(self, now: datetime, *, target: float, room: float, offset: float,
+             anticipation: float, grid: float) -> float:
+        error = target - room
+        far = max(0.0, error - anticipation - self.FAR_FROM_K)
+        self.recovering = far > 0
+        wish = (target + offset + self.NEAR_GAIN * error - anticipation + self.FAR_GAIN * far)
+        wish = max(target - self.BELOW_K, min(wish, target + self.ABOVE_K, self.MAXIMUM_C))
+        # The grid is anchored at the target, so that a coarse grid can still hit it.
+        anchor = math.floor(target / self.GRID_K + 0.5) * self.GRID_K
+        value = round(anchor + math.floor((wish - anchor) / grid + 0.5) * grid, 2)
+        last, change = self.command, 0.0
+        if last is not None:
+            change = value - last
+            if abs(wish - last) < grid / 2 + self.HYSTERESIS_K:
+                change = 0.0
+            elif (0 < change < 2 * grid - 0.01 and target == self._target
+                    and room < target + self.OVERHEAT_K
+                    and (now - self._changed).total_seconds() < self.RAISE_AFTER_S):
+                change = 0.0
+        self._target = target
+        if last is None or abs(change) > 0.01:
+            self.command, self._changed = value, now
+        return self.command
 
 
 def estimate_coefficients(

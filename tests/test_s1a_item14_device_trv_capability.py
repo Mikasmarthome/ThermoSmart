@@ -650,13 +650,16 @@ class TestApplyTemperatureMultiTRV:
         assert not coord.hass.services.async_call.called
 
 
+_PERCENT = {"min": 0, "max": 100, "step": 1}
+
+
 # ── §6 _async_set_valve_percent ───────────────────────────────────────────────
 
 class TestAsyncSetValvePercent:
     def _coord_valve(self, *, valve_state: str = "50", fail: bool = False):
         coord = _coord_with_svc(fail=fail)
         coord._auto_valve_map = {"climate.trv": "number.valve"}
-        set_hass_states(coord, {"number.valve": make_state(valve_state)})
+        set_hass_states(coord, {"number.valve": make_state(valve_state, _PERCENT)})
         return coord
 
     async def test_success_calls_set_value_with_correct_duty(self):
@@ -688,14 +691,16 @@ class TestAsyncSetValvePercent:
         stats = await coord._async_set_valve_percent(_CFG_ONE, 75.0)
         assert not coord.hass.services.async_call.called
 
-    async def test_fractional_scale_for_level_entities(self):
-        """Entities with 'level' in their name use 0.0-1.0 range."""
+    @pytest.mark.parametrize(("low", "high", "step", "current", "written"), [
+        (0, 255, 1, "102", 191), (0, 1, 0.01, "0.5", 0.75), (0, 100, 5, "50", 75)])
+    async def test_duty_is_scaled_once_to_the_range_of_the_entity(
+            self, low, high, step, current, written):
         coord = _coord_with_svc()
-        coord._auto_valve_map = {"climate.trv": "number.valve_level"}
-        set_hass_states(coord, {"number.valve_level": make_state("0.5")})
+        coord._auto_valve_map = {"climate.trv": "number.valve"}
+        set_hass_states(coord, {"number.valve": make_state(current, {"min": low, "max": high, "step": step})})
         await coord._async_set_valve_percent(_CFG_ONE, 75.0)
         args = coord.hass.services.async_call.call_args
-        assert args[0][2]["value"] == pytest.approx(0.75)
+        assert args[0][2]["value"] == pytest.approx(written)
 
     async def test_service_failure_recorded_in_stats(self):
         coord = self._coord_valve(valve_state="50", fail=True)
@@ -717,7 +722,7 @@ class TestAsyncSetValvePercent:
     async def test_no_valve_map_entry_for_climate_entity_skips(self):
         coord = _coord_with_svc()
         coord._auto_valve_map = {"climate.other": "number.valve"}  # different key
-        set_hass_states(coord, {"number.valve": make_state("50")})
+        set_hass_states(coord, {"number.valve": make_state("50", _PERCENT)})
         stats = await coord._async_set_valve_percent(_CFG_ONE, 75.0)
         assert not coord.hass.services.async_call.called
 
@@ -730,8 +735,8 @@ class TestAsyncSetValvePercent:
         set_hass_states(
             coord,
             {
-                "number.valve1": make_state("50"),
-                "number.valve2": make_state("30"),
+                "number.valve1": make_state("50", _PERCENT),
+                "number.valve2": make_state("30", _PERCENT),
             },
         )
         stats = await coord._async_set_valve_percent(_CFG_TWO, 75.0)
@@ -800,7 +805,7 @@ class TestPerDeviceState:
         }
         set_hass_states(
             coord,
-            {"number.valve1": make_state("10"), "number.valve2": make_state("20")},
+            {"number.valve1": make_state("10", _PERCENT), "number.valve2": make_state("20", _PERCENT)},
         )
         stats = await coord._async_set_valve_percent(_CFG_TWO, 60.0)
         assert stats.targets_total == 2

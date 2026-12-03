@@ -297,6 +297,9 @@ class TestF4Calibration:
         assert coord._calibration_offsets[_CAL] == 0.0
 
 
+_RANGE = {"min": 0, "max": 100, "step": 1}
+
+
 def _valve_coord():
     coord = make_coordinator({"climate_entities": [_TRV]})
     coord._auto_valve_map = {_TRV: _VALVE}
@@ -309,7 +312,7 @@ class TestF4Valve:
     @pytest.mark.parametrize("duty", [float("nan"), float("inf"), float("-inf"), None])
     async def test_non_finite_duty_writes_nothing(self, duty):
         coord = _valve_coord()
-        set_hass_states(coord, {_VALVE: make_state("50")})
+        set_hass_states(coord, {_VALVE: make_state("50", _RANGE)})
         stats = await coord._async_set_valve_percent(coord.zone_cfg, duty)
         assert not coord.hass.services.async_call.called and stats.targets_total == 0
 
@@ -317,7 +320,7 @@ class TestF4Valve:
     @pytest.mark.parametrize("fb", ["nan", "inf", "-inf", "abc"])
     async def test_non_finite_valve_feedback_does_not_abort_and_still_writes(self, fb):
         coord = _valve_coord()
-        set_hass_states(coord, {_VALVE: make_state(fb)})
+        set_hass_states(coord, {_VALVE: make_state(fb, _RANGE)})
         stats = await coord._async_set_valve_percent(coord.zone_cfg, 40.0)
         assert stats.targets_total == 1
         assert coord.hass.services.async_call.call_args[0][2]["value"] == 40
@@ -325,7 +328,7 @@ class TestF4Valve:
     @pytest.mark.asyncio
     async def test_zero_duty_is_a_valid_command(self):
         coord = _valve_coord()
-        set_hass_states(coord, {_VALVE: make_state("30")})
+        set_hass_states(coord, {_VALVE: make_state("30", _RANGE)})
         stats = await coord._async_set_valve_percent(coord.zone_cfg, 0.0)
         assert stats.targets_total == 1
 

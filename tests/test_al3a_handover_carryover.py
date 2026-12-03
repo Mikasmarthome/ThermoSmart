@@ -32,8 +32,9 @@ def add_external(w, *, own="internal", ext="external", state=None, reading="15.0
 
 
 async def supplied(world, **kw):
-    """ThermoSmart has written the external reading and the device reports it."""
-    w = world(room=18.0)
+    """ThermoSmart has written the external reading and the device reports it. The user has
+    declared that ThermoSmart manages the source, but selected it on the device."""
+    w = world(room=18.0, cfg={"manage_temp_source": True})
     add_external(w, **kw)
     w.c.set_active_control(True)
     await w.cycle()
@@ -60,6 +61,16 @@ async def test_source_we_supply_goes_back_to_the_device_sensor_and_returns(world
     assert not w.c._released_selects
 
 
+async def test_matching_value_alone_is_no_proof_of_ownership(world):
+    w = await supplied(world)
+    w.c.entry.data = {**w.c.entry.data, "manage_temp_source": False}
+    w.c.set_active_control(False)
+    for _ in range(5):
+        await w.cycle(0)
+        assert not w.sent("select_option")
+    assert w.h()["unresolved"] == [ho.EXTERNAL_UNCLEAR]
+
+
 async def test_source_supplied_by_something_else_is_not_touched(world):
     w = await supplied(world)
     w.states[EXT][0] = "18.4"                    # changed without a write of ours
@@ -84,6 +95,7 @@ async def test_foreign_change_is_noticed_even_between_the_last_cycle_and_the_han
 async def test_rounded_echo_of_the_device_is_still_our_reading(world):
     w = world(room=18.3)
     add_external(w)
+    w.states[EXT][1]["step"] = 0.5
     w.c.set_active_control(True)
     await w.cycle()
     w.states[EXT][0] = "18.5"                    # device rounds to 0.5
@@ -163,8 +175,8 @@ async def test_user_choice_made_while_off_wins_over_restoring(world):
     assert not w.sent("select_option") and not w.c._released_selects
 
 
-async def test_restoring_the_source_is_bounded(world):
-    w = await supplied(world)
+async def test_restoring_the_valve_mode_is_bounded(world):
+    w = await valve_world(world)
     w.c.set_active_control(False)
     await w.cycle(0)
     w.c.set_active_control(True)
@@ -264,7 +276,7 @@ async def test_interrupted_handover_is_resumed_once_the_device_is_back(world):
     w.c.set_active_control(False)
     saved = w.c.handover_persist()
     assert saved["open"] and saved["commanded"][TRV] > 25
-    w2 = world(room=18.0)
+    w2 = world(room=18.0, cfg={"manage_temp_source": True})
     w2.states.update({k: [v[0], dict(v[1])] for k, v in w.states.items()})
     w2.states[TRV][0] = "unavailable"
     w2.c._auto_temp_source_map, w2.c._auto_ext_temp_map = {TRV: SRC}, {TRV: EXT}
@@ -293,21 +305,22 @@ async def test_resuming_is_bounded_and_needs_active_control_off(world):
             assert c.handover_persist()["resumes"] == int(resumes is not True and resumes) + 1
 
 
-async def test_original_source_survives_a_restart(world):
-    w = await supplied(world)
+async def test_original_valve_mode_survives_a_restart(world):
+    w = await valve_world(world)
     w.c.set_active_control(False)
     await w.cycle(0)
     await w.cycle(0)
     saved = w.c.handover_persist()
     assert not saved["open"]
     w2 = world(room=18.0)
-    add_external(w2, state="internal", reading="18.0")
+    w2.states[MODE] = ["2", {"options": ["1", "2"]}]
+    w2.c._auto_valve_mode_map = {TRV: MODE}
     w2.c.set_active_control(False)
     w2.c.handover_restore(saved)
     assert w2.h() is None
     w2.c.set_active_control(True)
     await w2.cycle()
-    assert w2.states[SRC][0] == "external"
+    assert w2.states[MODE][0] == "1"
 
 
 @pytest.mark.parametrize("bad", [None, [], {}, {"version": 2}, {"version": 1, "commanded": 5, "released": [1],
@@ -321,11 +334,21 @@ async def test_malformed_persisted_state_is_ignored(world, bad):
     assert not c._external_supply and not c._last_commanded_setpoints
 
 
-async def test_supplier_without_explicit_proof_after_restart_counts_as_foreign(world):
+async def test_unreadable_supplier_evidence_after_restart_counts_as_foreign(world):
+    for foreign in ("yesterday", True, "2026-01-01T00:00:00", 5):
+        c = world().c
+        c.set_active_control(False)
+        c.handover_restore({"version": 2, "supply": {
+            TRV: {"value": 18.0, "seen": 18.0, "foreign": foreign}}})
+        assert c._external_supply[TRV]["foreign"] is not None
+
+
+async def test_supplier_evidence_of_the_earlier_rule_is_not_taken_over(world):
     c = world().c
     c.set_active_control(False)
-    c.handover_restore({"version": 1, "supply": {TRV: {"value": 18.0, "seen": 18.0}}})
-    assert c._external_supply[TRV]["foreign"] is True
+    c.handover_restore({"version": 1, "commanded": {TRV: 25.0},
+                        "supply": {TRV: {"value": 18.0, "seen": 18.0, "foreign": False}}})
+    assert not c._external_supply and c._last_commanded_setpoints == {TRV: 25.0}
 
 
 async def test_observation_gap_boundary(world):

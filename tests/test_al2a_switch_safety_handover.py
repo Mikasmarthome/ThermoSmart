@@ -321,7 +321,7 @@ async def test_unchanged_switch_calls_do_not_obsolete_a_cycle(world):
 
 async def test_started_valve_move_is_completed_not_left_wider_open(world):
     w = world(room=20.5)
-    w.states[VALVE] = ["80", {}]
+    w.states[VALVE] = ["80", {"min": 0, "max": 100, "step": 1}]
     w.c._auto_valve_map = {TRV: VALVE}
     w.c.set_active_control(True)
 
@@ -559,7 +559,7 @@ async def test_unowned_external_temperature_is_reported_not_changed(world, sourc
 
 async def test_direct_valve_position_is_never_invented(world):
     w = world()
-    w.states[VALVE] = ["0", {}]
+    w.states[VALVE] = ["0", {"min": 0, "max": 100, "step": 1}]
     w.c._auto_valve_map = {TRV: VALVE}
     w.c.set_active_control(True)
     await w.cycle()

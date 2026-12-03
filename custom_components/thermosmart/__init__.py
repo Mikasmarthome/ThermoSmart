@@ -21,6 +21,7 @@ import logging
 import os
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
@@ -41,6 +42,7 @@ from .const import (
     CARD_ASSET_VERSION,
 )
 from .coordinator import ThermoSmartCoordinator
+from .handover import async_lower_setpoints
 from .weather_engine import WeatherEngine
 
 _LOGGER = logging.getLogger(__name__)
@@ -190,6 +192,28 @@ def _validate_sensors(hass: HomeAssistant, cfg: dict) -> None:
 # its own shutdown stages but not the unload of a single entry.
 LEARNING_UNLOAD_TIMEOUT_SECONDS: float = 30
 _UNFINISHED_UNLOADS = "unfinished_learning_unloads"
+_LEFT_ELEVATED = "left_elevated_setpoints"      # entry id -> {climate entity: ordinary setpoint}
+
+
+def _listen_stop(hass: HomeAssistant, handler):
+    """Run ``handler`` once when Home Assistant stops. Returns a safe unsubscribe."""
+    fired = False
+
+    async def _on_stop(event) -> None:
+        nonlocal fired
+        fired = True
+        await handler(event)
+
+    unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop)
+
+    @callback
+    def _remove() -> None:
+        # A one-time listener removes itself when it fires; removing it a
+        # second time makes Home Assistant log an error.
+        if not fired:
+            unsub()
+
+    return _remove
 
 
 async def _async_unload_learning(hass: HomeAssistant, entry_id: str, shadow) -> None:
@@ -282,6 +306,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_detect_device_entities()
     coordinator.setup_event_listeners()
     entry.async_on_unload(coordinator.cleanup_event_listeners)
+    hass.data[DOMAIN].get(_LEFT_ELEVATED, {}).pop(entry.entry_id, None)
+
+    async def _release_valves_on_stop(_event) -> None:
+        # Without Home Assistant a directly controlled valve would keep its opening.
+        if coordinator.direct_valves():
+            coordinator.async_begin_shutdown()
+            await coordinator.async_release_valves()
+
+    entry.async_on_unload(_listen_stop(hass, _release_valves_on_stop))
 
     entry_store: dict = {
         "coordinator": coordinator,
@@ -328,29 +361,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # unsubscribe via entry.async_on_unload removes the listener on unload/reload — so
         # there is no listener leak and no duplicate/conflicting save across reload or
         # between unload and shutdown. A single awaited flush bounds the shutdown delay.
-        from homeassistant.const import EVENT_HOMEASSISTANT_STOP
-
-        stop_fired = False
-
         async def _async_flush_learning_on_stop(_event) -> None:
-            nonlocal stop_fired
-            stop_fired = True
             try:
                 await learning_shadow.async_flush()
             except Exception:  # shutdown flush is best-effort; never block HA stop
                 pass
 
-        unsub_stop = hass.bus.async_listen_once(
-            EVENT_HOMEASSISTANT_STOP, _async_flush_learning_on_stop)
-
-        @callback
-        def _remove_stop_listener() -> None:
-            # A one-time listener removes itself when it fires; removing it a
-            # second time makes Home Assistant log an error.
-            if not stop_fired:
-                unsub_stop()
-
-        entry.async_on_unload(_remove_stop_listener)
+        entry.async_on_unload(_listen_stop(hass, _async_flush_learning_on_stop))
         # NOTE: the flush/unload happens via the awaited call in async_unload_entry
         # (block-on-finish), never as a fire-and-forget task, so pending state is
         # guaranteed written by the time the unload completes.
@@ -381,9 +398,17 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if cfg.get("entry_type") != "system":
         entry_data = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         if coordinator := entry_data.get("coordinator"):
-            # From here on only the temperature-source restore may reach devices.
+            # From here on only what gives control back may reach devices.
+            elevated = coordinator.elevated_setpoints()
             coordinator.async_begin_shutdown()
             await coordinator._async_restore_temp_source()
+            await coordinator.async_release_valves()
+            # A reload takes over again at once. A zone that is disabled or removed does not
+            # come back, so its boosted setpoints are taken back (see async_remove_entry).
+            if entry.disabled_by is not None:
+                await async_lower_setpoints(hass, elevated)
+            else:
+                hass.data[DOMAIN].setdefault(_LEFT_ELEVATED, {})[entry.entry_id] = elevated
             # cancel any in-flight valve-maintenance task (guarded — must never
             # block unload, and a maintenance cycle must never outlive its entry)
             try:
@@ -463,6 +488,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """
     if entry.data.get("entry_type") == "system":
         return
+
+    elevated = hass.data.get(DOMAIN, {}).get(_LEFT_ELEVATED, {}).pop(entry.entry_id, None)
+    if elevated:
+        await async_lower_setpoints(hass, elevated)
 
     active_zone_ids = {
         e.entry_id

@@ -46,6 +46,11 @@ SONOFF_TRVZB = DeviceProfile(
     display_name="SONOFF TRVZB",
     valve_semantics=VALVE_MAX_LIMIT,
     quirk_entities=("external_temperature_input",),
+    # ZCL LocalTemperatureCalibration; other controllers treat the reading as corrected.
+    calibration_in_reading=True,
+    # The device returns to its own sensor when values stop coming. The vendor documents no
+    # interval; 30 min is what other controllers use, not a measured limit.
+    external_temp_refresh_seconds=1800.0,
 )
 
 TUYA_TS0601 = DeviceProfile(
@@ -85,6 +90,7 @@ AQARA_TRV = DeviceProfile(
 EUROTRONIC_SPIRIT = DeviceProfile(
     identifier="eurotronic_spirit",
     display_name="Eurotronic Spirit",
+    normal_mode_is_auto=True,
     setpoint_method=SETPOINT_HVAC_FIRST,
     hvac_mode_before_write="heat",
     setpoint_delay_seconds=0.5,
@@ -93,6 +99,10 @@ EUROTRONIC_SPIRIT = DeviceProfile(
 EUROTRONIC_SPZB0001 = DeviceProfile(
     identifier="eurotronic_spzb0001",
     display_name="Eurotronic SPZB0001",
+    # Zigbee2MQTT maps "heat" to the boost flag of the device. ZHA offers only "heat",
+    # which there is the normal mode.
+    normal_mode_is_auto=True,
+    calibration_in_reading=True,
     setpoint_method=SETPOINT_HVAC_FIRST,
     hvac_mode_before_write="heat",
     setpoint_delay_seconds=0.5,

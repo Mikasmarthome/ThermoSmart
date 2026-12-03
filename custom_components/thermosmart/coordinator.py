@@ -256,12 +256,6 @@ class ThermoSmartCoordinator(
         self._support_event_recommendation_only_active: bool = False
         self._support_event_last_trv_signature: tuple | None = None
         self._support_event_last_sent_setpoint: float | None = None
-        # Boost event dedupe: started/ended follow a boolean transition flag
-        # (like window/summer/manual above); blocked uses a small signature
-        # cache (reason only) since it can persist across many cycles while
-        # inactive, needing content-based dedup rather than a pure transition.
-        self._support_event_boost_active: bool = False
-        self._support_event_last_boost_signature: tuple | None = None
         # Room-temperature sensor dedupe: unavailable/restored follow a
         # boolean transition flag (True = last known state was available);
         # the fallback-in-use signal uses a small signature cache so it
@@ -361,7 +355,7 @@ class ThermoSmartCoordinator(
         self._last_effective_mode: str | None = None
 
         # Restore initialization barrier: set True the first time Active Control
-        # RestoreEntity calls its setter after restore.  Until then, boost is blocked.
+        # RestoreEntity calls its setter after restore.
         # Learning mode is read from config (not a RestoreEntity) → not in barrier.
         self._active_control_initialized: bool = False
 
@@ -973,9 +967,6 @@ class ThermoSmartCoordinator(
         if recommendation.get("preheat_status") in ("heating", "preheating"):
             dec_type = DecisionType.PREHEAT
             dtype_str = "preheat"
-        elif recommendation.get("learning_boost_adjusted"):
-            dec_type = DecisionType.BOOST
-            dtype_str = "boost"
         else:
             dec_type = DecisionType.NORMAL
             dtype_str = "normal"
@@ -1005,31 +996,16 @@ class ThermoSmartCoordinator(
         """
         try:
             from .learning.decision.contracts import LiveDecisionRecord
-            boost_applied = bool(recommendation.get("learning_boost_adjusted"))
-            baseline_sp = (
-                recommendation.get("tpi_baseline_setpoint")
-                if boost_applied
-                else recommendation.get("trv_setpoint")
-            )
+            setpoint = recommendation.get("trv_setpoint")
+            setpoint = float(setpoint) if setpoint is not None else None
             _tpi_diag = recommendation.get("tpi_coef_diag") or {}
             return LiveDecisionRecord(
                 decision_id=self._get_coord_decision_id(recommendation, ts=ts),
                 zone_id=self.zone_id,
                 ts=ts,
                 mode=mode_str,
-                baseline_setpoint_c=(float(baseline_sp) if baseline_sp is not None else None),
-                final_setpoint_c=(float(recommendation["trv_setpoint"])
-                                  if recommendation.get("trv_setpoint") is not None else None),
-                boost_applied=boost_applied,
-                boost_candidate_c=(float(recommendation["_boost_candidate_c"])
-                                   if recommendation.get("_boost_candidate_c") is not None
-                                   else None),
-                boost_applied_c=(float(recommendation["_boost_applied_c"])
-                                 if recommendation.get("_boost_applied_c") is not None
-                                 else None),
-                boost_rejected_reason=recommendation.get("_boost_rejection_reason"),
-                boost_evaluation_status=recommendation.get(
-                    "_boost_evaluation_status", "unknown"),
+                baseline_setpoint_c=setpoint,
+                final_setpoint_c=setpoint,
                 preheat_minutes=float(recommendation.get("preheat_minutes") or 0.0),
                 preheat_status=recommendation.get("preheat_status"),
                 heat_rate_c_per_h=_tpi_diag.get("heat_rate_c_per_h"),
@@ -1120,15 +1096,6 @@ class ThermoSmartCoordinator(
                 self._learning_mode_enabled(cfg), _active_control_on)
             recommendation["adaptation_mode"] = _adaptation_mode
             recommendation["learning_effective"] = _learning_mode_on
-
-            # B2b-bootstrap: pass zone-configured device prior to the boost model so
-            # it can run initial controlled trials before any adaptive evidence exists.
-            _bsp = cfg.get("boost_bootstrap_prior_c")
-            if _bsp is not None:
-                try:
-                    recommendation["boost_bootstrap_prior_c"] = float(_bsp)
-                except (TypeError, ValueError):
-                    pass
 
             # Use effective_target (weather-adjusted) for TPI/TRV calculations.
             # adjusted_target is only the display value.
@@ -1329,8 +1296,7 @@ class ThermoSmartCoordinator(
                     #     calibration/compensation is a separate mechanism (calibration
                     #     entity / resolve_device_effective_setpoint) and is untouched.
                     #   • This is the single dispatched-setpoint computation; no later
-                    #     stage re-inflates recommendation["trv_setpoint"] (boost_offset_c
-                    #     and applied_boost_offset_c are prediction/observability only).
+                    #     stage re-inflates recommendation["trv_setpoint"].
                     #
                     # H1-P1 near-target hysteresis: the suppression regime latches once
                     # the fast signal reaches target and only releases when it falls
@@ -1381,19 +1347,11 @@ class ThermoSmartCoordinator(
                             dispatch_duty = max(0.0, min(
                                 100.0, (trv_setpoint - tpi_room) / TPI_MAX_BOOST_CELSIUS * 100.0))
 
-                # H1-B1: expose the at-target suppression regime so the single boost
-                # authority (adjust_recommendation_safe) releases learned boost on the
-                # same fast-signal condition that caps TPI boost — preventing learned
-                # boost from re-inflating the setpoint past this cap. Hysteresis-aware.
+                # Lets the dispatch release an obsolete raised setpoint even within the
+                # configured tolerance (see _apply_temperature). Hysteresis-aware.
                 recommendation["_at_target_boost_hold"] = bool(self._boost_suppress_hold)
 
                 recommendation["trv_setpoint"] = trv_setpoint
-                # boost_offset_c / boost_factor: prediction semantics — set below from
-                # _boost_candidate_c (raw Learning proposal, pre-guard) after resolver runs.
-                # applied_boost_offset_c: confirmed dispatch truth — updated post-dispatch.
-                recommendation["boost_offset_c"] = 0.0
-                recommendation["boost_factor"] = 1.0
-                recommendation["applied_boost_offset_c"] = 0.0
                 # tpi_duty_cycle reflects the DISPATCHED duty for this zone: the fast
                 # signal for the setpoint-boost path, the baseline EMA signal for the
                 # direct-valve path (B2). _async_set_valve_percent reads this value.
@@ -1401,13 +1359,6 @@ class ThermoSmartCoordinator(
                 recommendation["tpi_coef_int"] = round(coef_int, 3)
                 recommendation["tpi_coef_ext"] = round(coef_ext, 5)
                 recommendation["tpi_valve_direct"] = has_valve
-                # Mixed-zone detection: a zone combining setpoint-TRVs and direct-valve-TRVs
-                # cannot safely receive a per-device boost split → boost blocked conservatively.
-                recommendation["zone_control_type"] = (
-                    "mixed" if (has_valve and _setpoint_trvs) else
-                    "direct_valve" if has_valve else
-                    "setpoint"
-                )
                 # Enrich tpi_coef_diag with duty-level trace for transition audit.
                 # duty_candidate: duty that would result from using candidate coef_int directly.
                 # duty_previous: duty from the previous cycle (for delta/stability verification).
@@ -1476,73 +1427,8 @@ class ThermoSmartCoordinator(
             # Must run after effective_summer is resolved so recommendation["is_summer"] is set.
             await self._async_manage_temp_source(cfg, recommendation)
 
-            # ── Learning Adaptive Boost Control ────────────────────────────
-            # resolve_adaptive_boost_control() is the single authority for real boost.
-            # Gate order: learning_mode_on → active_control_on
-            #   → mixed_zone_check → device_unavailable_check → readiness → inner gates.
-            # Runs BEFORE dispatch so the approved offset flows through device guards and
-            # the single setpoint dispatch path.  Never raises into heating.
-            _boost_result = None  # AdaptiveBoostControlResult | None; None = not evaluated this cycle
             if self.cycle_obsolete:
                 return self._obsolete_cycle_result(weather_data, recommendation, presence)
-            if self._learning_shadow is not None and not effective_summer:
-                # Pre-dispatch device availability: if any setpoint TRV is unavailable
-                # right now, block boost for this cycle to prevent partial dispatch.
-                # (Mixed/valve zones are caught by zone_control_type in the resolver.)
-                _setpoint_device_unavailable = False
-                if recommendation.get("zone_control_type") == "setpoint":
-                    for _eid in cfg.get("climate_entities", []):
-                        if not _eid:
-                            continue
-                        _dev_st = self.hass.states.get(_eid)
-                        if _dev_st is None or _dev_st.state in ("unavailable", "unknown"):
-                            _setpoint_device_unavailable = True
-                            break
-                recommendation["_setpoint_device_unavailable"] = _setpoint_device_unavailable
-                _restore_pending = not self._active_control_initialized
-                try:
-                    # PBH4 F2: this cycle's schedule-event identity must be known to the boost
-                    # authority BEFORE it decides (it used to lag one cycle behind observe_safe).
-                    _ev_now = self._next_comfort_event(cfg)
-                    self._learning_shadow.note_schedule_event_safe(
-                        _ev_now.astimezone(timezone.utc).isoformat() if _ev_now is not None else None)
-                except Exception:
-                    pass
-                try:
-                    _boost_result = self._learning_shadow.resolve_adaptive_boost_control(
-                        recommendation,
-                        # The resolver needs both switches (D1) and names the one that blocks.
-                        learning_mode_on=self._learning_mode_enabled(cfg),
-                        active_control_on=self._active_control,
-                        restore_pending=_restore_pending,
-                        boost_runtime_limit=TPI_MAX_BOOST_CELSIUS,
-                    )
-                except Exception:
-                    pass
-                # B2b-3c: authoritative three-state boost emission (runs every cycle);
-                # 0.0 (evaluated, no boost) is distinct from None (not evaluated).
-                try:
-                    self._learning_shadow.emit_boost_authority_status_safe(recommendation)
-                except Exception:
-                    pass
-                # boost_offset_c: raw Learning prediction (historical semantics, pre-guard).
-                # boost_factor: backward-compat multiplier derived from the same prediction.
-                # Neither is updated post-dispatch; applied_boost_offset_c carries dispatch truth.
-                _candidate_c = float(recommendation.get("_boost_candidate_c") or 0.0)
-                recommendation["boost_offset_c"] = round(_candidate_c, 3)
-                try:
-                    from custom_components.thermosmart.learning.models.boost import (
-                        boost_offset_c_to_compat_factor)
-                    recommendation["boost_factor"] = boost_offset_c_to_compat_factor(
-                        _candidate_c, TPI_MAX_BOOST_CELSIUS)
-                except Exception:
-                    recommendation["boost_factor"] = 1.0
-
-            # Learning Support Critical Events: observe the boost decision already
-            # made above (_boost_result, recommendation["learning_boost_adjusted"])
-            # — pure observation, no influence on boost timing, offset,
-            # cooldown, or lifecycle. See _maybe_record_boost_event().
-            self._maybe_record_boost_event(recommendation, _boost_result, effective_summer)
 
             # ── Authoritative Live Decision Record (Phase B1b) ────────────────────
             # Baseline record is always built from coordinator-owned data, regardless of
@@ -1608,13 +1494,10 @@ class ThermoSmartCoordinator(
                 return self._obsolete_cycle_result(weather_data, recommendation, presence)
 
             # ── Post-dispatch dispatch truth (before LiveDecisionRecord) ─────────────
-            # Compute dispatch status now so both the per-device applied truth and the
-            # LiveDecisionRecord completion can use the same authoritative values.
             _disp_attempted = self._active_control and not effective_summer
             _combined = _sp_stats.merge(_vv_stats) if _disp_attempted else _DispatchStats()
             _disp_status = _combined.status if _disp_attempted else "not_attempted"
             _eff_sps = _sp_stats.effective_setpoints
-            _any_device_boosted = False   # N1: set in the boost block below when applicable
 
             # Learning Support Critical Events: observe the TRV dispatch outcome
             # already decided above — pure observation, no influence on the
@@ -1622,139 +1505,11 @@ class ThermoSmartCoordinator(
             # logic. See _maybe_record_trv_dispatch_event().
             self._maybe_record_trv_dispatch_event(recommendation, _sp_stats, effective_summer)
 
-            # Per-device applied boost offset — the counterfactual post-dispatch
-            # effective offset is computed here into recommendation["applied_boost_offset_c"]
-            # and carried on the LiveDecisionRecord as dispatch_effective_boost_offset_c
-            # (the value adaptive learning consumes). NOTE: LDR.boost_applied_c is NOT
-            # updated below — it deliberately remains the PRE-dispatch APPROVED offset
-            # (three-state None/0.0/approved) used for the baseline UNKNOWN/APPLIED
-            # semantics and the export's approved_offset_c. The two are distinct and
-            # must not be conflated.
-            #
-            # Counterfactual formula (per device):
-            #   device_applied_i = effective_with_boost_i - effective_baseline_i
-            # Both sides run through the same per-device transform path (min-clamp,
-            # step-snap, re-clamp) — only the input differs (baseline vs baseline+boost).
-            # This correctly accounts for device-specific priors (min_temp), step
-            # quantization, and profile offsets without double service calls.
-            #
-            # Semantics:
-            #   fully_succeeded  → min(device_applied_i) across written devices ≥ 0
-            #                      (conservative zone truth; absorbs clamp/step reduction).
-            #   partial/failed   → 0.0 public; per-device offsets preserved for provenance.
-            #   not_attempted    → 0.0 (approved-but-not-dispatched must not appear as applied; lifecycle not touched).
-            #
-            # recommendation["_boost_per_device_applied_c"] (set in all three branches
-            # below) is internal provenance, not part of the public/exported
-            # diagnostics surface — no entity, export, or ha_integration.py code reads
-            # it. Its purpose is to let the private boost test suite verify the
-            # conservative-minimum derivation above (applied_boost_offset_c must never
-            # exceed any individual device's own offset) without duplicating this
-            # per-device counterfactual computation in test code.
-            if self._learning_shadow is not None and bool(recommendation.get("learning_boost_adjusted")):
-                _baseline_c = float(recommendation.get("tpi_baseline_setpoint") or 0.0)
-                _eff_by_eid = _sp_stats.effective_setpoints_by_entity
-
-                def _counterfactual_offsets(eff_by_eid: dict) -> list:
-                    """Compute per-device applied offset via counterfactual baseline resolution."""
-                    offsets = []
-                    for _eid, _eff_sp in eff_by_eid.items():
-                        _st = self.hass.states.get(_eid)
-                        if _st is None:
-                            # State unavailable post-dispatch: fall back to zone baseline.
-                            offsets.append(_eff_sp - _baseline_c)
-                            continue
-                        _prof = self._device_profiles.get(_eid)
-                        _eff_bl = self.resolve_device_effective_setpoint(
-                            _eid, _st, _baseline_c, _prof)
-                        offsets.append(_eff_sp - _eff_bl)
-                    return offsets
-
-                _held_by_eid = _sp_stats.held_setpoints_by_entity
-                # N1: authoritative "any device boosted" exposure signal — TRUE iff at
-                # least one SUCCESSFULLY-WRITTEN or currently-HELD device has a positive
-                # per-device effective offset above the zone baseline. Computed from the
-                # per-device counterfactual (same transform as applied_boost_offset_c)
-                # across the MERGED written+held devices and taking the MAX, so it is
-                # independent of the conservative MINIMUM used for the learning magnitude
-                # (which is 0.0 when any device sits at baseline). Failed/not-attempted
-                # writes are absent from effective_setpoints_by_entity, so they cannot
-                # count as confirmed exposure (commanded-and-successful or observed-held
-                # only).
-                _merged_for_exposure = {**_held_by_eid, **_eff_by_eid}
-                _any_device_boosted = any(
-                    o > 0.05 for o in _counterfactual_offsets(_merged_for_exposure))
-                if _disp_status == "fully_succeeded" and (_eff_by_eid or _held_by_eid):
-                    # M4: the conservative zone offset is the per-device MINIMUM across
-                    # ALL devices that carry the boost this cycle — both newly WRITTEN
-                    # devices (effective_setpoints_by_entity) AND devices already HOLDING
-                    # it (held_setpoints_by_entity, keyed by their ACTUAL observed
-                    # setpoint per M1). Ignoring held devices in a mixed zone would
-                    # overstate the applied offset when a held device sits below the
-                    # requested target. Written values take precedence on the (not
-                    # expected) chance an entity appears in both.
-                    _merged_eff = {**_held_by_eid, **_eff_by_eid}
-                    _dev_offsets = _counterfactual_offsets(_merged_eff)
-                    _real_applied = max(0.0, min(_dev_offsets))
-                    recommendation["_boost_applied_c"] = round(_real_applied, 4)
-                    recommendation["_boost_per_device_applied_c"] = [
-                        round(o, 4) for o in _dev_offsets]
-                    recommendation["applied_boost_offset_c"] = round(_real_applied, 3)
-                    # boost_offset_c (prediction) and boost_factor are not updated post-dispatch.
-                elif _disp_status == "already_satisfied" and _sp_stats.held_setpoints_by_entity:
-                    # D5a: every considered device already holds the requested
-                    # (boosted) setpoint within tolerance — so the boost offset IS
-                    # physically on the devices even though NO new service call was
-                    # issued this cycle. Report the real applied offset (same
-                    # conservative per-device counterfactual minimum as a successful
-                    # write), computed from the HELD effective setpoints. This fixes
-                    # the D5a defect where a held boost was reported as applied=0.0 /
-                    # "not attempted". The lifecycle is intentionally NOT invalidated
-                    # (the control state is correct), and this cycle does NOT become
-                    # outcome_eligible (no new actuation evidence; see LDR completion
-                    # and the EvidenceMaterializer's explicit already_satisfied branch).
-                    _dev_offsets = _counterfactual_offsets(_sp_stats.held_setpoints_by_entity)
-                    _real_applied = max(0.0, min(_dev_offsets))
-                    recommendation["_boost_applied_c"] = round(_real_applied, 4)
-                    recommendation["_boost_per_device_applied_c"] = [
-                        round(o, 4) for o in _dev_offsets]
-                    recommendation["applied_boost_offset_c"] = round(_real_applied, 3)
-                elif _disp_status == "not_attempted":
-                    # Dispatch path skipped entirely (summer mode / active-control exclusion):
-                    # approved-but-not-dispatched must not surface as applied truth.
-                    recommendation["_boost_applied_c"] = 0.0
-                    recommendation["applied_boost_offset_c"] = 0.0
-                    recommendation["_boost_per_device_applied_c"] = []
-                else:
-                    # Partial or failed dispatch: zero applied truth, preserve per-device data.
-                    if _eff_by_eid and _disp_status == "partially_succeeded":
-                        _dev_offsets = _counterfactual_offsets(_eff_by_eid)
-                        recommendation["_boost_per_device_applied_c"] = [
-                            round(o, 4) for o in _dev_offsets]
-                    recommendation["_boost_applied_c"] = 0.0
-                    recommendation["applied_boost_offset_c"] = 0.0
-                    # Hard-release lifecycle so next cycle re-evaluates from baseline.
-                    try:
-                        self._learning_shadow.invalidate_boost_after_failed_dispatch_safe(
-                            _disp_status)
-                    except Exception:
-                        pass
-                    # Learning Support Critical Events: observe the invalidation
-                    # just performed above — pure observation, no influence
-                    # on the lifecycle release itself.
-                    self._maybe_record_boost_invalidated_event()
-
             # ── Complete LiveDecisionRecord with dispatch truth ────────────────────
             if _live_dec_pre is not None:
                 _disp_path = (
                     ("direct_valve" if recommendation.get("tpi_valve_direct") else "setpoint")
                     if _disp_attempted else "none"
-                )
-                _outcome_elig = _disp_status == "fully_succeeded"
-                _outcome_rel = (
-                    "full" if _disp_status == "fully_succeeded" else
-                    "partial" if _disp_status == "partially_succeeded" else
-                    "none"
                 )
                 _eff_min = float(min(_eff_sps)) if _eff_sps else None
                 _eff_max = float(max(_eff_sps)) if _eff_sps else None
@@ -1768,9 +1523,8 @@ class ThermoSmartCoordinator(
                             if recommendation.get("trv_setpoint") is not None else None),
                         dispatch_effective_setpoint_min_c=_eff_min,
                         dispatch_effective_setpoint_max_c=_eff_max,
-                        dispatch_effective_setpoints=tuple(float(x) for x in _eff_sps),
                         dispatch_duty_pct=(float(duty) if _disp_path == "direct_valve" else None),
-                        dispatch_succeeded=_outcome_elig,
+                        dispatch_succeeded=_disp_status == "fully_succeeded",
                         dispatch_status=_disp_status,
                         dispatch_targets_total=_combined.targets_total,
                         dispatch_targets_succeeded=_combined.targets_succeeded,
@@ -1787,22 +1541,7 @@ class ThermoSmartCoordinator(
                         dispatch_targets_considered=_sp_stats.considered,
                         dispatch_targets_excluded=_sp_stats.targets_excluded,
                         dispatch_excluded_reasons=tuple(_sp_stats.excluded_reasons),
-                        # F1: POST-dispatch confirmed effective boost offset (the M4
-                        # counterfactual minimum across written AND held devices) — the
-                        # authoritative offset adaptive learning must use, distinct from
-                        # the pre-dispatch approved boost_applied_c. 0.0 for non-boost /
-                        # failed / partial / not-attempted cycles (see line ~980 init and
-                        # the post-dispatch branches above).
-                        dispatch_effective_boost_offset_c=recommendation.get("applied_boost_offset_c"),
-                        # F1: held devices' ACTUAL observed setpoints (no entity ids), so
-                        # the multi-TRV ambiguity check can include them.
-                        dispatch_held_effective_setpoints=tuple(
-                            float(v) for v in _sp_stats.held_setpoints_by_entity.values()),
-                        # N1: authoritative dispatch-supported exposure (see above).
-                        dispatch_any_device_boosted=_any_device_boosted,
                         dispatch_ts=_cycle_ts if _disp_attempted else None,
-                        outcome_eligible=_outcome_elig,
-                        outcome_reliability=_outcome_rel,
                     )
                 except Exception:
                     self._last_live_decision = None
@@ -1896,27 +1635,11 @@ class ThermoSmartCoordinator(
                     if _comfort_event is not None:
                         _sched_time = _comfort_event.astimezone(timezone.utc).isoformat()
                         _sched_temp = cfg.get("comfort_temp", 21.0)
-                    # B2b-4e: live per-device availability for the post-reach boost observer
-                    # (binding/entity -> available|unavailable|unknown). No entity ids leave
-                    # the learning runtime; they are hashed into anonymous slots internally.
-                    _dev_states: dict[str, str] = {}
-                    for _eid in cfg.get("climate_entities", []):
-                        if not _eid:
-                            continue
-                        _st = self.hass.states.get(_eid)
-                        if _st is None or _st.state == "unavailable":
-                            _dev_states[_eid] = "unavailable"
-                        elif _st.state == "unknown":
-                            _dev_states[_eid] = "unknown"
-                        else:
-                            _dev_states[_eid] = "available"
-                    recommendation["device_states"] = _dev_states
                     self._learning_shadow.observe_safe(
                         recommendation, weather=weather_data,
                         schedule_comfort_time_utc=_sched_time,
                         schedule_comfort_temperature_c=_sched_temp,
-                        heating_failure=self._heating_failure_since is not None,
-                        live_record=self._last_live_decision)
+                        heating_failure=self._heating_failure_since is not None)
                     _observed = dict(
                         target=recommendation.get("effective_target"),
                         room=recommendation.get("current_temp"),
@@ -2388,100 +2111,6 @@ class ThermoSmartCoordinator(
                 reason="repeated_dispatch_failure",
                 summary="TRV setpoint command failed repeatedly",
                 details={"consecutive_failures": DISPATCH_FAILURE_SUPPORT_EVENT_THRESHOLD},
-            )
-        except Exception:
-            pass  # event production is best-effort; must never affect the control cycle
-
-    def _maybe_record_boost_event(
-        self, recommendation: dict, boost_result, effective_summer: bool,
-    ) -> None:
-        """Record Support Critical Events observing the boost decision
-        already made this cycle by resolve_adaptive_boost_control() — pure
-        observation, never influences boost timing, offset, cooldown, or
-        lifecycle. ``boost_result`` is the read-only
-        ``AdaptiveBoostControlResult`` already returned by that resolver
-        (None when it was not invoked this cycle — summer mode or no Learning
-        shadow attached).
-
-        started/ended follow the SAME boolean-transition-flag pattern as the
-        window/summer/manual hold events (Increment 2): an event fires only
-        when ``_support_event_boost_active`` genuinely flips. blocked uses a
-        small (event_type, reason) signature cache instead, since a zone can
-        stay blocked for the SAME reason across many cycles (e.g. a
-        persistent cooldown) — that must record once, not once per cycle;
-        but a genuinely different reason must still be visible.
-
-        ``reason`` values come directly from ``boost_result.blocking_reason``
-        (the resolver's own typed BoostBlockReason / inner-gate rejection
-        string, e.g. "active_control_off", "window_open", "cooldown_active",
-        "device_unavailable") — never guessed or invented.
-        """
-        if self._learning_shadow is None:
-            return
-        try:
-            from .learning.support_event_schemas import SupportEventSeverity, SupportEventType
-
-            if boost_result is None:
-                # Resolver not invoked this cycle (summer mode, or shadow gone).
-                if self._support_event_boost_active:
-                    self._support_event_boost_active = False
-                    reason = "summer_mode" if effective_summer else "shadow_unavailable"
-                    self._record_support_hold_event(
-                        SupportEventType.BOOST_ENDED, SupportEventSeverity.INFO,
-                        reason=reason, summary="Boost ended", details={"active": False},
-                    )
-                return
-
-            boost_active_now = bool(recommendation.get("learning_boost_adjusted", False))
-
-            if boost_active_now and not self._support_event_boost_active:
-                details: dict = {"active": True}
-                try:
-                    details["offset"] = round(float(boost_result.approved_boost_offset_c), 3)
-                except (TypeError, ValueError):
-                    pass
-                self._record_support_hold_event(
-                    SupportEventType.BOOST_STARTED, SupportEventSeverity.INFO,
-                    reason="boost_started", summary="Boost started", details=details,
-                )
-            elif not boost_active_now and self._support_event_boost_active:
-                reason = str(boost_result.blocking_reason or "unknown")
-                self._record_support_hold_event(
-                    SupportEventType.BOOST_ENDED, SupportEventSeverity.INFO,
-                    reason=reason, summary="Boost ended", details={"active": False},
-                )
-            elif not boost_active_now and boost_result.blocking_reason:
-                reason = str(boost_result.blocking_reason)
-                signature = ("boost_blocked", reason)
-                if signature != self._support_event_last_boost_signature:
-                    self._support_event_last_boost_signature = signature
-                    self._record_support_hold_event(
-                        SupportEventType.BOOST_BLOCKED, SupportEventSeverity.INFO,
-                        reason=reason, summary="Boost blocked", details={"active": False},
-                    )
-
-            self._support_event_boost_active = boost_active_now
-        except Exception:
-            pass  # event production is best-effort; must never affect the control cycle
-
-    def _maybe_record_boost_invalidated_event(self) -> None:
-        """Record ONE boost_ended landmark when boost was hard-released this
-        cycle after a failed/partial TRV dispatch — pure observation, called
-        right after the EXISTING invalidate_boost_after_failed_dispatch_safe()
-        lifecycle call, never influencing it. A no-op if boost was not
-        already recorded as active this cycle (avoids a spurious "ended"
-        when there was nothing to end from an event-production perspective).
-        """
-        if self._learning_shadow is None or not self._support_event_boost_active:
-            return
-        try:
-            from .learning.support_event_schemas import SupportEventSeverity, SupportEventType
-            self._support_event_boost_active = False
-            self._record_support_hold_event(
-                SupportEventType.BOOST_ENDED, SupportEventSeverity.INFO,
-                reason="invalidated_after_failed_dispatch",
-                summary="Boost invalidated after failed dispatch",
-                details={"active": False},
             )
         except Exception:
             pass  # event production is best-effort; must never affect the control cycle

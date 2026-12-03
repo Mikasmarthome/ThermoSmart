@@ -125,7 +125,6 @@ async def test_manual_mode_chosen_by_the_user_enables_direct_control_with_full_r
     w = spzb(world)
     z = await w.cycle()
     assert w.states[VALVE][0] == "255" and z["tpi_valve_direct"] and w.sp() == 21.0
-    assert z["zone_control_type"] == "direct_valve"
 
 
 async def test_reported_position_is_compared_in_percent(world):

@@ -106,7 +106,7 @@ class ThermoSmartTargetTempSensor(_Base):
 
 
 class ThermoSmartTRVSetpointSensor(_Base):
-    """Actual setpoint sent to the TRV (including boost)."""
+    """Actual setpoint sent to the TRV (including the amount it is raised to request heat)."""
     _attr_entity_registry_enabled_default = True
     _attr_translation_key = "trv_setpoint"
 
@@ -132,9 +132,6 @@ class ThermoSmartTRVSetpointSensor(_Base):
         return {
             "target_temperature": target,
             "boost_delta": f"+{boost}°C" if boost > 0 else "0°C",
-            "boost_factor":           z.get("boost_factor", 1.0),           # compat: 1.0=neutral
-            "boost_offset_c":         z.get("boost_offset_c", 0.0),         # Learning raw prediction: 0.0=neutral
-            "applied_boost_offset_c": z.get("applied_boost_offset_c", 0.0), # confirmed dispatch truth
             "boost_active": boost > 0,
         }
 

@@ -41,7 +41,7 @@ class TestLearningSwitchControlsLearning:
 
     async def test_switch_state_selects_adaptive_or_deterministic_control(self):
         coord = make_dispatching_coordinator(
-            {"schedule_enabled": False, "boost_bootstrap_prior_c": 1.0}, indoor="19.5"
+            {"schedule_enabled": False}, indoor="19.5"
         )
         shadow = attach_shadow(coord, mode=LearningRuntimeMode.CONTROL, store=FakeStore())
         await shadow.async_setup()
@@ -49,13 +49,11 @@ class TestLearningSwitchControlsLearning:
         coord.set_learning_switch(True)
         on = (await coord._async_update_data())["zone"]
         assert on["adaptation_mode"] == "adaptive"
-        assert on["applied_boost_offset_c"] == 0.5
 
         coord.set_learning_switch(False)
         off = (await coord._async_update_data())["zone"]
         assert off["adaptation_mode"] == "deterministic"
         assert off["tpi_coef_source"] == "deterministic_baseline"
-        assert off["applied_boost_offset_c"] == 0.0
 
         coord.set_learning_switch(True)
         back = (await coord._async_update_data())["zone"]

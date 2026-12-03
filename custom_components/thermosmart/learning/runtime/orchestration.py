@@ -24,8 +24,6 @@ from ..contracts import PredictionType
 from ..models import (
     AfterheatModel,
     AfterheatPredictionContext,
-    BoostModel,
-    BoostPredictionContext,
     ForecastModel,
     ForecastPredictionContext,
     HeatLossModel,
@@ -48,7 +46,6 @@ def build_zone_models(zone_id: str) -> dict[str, Any]:
         "afterheat": AfterheatModel(zone_id),
         "outcome": OutcomeModel(zone_id),
         "forecast": ForecastModel(zone_id),
-        "boost": BoostModel(zone_id),
     }
 
 
@@ -59,7 +56,6 @@ _PREDICT_CONTEXT = {
     "afterheat": AfterheatPredictionContext,
     "outcome": OutcomePredictionContext,
     "forecast": ForecastPredictionContext,
-    "boost": BoostPredictionContext,
 }
 
 _COMPONENT_KIND = {
@@ -69,7 +65,6 @@ _COMPONENT_KIND = {
     "afterheat": ComponentKind.AFTERHEAT,
     "outcome": ComponentKind.OUTCOME,
     "forecast": ComponentKind.FORECAST,
-    "boost": ComponentKind.BOOST,
 }
 
 _COMPONENT_DOMAINS = {
@@ -79,7 +74,6 @@ _COMPONENT_DOMAINS = {
     "afterheat": (EvidenceDomain.THERMAL_TRAJECTORY,),
     "outcome": (EvidenceDomain.OUTCOME_HISTORY,),
     "forecast": (EvidenceDomain.FORECAST, EvidenceDomain.WEATHER),
-    "boost": (EvidenceDomain.THERMAL_TRAJECTORY, EvidenceDomain.CONTROLLER_EVENTS),
 }
 
 
@@ -90,6 +84,9 @@ class OrchestrationResult:
     model_errors: tuple[str, ...]
 
 
+_RETIRED_MODELS = frozenset({"boost"})
+
+
 class ModelOrchestrator:
     def __init__(self, zone_id: str, *, models: Optional[Mapping[str, Any]] = None,
                  aggregator: Optional[ConfidenceAggregator] = None) -> None:
@@ -97,6 +94,9 @@ class ModelOrchestrator:
         self._models = dict(models) if models is not None else build_zone_models(zone_id)
         self._agg = aggregator or ConfidenceAggregator()
         self._errors: list[str] = []
+        # Stored state of the retired learned Boost. It is written back unread: nothing is
+        # lost on a downgrade and nothing can use it.
+        self._retired: dict[str, Any] = {}
 
     @property
     def models(self) -> Mapping[str, Any]:
@@ -185,7 +185,6 @@ class ModelOrchestrator:
                 ConfidencePurpose.AFTERHEAT: ("afterheat",),
                 ConfidencePurpose.OUTCOME_QUALITY: ("outcome",),
                 ConfidencePurpose.FORECAST: ("forecast",),
-                ConfidencePurpose.BOOST: ("boost", "outcome"),
             }
         confidence = self.aggregate(purposes, now=now)
         return OrchestrationResult(predictions=predictions, confidence_results=confidence,
@@ -194,7 +193,7 @@ class ModelOrchestrator:
     # -- state ----------------------------------------------------------
 
     def serialize_models(self) -> dict:
-        out = {}
+        out = dict(self._retired)
         for name, model in self._models.items():
             try:
                 out[name] = model.serialize_state()
@@ -207,6 +206,8 @@ class ModelOrchestrator:
         for name, state in data.items():
             model = self._models.get(name)
             if model is None:
+                if name in _RETIRED_MODELS:
+                    self._retired[name] = state
                 continue
             try:
                 model.deserialize_state(state)

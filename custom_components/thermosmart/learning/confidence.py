@@ -32,7 +32,6 @@ class ConfidencePurpose(Enum):
     AFTERHEAT = "afterheat"
     OUTCOME_QUALITY = "outcome_quality"
     FORECAST = "forecast"
-    BOOST = "boost"
     CONTROL_DECISION = "control_decision"
     ADVISORY = "advisory"
     ONSET_DELAY = "onset_delay"       # TRV command → measurable room temperature response
@@ -45,7 +44,6 @@ class ComponentKind(Enum):
     PREHEAT = "preheat"
     OUTCOME = "outcome"
     FORECAST = "forecast"
-    BOOST = "boost"
     CURRENT_TEMPERATURE = "current_temperature"
     OUTDOOR = "outdoor"
     DATA_QUALITY = "data_quality"
@@ -343,9 +341,6 @@ def _default_policies() -> dict[ConfidencePurpose, PurposePolicy]:
             optional=(K.DATA_QUALITY, K.BUCKET_SUPPORT)),
         P.FORECAST: PurposePolicy(
             P.FORECAST, required=(K.FORECAST,), optional=(K.OUTDOOR, K.DATA_QUALITY)),
-        P.BOOST: PurposePolicy(
-            P.BOOST, required=(K.HEAT_RATE,), optional=(K.OUTCOME, K.DATA_QUALITY),
-            control_relevant=True),
         P.CONTROL_DECISION: PurposePolicy(
             P.CONTROL_DECISION, required=(K.HEAT_RATE,),
             optional=(K.HEAT_LOSS, K.AFTERHEAT, K.OUTCOME, K.FORECAST,
@@ -361,7 +356,6 @@ def _default_control_gates() -> dict[ConfidencePurpose, float]:
     P = ConfidencePurpose
     return {
         P.PREHEAT: 0.55, P.CONTROL_DECISION: 0.6,
-        P.BOOST: 0.55,
     }
 
 

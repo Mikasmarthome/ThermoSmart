@@ -189,11 +189,9 @@ def _learning_health_data(coord) -> dict | None:
 def _learning_effectiveness_export(coord) -> dict:
     """Read-only learning-effectiveness diagnostics for one zone.
 
-    Assembles the per-model detail, per-builder episode lifecycle, boost
-    effectiveness, open preheat-comparison stats and persistence detail that the
-    shadow controller exposes (all pure reads — collection never mutates model
-    state). ``boost.prior_configured`` is added here from the zone config, which
-    the runtime cannot see.
+    Assembles the per-model detail, per-builder episode lifecycle, open
+    preheat-comparison stats and persistence detail that the shadow controller
+    exposes (all pure reads — collection never mutates model state).
 
     Counters are session-scoped unless noted (model/builder tallies reset on
     restart; the models' own rejection_counts come from persisted model state).
@@ -205,18 +203,10 @@ def _learning_effectiveness_export(coord) -> dict:
     if shadow is None:
         return {"available": False, "reason": "learning_engine_unavailable"}
     try:
-        boost = shadow.boost_effectiveness_safe()
-        try:
-            cfg = getattr(coord, "zone_cfg", {}) or {}
-            prior = cfg.get("boost_bootstrap_prior_c")
-            boost["prior_configured"] = bool(prior is not None and float(prior) > 0.0)
-        except Exception:
-            boost["prior_configured"] = None
         return {
             "available": True,
             "models": shadow.learning_model_detail_safe(),
             "builders": shadow.builder_lifecycle_safe(),
-            "boost": boost,
             "preheat_comparisons": shadow.preheat_comparison_stats_safe(),
             "persistence": shadow.persistence_detail_safe(),
         }
@@ -364,12 +354,10 @@ def _learning_application_export(coord) -> dict:
     TPI — exposes the authoritative ``coef_source`` (never inferred from the
     coefficients differing from defaults), candidate vs selected (post blend /
     step-limit) coefficients, the fallback gate, and marks that these are the
-    coefficient SELECTION, not actuator dispatch. Boost — distinguishes the
-    proposed / policy-approved (pre-dispatch) / coordinator-confirmed
-    (post-dispatch) offsets and the per-device effective setpoints actually
-    written, a tri-state ``service_call_succeeded`` (null when no call was
-    attempted), a NEW write vs a within-tolerance *inference*, partial-failure
-    detail, and the exact block reason; physical heating effectiveness is
+    coefficient SELECTION, not actuator dispatch. Dispatch — the requested
+    setpoint and the per-device effective setpoints actually written, a tri-state ``service_call_succeeded`` (null when no call was
+    attempted), a NEW write vs a setpoint already held, and partial-failure
+    detail; physical heating effectiveness is
     never inferred from a successful service call.
 
     Privacy: counts, enums, temperatures/offsets and booleans only — the
@@ -423,7 +411,7 @@ def _learning_application_export(coord) -> dict:
         # selected_minutes/status — it describes how the outdoor-conditioned candidate related
         # to the general duration this cycle (observability only, no control). N1: assigned in
         # its OWN try/except so a conditioned-block fault can never remove the already-built
-        # preheat/tpi/boost blocks (``_preheat_conditioned_block`` is itself never-raising;
+        # preheat/tpi/dispatch blocks (``_preheat_conditioned_block`` is itself never-raising;
         # this is belt-and-braces).
         try:
             preheat["conditioned"] = _preheat_conditioned_block(zone.get("preheat_conditioned"))
@@ -446,16 +434,14 @@ def _learning_application_export(coord) -> dict:
             "relative_only": _diag.get("relative_only"),
             "duty_percent": zone.get("tpi_duty_cycle"),
             # The coefficients/duty are the SELECTION; the actual setpoint/valve
-            # write is reported in the boost block's dispatch fields.
+            # write is reported in the dispatch block.
             "is_selection_only": True,
         }
 
-        # ── Boost ────────────────────────────────────────────────────────────
+        # ── Dispatch ──────────────────────────────────────────────────────────
         if ldr is None:
-            boost = {"available": False, "reason": "no_decision_record"}
+            dispatch = {"available": False, "reason": "no_decision_record"}
         else:
-            _boost_applied = bool(_g("boost_applied"))     # authoritative applied-this-cycle flag
-            _block = _g("boost_rejected_reason")
             _attempted = bool(_g("dispatch_attempted", False))
             _targets_total = int(_g("dispatch_targets_total", 0) or 0)
             _targets_held = int(_g("dispatch_targets_held", 0) or 0)
@@ -467,26 +453,12 @@ def _learning_application_export(coord) -> dict:
                 _svc = None
             else:
                 _svc = bool(_g("dispatch_succeeded", False))
-            boost = {
+            dispatch = {
                 "available": True,
-                # ── offset provenance (distinct stages, not interchangeable) ──
-                "proposed_offset_c": _g("boost_candidate_c"),    # raw Learning proposal (pre-guard)
-                "approved_offset_c": _g("boost_applied_c"),      # policy-approved offset, PRE-dispatch (None = not applied)
                 "requested_setpoint_c": _g("final_setpoint_c"),  # setpoint requested pre-dispatch
                 # What the service actually wrote per device (post-dispatch):
                 "dispatch_effective_setpoint_min_c": _g("dispatch_effective_setpoint_min_c"),
                 "dispatch_effective_setpoint_max_c": _g("dispatch_effective_setpoint_max_c"),
-                # Coordinator's own post-dispatch confirmed offset (counterfactual
-                # per-device min) — the authoritative "what was dispatched" value.
-                "dispatch_confirmed_offset_c": zone.get("applied_boost_offset_c"),
-                "baseline_setpoint_c": _g("baseline_setpoint_c"),
-                # Derived from existing state: boost_applied means the policy AND
-                # lifecycle approved it; "lifecycle_blocked" means the policy
-                # approved but the lifecycle rejected it.
-                "policy_approved": bool(_boost_applied or _block == "lifecycle_blocked"),
-                "lifecycle_approved": _boost_applied,
-                "block_reason": _block,
-                "boost_evaluation_status": _g("boost_evaluation_status", "unknown"),
                 # ── dispatch semantics (authoritative LDR dispatch_* state) ──
                 "dispatch_attempted": _attempted,
                 "dispatch_path": _g("dispatch_path"),
@@ -502,16 +474,12 @@ def _learning_application_export(coord) -> dict:
                 "dispatch_excluded_reasons": list(_g("dispatch_excluded_reasons", ()) or ()),
                 # Tri-state True/False/None (None = no call attempted this cycle).
                 "service_call_succeeded": _svc,
-                "outcome_eligible": bool(_g("outcome_eligible", False)),
                 # A NEW service call was issued this cycle.
                 "dispatch_write_issued": _targets_total > 0,
                 # D5a: AUTHORITATIVE (not inferred) — every considered device already
                 # held the requested setpoint within tolerance, so the requested
                 # control state is satisfied with no new write this cycle.
                 "requested_state_already_satisfied": _dispatch_status == "already_satisfied",
-                # Back-compat (Phase A) INFERENCE flag; now corroborated by the
-                # authoritative held count above.
-                "within_tolerance_no_write_inferred": bool(_boost_applied and _targets_total == 0),
                 # Never inferred from a successful service call OR a held setpoint.
                 "heating_effect_confirmed": None,
             }
@@ -520,22 +488,15 @@ def _learning_application_export(coord) -> dict:
             "available": True,
             "preheat": preheat,
             "tpi": tpi,
-            "boost": boost,
+            "dispatch": dispatch,
             "notes": {
                 "is_selection_only": "TPI coefficients/duty are the selection; "
-                                     "actuator dispatch is in boost.dispatch_* fields",
-                "offset_provenance": "proposed_offset_c (raw) -> approved_offset_c "
-                                     "(policy-approved, pre-dispatch) -> dispatch_confirmed_offset_c "
-                                     "(coordinator post-dispatch); effective per-device setpoints in "
-                                     "dispatch_effective_setpoint_min_c/max_c",
+                                     "actuator dispatch is in the dispatch block",
                 "service_call_succeeded": "tri-state: null means no service call was "
                                           "attempted this cycle (not a failure)",
                 "requested_state_already_satisfied": "AUTHORITATIVE — dispatch_status=='already_satisfied': "
                                                      "every considered device already held the requested setpoint "
-                                                     "within tolerance, so no new service call was issued; the boost "
-                                                     "offset (if any) is still reflected in dispatch_confirmed_offset_c",
-                "within_tolerance_no_write_inferred": "Phase A inference kept for back-compat; the authoritative "
-                                                      "signal is requested_state_already_satisfied / dispatch_targets_held",
+                                                     "within tolerance, so no new service call was issued",
                 "preheat_baseline_minutes": "the coordinator's own same-cycle baseline, not recomputed here; "
                                             "preheat.selected_minutes is the value actually chosen this cycle",
                 "heating_effect_confirmed": "always null — neither a successful dispatch NOR a held "
@@ -545,8 +506,7 @@ def _learning_application_export(coord) -> dict:
                                        "not merged with the direct-valve path, which shares climate_entities and "
                                        "would double-count the same TRV): considered = held + setpoint write "
                                        "attempts; held = devices already at the requested setpoint within tolerance "
-                                       "(no new write; the held OFFSET is derived from the device's ACTUAL observed "
-                                       "setpoint, not the request); excluded = devices skipped before the write "
+                                       "(no new write); excluded = devices skipped before the write "
                                        "decision (reasons: profile_inactive|unsupported|no_state). "
                                        "dispatch_targets_total/succeeded/failed are the aggregate across setpoint "
                                        "AND valve writes, so may exceed considered-minus-held when direct-valve "
@@ -1145,17 +1105,6 @@ def _learning_critical_events_export(coord, *, now: datetime) -> dict:
         return safe
     except Exception as err:
         return {"available": False, "critical_events_error": str(err)}
-
-
-def _learning_pending_data(coord, zone_id: str) -> dict | None:
-    """Return Learning pending-attribution summary for support export, or None."""
-    try:
-        rt = _learning_runtime(coord)
-        if rt is None:
-            return None
-        return rt.pending_attribution_summary(zone_id)
-    except Exception:
-        return None
 
 
 def _device_profile_export(coord: Any) -> dict | None:

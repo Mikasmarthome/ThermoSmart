@@ -14,7 +14,7 @@ from custom_components.thermosmart.learning.runtime.orchestration import (
     build_zone_models,
 )
 
-_MODELS = {"heat_rate", "onset_delay", "heat_loss", "afterheat", "outcome", "forecast", "boost"}
+_MODELS = {"heat_rate", "onset_delay", "heat_loss", "afterheat", "outcome", "forecast"}
 
 
 class TestZoneModels:
@@ -37,15 +37,14 @@ class TestPublishedPredictions:
         assert set(published) == {
             PredictionType.HEAT_RATE, PredictionType.ONSET_DELAY, PredictionType.HEAT_LOSS_RATE,
             PredictionType.EXPECTED_OVERSHOOT, PredictionType.OUTCOME_QUALITY,
-            PredictionType.FORECAST_TRUST, PredictionType.BOOST_FACTOR,
+            PredictionType.FORECAST_TRUST,
         }
 
     def test_retired_afterheat_predictions_have_no_producer(self):
         published = ModelOrchestrator("lz_1").collect_predictions()
         assert not hasattr(PredictionType, "AFTERHEAT_TIME_TO_PEAK")
         assert not hasattr(PredictionType, "RECOMMENDED_EARLY_CUTOFF")
-        # the afterheat duration is read by the boost observation window but is not
-        # published yet (see the architecture notes of the simplification phases)
+        # the afterheat duration is not published
         assert PredictionType.AFTERHEAT_DURATION not in published
 
 

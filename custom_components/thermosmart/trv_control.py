@@ -69,8 +69,7 @@ class _DispatchStats:
     __slots__ = ("targets_total", "targets_succeeded", "targets_failed",
                  "failure_reasons", "effective_setpoints",
                  "effective_setpoints_by_entity", "failed_entity_ids",
-                 "targets_held", "targets_excluded", "excluded_reasons",
-                 "held_setpoints_by_entity")
+                 "targets_held", "targets_excluded", "excluded_reasons")
 
     def __init__(self) -> None:
         self.targets_total: int = 0
@@ -78,7 +77,7 @@ class _DispatchStats:
         self.targets_failed: int = 0
         self.failure_reasons: list = []
         self.effective_setpoints: list = []  # actual per-device °C values written (successes only)
-        # entity_id → effective °C written (successes only; keyed for counterfactual baseline).
+        # entity_id → effective °C written (successes only).
         self.effective_setpoints_by_entity: dict = {}
         # entity_id per failed dispatch attempt (may repeat within one cycle across
         # dispatch paths) — feeds the coordinator's per-entity consecutive-failure
@@ -88,10 +87,6 @@ class _DispatchStats:
         # D5a/O1: devices already holding the requested setpoint within tolerance
         # (no new service call issued). Tracked separately from writes.
         self.targets_held: int = 0
-        # entity_id → effective °C already held (keyed for counterfactual boost
-        # offset; the held value IS the requested boosted setpoint, so a held
-        # boost is genuinely applied on the device).
-        self.held_setpoints_by_entity: dict = {}
         # O1: devices excluded before the write decision, with privacy-safe enum
         # reasons only (no entity ids): "profile_inactive"|"unsupported"|"no_state".
         self.targets_excluded: int = 0
@@ -117,17 +112,13 @@ class _DispatchStats:
                 if entity_id is not None:
                     self.effective_setpoints_by_entity[entity_id] = float(effective_c)
 
-    def record_held(self, *, effective_c, entity_id: str | None = None) -> None:
+    def record_held(self) -> None:
         """Record a device already holding the requested setpoint within tolerance.
 
-        No new service call is issued. The held value is the requested (possibly
-        boosted) setpoint, so it is retained for the per-device counterfactual
-        boost-offset computation. This is NOT a write and NOT counted in
+        No new service call is issued: this is NOT a write and NOT counted in
         targets_total/targets_succeeded.
         """
         self.targets_held += 1
-        if effective_c is not None and entity_id is not None:
-            self.held_setpoints_by_entity[entity_id] = float(effective_c)
 
     def record_excluded(self, reason: str) -> None:
         """Record a device excluded before the write decision (privacy-safe reason)."""
@@ -158,8 +149,6 @@ class _DispatchStats:
             **self.effective_setpoints_by_entity, **other.effective_setpoints_by_entity}
         merged.failed_entity_ids = self.failed_entity_ids + other.failed_entity_ids
         merged.targets_held = self.targets_held + other.targets_held
-        merged.held_setpoints_by_entity = {
-            **self.held_setpoints_by_entity, **other.held_setpoints_by_entity}
         merged.targets_excluded = self.targets_excluded + other.targets_excluded
         merged.excluded_reasons = self.excluded_reasons + other.excluded_reasons
         return merged
@@ -779,10 +768,7 @@ class TRVControlMixin:
     ) -> float:
         """Compute the effective setpoint after all per-device transforms.
 
-        Single authority for both the dispatch path and the counterfactual baseline:
-
-            device_applied_boost = resolve_device_effective_setpoint(eid, state, baseline + boost)
-                                 - resolve_device_effective_setpoint(eid, state, baseline)
+        Single authority for the dispatch path and the handover of a zone.
 
         Transform order (matches _apply_temperature exactly — no drift possible):
           1. HA min_temp clamp
@@ -795,7 +781,7 @@ class TRVControlMixin:
         Args:
             entity_id: for step-snap debug logging.
             state: HA state object with .attributes dict.
-            setpoint: input °C (e.g. tpi_baseline_setpoint or baseline + approved_boost).
+            setpoint: input °C.
             profile: DeviceProfile or None.
         Returns:
             Effective °C after all per-device clamps, snap, and ceiling.
@@ -918,7 +904,7 @@ class TRVControlMixin:
                         # Already holding the window-open/frost setpoint — satisfied,
                         # no new write. M1: record the ACTUAL observed setpoint, not
                         # the requested frost value.
-                        stats.record_held(effective_c=current_setpoint_c, entity_id=entity_id)
+                        stats.record_held()
                         continue
                     _frost_pending.append((entity_id, frost_temp, async_device_command(
                         self, "climate", "set_temperature",
@@ -1006,12 +992,8 @@ class TRVControlMixin:
                         and abs(current_setpoint - effective_setpoint) < tolerance):
                     # D5a: the device already holds the requested setpoint within
                     # tolerance — the requested control state is already satisfied,
-                    # so no new write is issued. M1: record the device's ACTUAL
-                    # observed setpoint (current_setpoint), NOT the requested value —
-                    # within tolerance the real setpoint can sit up to `tolerance`
-                    # below the request, so the held boost offset must be derived
-                    # from what the device actually holds, never from the request.
-                    stats.record_held(effective_c=current_setpoint, entity_id=entity_id)
+                    # so no new write is issued.
+                    stats.record_held()
                     continue
             _LOGGER.debug(
                 "ThermoSmart '%s' → %s: %.1f°C (Ziel=%.1f°C, Boost+%.1f°C)",

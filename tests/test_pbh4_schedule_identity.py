@@ -1,7 +1,6 @@
 """PBH4 F2/F6 — stable schedule-event identity, DST, deterministic clocks.
 
-Pure-schedule tests plus a coordinator-level reproduction of the false
-``schedule_change`` boost release. Nothing here reads the real date/time.
+Nothing here reads the real date/time.
 
     pytest -p no:homeassistant -o asyncio_mode=auto tests/test_pbh4_schedule_identity.py
 """
@@ -154,28 +153,6 @@ def test_schedule_edit_changes_identity():
 
 # ── coordinator level: no false schedule_change release ──────────────────────
 
-import tests.test_h1_corrections as h1  # noqa: E402  (shared real-pipeline helpers)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("start_utc", [
-    # PREHEAT window of a weekday morning (event 06:00 local == UTC in the test zone)
-    datetime(2026, 12, 2, 5, 0, 3, 123456, tzinfo=UTC),   # Wednesday
-    datetime(2026, 12, 3, 5, 0, 41, 999000, tzinfo=UTC),  # Thursday
-    datetime(2026, 12, 7, 5, 10, 0, 1, tzinfo=UTC),       # Monday
-    datetime(2026, 12, 5, 7, 0, 30, 5, tzinfo=UTC),       # Saturday (weekend 08:00)
-])
-async def test_boost_not_released_by_drifting_schedule_identity(start_utc):
-    clock = FakeClock(start_utc)
-    coord, shadow = await h1._mature_boost_coord(clock=clock)
-    r1 = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-    ids1 = shadow._last_comfort_time_utc
-    clock.advance(11.37)  # a cycle later: seconds/microseconds differ
-    r2 = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-    ids2 = shadow._last_comfort_time_utc
-    assert ids1 is not None and ids1 == ids2, "event identity must not drift between cycles"
-    assert r2.get("_boost_rejection_reason") != "schedule_change"
-    assert r1.get("_boost_rejection_reason") != "schedule_change"
 
 
 # ── L5: preheat lifecycle (reproduction at coordinator level) ────────────────
@@ -223,49 +200,6 @@ async def test_preheat_does_not_oscillate_while_room_warms():
     # the target never flips back and forth: at most one 18 -> 21 transition
     flips = sum(1 for a, b in zip(targets, targets[1:]) if a != b)
     assert flips == 1
-
-
-# ── F3: boost lifecycle after a target change ────────────────────────────────
-
-@pytest.mark.asyncio
-async def test_boost_eligible_again_after_target_change_following_release():
-    clock = FakeClock(datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC))  # Wednesday, inside comfort
-    coord, shadow = await h1._mature_boost_coord(clock=clock)
-    r1 = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-    assert r1.get("learning_boost_adjusted") is True
-    clock.advance(60)
-    r2 = await h1._mature_cycle(coord, fast=21.0, ema=19.6)
-    assert r2.get("_boost_rejection_reason") == "target_reached"
-    # the user raises the comfort target; the room is now clearly below the NEW target
-    coord.entry.data = {**coord.entry.data, "comfort_temp": 23.0}
-    clock.advance(60)
-    r3 = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-    assert r3["effective_target"] == 23.0
-    assert r3.get("_boost_rejection_reason") != "target_change", "stale released lifecycle blocks boost"
-    assert r3.get("learning_boost_adjusted") is True
-
-
-@pytest.mark.asyncio
-async def test_active_boost_terminated_on_target_change_then_eligible_next_cycle():
-    clock = FakeClock(datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC))
-    coord, shadow = await h1._mature_boost_coord(clock=clock)
-    r1 = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-    assert r1.get("learning_boost_adjusted") is True
-    coord.entry.data = {**coord.entry.data, "comfort_temp": 22.0}
-    clock.advance(60)
-    r2 = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-    # the obsolete boost (bound to 21 °C) is terminated, no stale offset reaches the new target
-    assert r2.get("_boost_rejection_reason") == "target_change"
-    assert r2.get("learning_boost_adjusted") is not True
-    assert r2["effective_target"] == 22.0
-    assert float(r2.get("applied_boost_offset_c") or 0.0) == 0.0
-    clock.advance(60)
-    r3 = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-    assert r3.get("learning_boost_adjusted") is True, "boost must be eligible again for the new target"
-    clock.advance(60)
-    r4 = await h1._mature_cycle(coord, fast=22.0, ema=20.0)
-    assert r4.get("_boost_rejection_reason") == "target_reached"
-    assert r4["trv_setpoint"] == 22.0
 
 
 # ── L5: lifecycle edges (cancel / suspend / restart / learned vs deterministic) ──
@@ -401,53 +335,3 @@ async def test_learned_preheat_holds_target_like_deterministic():
         temp = min(21.5, temp + 0.13) if r["effective_target"] == 21.0 else temp
     first = targets.index(21.0)
     assert all(t == 21.0 for t in targets[first:]), targets
-
-
-@pytest.mark.asyncio
-async def test_boost_started_in_preheat_survives_the_event_boundary():
-    """A boost applied during preheat is bound to the upcoming event. Reaching that event is the
-    normal start of comfort (same 21 °C target) — not a 'schedule change' — so the boost keeps
-    running until its own target-reached/overshoot/timeout release."""
-    clock = FakeClock(datetime(2026, 12, 2, 5, 58, 30, tzinfo=UTC))
-    coord, shadow = await h1._mature_boost_coord(clock=clock)
-    r1 = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-    assert r1["preheat_active"] is True and r1.get("learning_boost_adjusted") is True
-    clock.set_utc(datetime(2026, 12, 2, 6, 0, 30, tzinfo=UTC))
-    r2 = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-    assert r2["preheat_active"] is False and r2["effective_target"] == 21.0
-    assert r2.get("_boost_rejection_reason") != "schedule_change"
-    assert r2.get("learning_boost_adjusted") is True, r2.get("_boost_rejection_reason")
-
-
-@pytest.mark.asyncio
-async def test_boost_released_when_its_event_vanishes_before_being_reached():
-    clock = FakeClock(datetime(2026, 12, 2, 5, 0, 0, tzinfo=UTC))
-    coord, shadow = await h1._mature_boost_coord(clock=clock)
-    r1 = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-    assert r1.get("learning_boost_adjusted") is True
-    coord.entry.data = {**coord.entry.data, "schedule_enabled": False}  # edit: event disappears
-    clock.advance(60)
-    r2 = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-    assert r2.get("_boost_rejection_reason") in ("schedule_change", "target_change")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("reason, marker", [
-    ("released_overshoot_risk", "deescalation_hard"),
-    ("released_afterheat_sufficient", "deescalation_hard"),
-    ("released_tpi_sufficient", "deescalation_soft"),
-])
-async def test_deescalation_is_a_transition_not_a_permanent_block(reason, marker):
-    clock = FakeClock(datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC))
-    coord, shadow = await h1._mature_boost_coord(clock=clock)
-    r1 = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-    assert r1.get("learning_boost_adjusted") is True
-    shadow._boost_model().release_lifecycle(reason, shadow._utcnow_iso())
-    reasons = []
-    for _ in range(6):
-        clock.advance(30)
-        r = await h1._mature_cycle(coord, fast=19.0, ema=19.0)
-        reasons.append(r.get("_boost_rejection_reason"))
-    # the offset is removed in a bounded number of cycles, then evaluation resumes:
-    assert reasons.count(marker) <= 4
-    assert reasons[-1] != marker, reasons

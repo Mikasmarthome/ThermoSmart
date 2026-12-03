@@ -415,20 +415,6 @@ async def test_outdoor_band_has_its_own_age(world):
         assert (w.shadow._conditioned_heat_rate_prediction(2.0) is not None) is ok
 
 
-async def test_stale_boost_evidence_is_not_applied(world):
-    w = await _mature(world)
-    ready = type("R", (), dict(eligibility=True, factor_usable=True, learning_readiness="eligible",
-                               selected_scope="general", eligibility_reason="eligible",
-                               to_dict=lambda self: {}))()
-    w.shadow._read_boost_activation_readiness_safe = lambda rec: ready
-    boost = w.zr.orchestrator.models["boost"]
-    old = (w.clock.now_utc() - timedelta(days=90)).isoformat()
-    boost._state = dataclasses.replace(boost._state, last_update_ts=old)
-    res = w.shadow.resolve_adaptive_boost_control(
-        {"zone_control_type": "setpoint"}, learning_mode_on=True, active_control_on=True)
-    assert res.boost_allowed is False and res.blocking_reason == "evidence_stale"
-
-
 # ── Sensor recovery ──────────────────────────────────────────────────────────
 
 async def test_reseeded_sensor_ends_the_episode_and_settles(world):

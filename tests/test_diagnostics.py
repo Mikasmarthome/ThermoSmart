@@ -124,7 +124,7 @@ class TestZoneEntryDiagnostics:
         for key in (
             "schema_version", "thermosmart_version", "zone_hash", "config_flags",
             "runtime_state",
-            "runtime_health", "runtime_pending", "learning_progress",
+            "runtime_health", "learning_progress",
             "episode_history", "research_daily", "critical_events",
             "device_profile", "storage_context",
         ):

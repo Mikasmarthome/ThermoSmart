@@ -36,7 +36,6 @@ class ShadowReason(Enum):
 
 class ComparisonType(Enum):
     PREHEAT_START = "preheat_start"
-    BOOST_OFFSET = "boost_offset"
     TARGET_ACHIEVEMENT = "target_achievement"
 
 
@@ -263,22 +262,6 @@ class ShadowOrchestrator:
             shadow_expected_outcome=plan.expected_achievement_c, baseline_outcome=None,
             actual_outcome=None, status=ShadowStatus.OPEN.value, reason_codes=tuple(reasons),
             created_ts=snapshot.ts)
-
-    def compare_scalar(self, snapshot, ctype: ComparisonType, baseline: Optional[float],
-                       shadow: Optional[float], unit: str, confidence: float) -> ShadowComparison:
-        diff = None
-        reasons = [ShadowReason.OK.value]
-        if baseline is None:
-            reasons = [ShadowReason.NO_BASELINE.value]
-        elif shadow is not None:
-            diff = round(shadow - baseline, 4)
-        return ShadowComparison(
-            zone=snapshot.zone_id, decision_id=snapshot.decision_id,
-            comparison_type=ctype.value, baseline_source="existing_controller",
-            baseline_value=baseline, shadow_value=shadow, difference=diff, unit=unit,
-            learning_confidence=round(confidence, 4), shadow_expected_outcome=None,
-            baseline_outcome=None, actual_outcome=None, status=ShadowStatus.OPEN.value,
-            reason_codes=tuple(reasons), created_ts=snapshot.ts)
 
     def complete_comparison(self, comparison: ShadowComparison, *, actual_outcome: float,
                             baseline_outcome: Optional[float] = None) -> ShadowComparison:

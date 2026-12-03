@@ -1383,7 +1383,6 @@ class ThermosmartCard extends HTMLElement {
       preheat:     num(a.preheat_time, 0),
       trvSetpoint: num(a.trv_setpoint),
       boostDelta:  num(a.boost_delta, 0),
-      boostFactor: num(a.boost_factor, 1.0),
       suppression: num(a.forecast_suppression, 0),
       humidity:         num(a.current_humidity),
       deviceBatteries:  a.device_batteries || {},
@@ -1542,7 +1541,7 @@ class ThermosmartCard extends HTMLElement {
     if (!cfg.hide_chip_weather && d.weatherOff != null && Math.abs(d.weatherOff) >= 0.1)
       c.push(`<span class="chip ${d.weatherOff > 0 ? 'pos' : 'neg'}">💨 ${d.weatherOff > 0 ? '+' : ''}${d.weatherOff.toFixed(1)}°</span>`);
     if (!cfg.hide_chip_boost && d.boostDelta > 0.05 && d.trvSetpoint != null)
-      c.push(`<span class="chip warn">↑ ${d.trvSetpoint.toFixed(1)}° TRV ×${d.boostFactor.toFixed(2)}</span>`);
+      c.push(`<span class="chip warn">↑ ${d.trvSetpoint.toFixed(1)}° TRV</span>`);
     if (!cfg.hide_chip_suppression && d.suppression > 0)
       c.push(`<span class="chip info">🌤️ −${d.suppression.toFixed(0)}%</span>`);
     if (!cfg.hide_chip_preheat && d.preheat > 0)

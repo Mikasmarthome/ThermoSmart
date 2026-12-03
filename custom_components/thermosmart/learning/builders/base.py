@@ -147,22 +147,6 @@ class BuilderInput:
     decision_start: Optional[DecisionContext] = None
     decision_superseded: bool = False
     mode_change: bool = False
-    # H1: this cycle carried a positive, dispatch-supported Boost offset (written OR
-    # already-held). The OutcomeEpisodeBuilder latches it onto the open episode
-    # (episode-scoped provenance) so an episode that EVER saw a Boost can never be
-    # stored as a clean non-boost baseline, independent of decision_id changes.
-    boost_exposed: bool = False
-    # F-D: this cycle's dispatch evidence is UNRELIABLE (corrupt persisted record or a
-    # non-finite live setpoint/offset). The OutcomeEpisodeBuilder latches it onto the open
-    # episode (episode-scoped, like boost_exposed) so an episode that EVER saw unreliable
-    # evidence is failed closed — never stored as a clean baseline — regardless of
-    # decision_id changes at the transition where the unreliable record appears.
-    evidence_unreliable: bool = False
-    # R1/F1: the realized Boost offset applied on THIS cycle (None when no boost was
-    # intended this cycle). The OutcomeEpisodeBuilder latches its min/max across the open
-    # episode (episode-scoped, like boost_exposed) so a materially-changing realized offset
-    # is detected even when the episode spans multiple decision ids.
-    boost_realized_offset_c: Optional[float] = None
     # drive-end evidence for afterheat builder: setpoint from the last heating step
     # (before coordinator reduced it to comfort).  Lets the builder capture
     # setpoint_before > setpoint_after so _drive_end_reliability() can infer drive end.
@@ -290,10 +274,8 @@ class EpisodeBuilder:
     materialized: bool = True
 
     # Bounded event-id dedup cache: an OrderedDict acts as an insertion-ordered
-    # set (O(1) membership + oldest-first eviction), matching the same
-    # bounded-LRU pattern already used elsewhere in the runtime (e.g.
-    # lifecycle.py's pending_boost_contexts). Drive-end events are far rarer
-    # than 5-min cycles, so 500 comfortably covers normal operation while
+    # set (O(1) membership + oldest-first eviction). Drive-end events are far
+    # rarer than 5-min cycles, so 500 comfortably covers normal operation while
     # still bounding a long-running session.
     _SEEN_EVENT_IDS_CAP = 500
 

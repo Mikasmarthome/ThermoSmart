@@ -39,7 +39,7 @@ def _snap(i, *, demand, setpoint, ema, fast, hvac=None, window=False, use_fast=T
         decision_id=DecisionId("z:run"), target_c=_TARGET, trv_setpoint_c=setpoint,
         indoor_temp=Measurement(ema, DataQuality.OK), indoor_temp_quality=DataQuality.OK,
         decision_type=DecisionType.NORMAL, controller_demand=demand, tpi_on=demand,
-        boost_active=setpoint > _TARGET, preheat_active=False, fallback_active=False,
+        preheat_active=False, fallback_active=False,
         window_open=window, heating_failure=False, schedule_comfort_time_utc=None,
         schedule_comfort_temperature_c=None, outdoor_temp=Measurement(5.0, DataQuality.OK),
         valve_opening=None, hvac_action=hvac, forecast_high=None,

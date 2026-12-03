@@ -4,7 +4,7 @@ The ONLY glue between the live ThermoSmart coordinator and the Learning runtime.
 It builds a typed ``RuntimeCycleInput`` from values the coordinator has
 already computed, runs a prediction-only observation cycle behind a hard
 guard, and stores diagnostics. This layer also exposes bounded
-adaptive-control adjustments (e.g. boost/preheat suggestions); it never
+adaptive-control adjustments (preheat timing, adaptive TRV control); it never
 dispatches a Home Assistant service call itself and never lets an exception
 reach the heating path — the coordinator is the sole place that decides,
 per cycle via ``ControlAdaptationMode`` (coordinator.py), whether an
@@ -20,17 +20,12 @@ import asyncio
 import hashlib
 import logging
 import math
-from dataclasses import dataclass
-from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
-from ...const import TPI_MAX_BOOST_CELSIUS
 from ..clock import Clock
 from ..contracts import DataQuality, Measurement
-from ..confidence import ConfidencePurpose
 from ..contracts import PredictionType
 from .capture import ControllerDecisionInput, DecisionType, RuntimeCycleInput, ScheduleTarget
-from .control import ControlContext, ControlFeature
 from .ha_store import HomeAssistantStoreAdapter
 from .lifecycle import (
     CoordinatorBridge,
@@ -39,62 +34,8 @@ from .lifecycle import (
     LearningRuntimeMode,
 )
 
-if TYPE_CHECKING:
-    from ..models.boost_activation import BoostActivationReadiness
-
 _LOGGER = logging.getLogger(__name__)
 _ERROR_LOG_THROTTLE = 50  # log at most 1 of every N identical errors
-
-# ── Adaptive Boost Control Resolver ──────────────────────────────────────────
-ADAPTIVE_BOOST_RESOLVER_VERSION = 1
-
-
-class BoostBlockReason(StrEnum):
-    """Typed enum for boost gate blocking and lifecycle release reasons.
-
-    Every outer-gate and dispatch-failure reason is a typed constant so control code
-    never depends on raw string literals.  Lifecycle-internal reasons (window_open,
-    heating_failure, etc.) are owned by adjust_recommendation_safe() and remain as-is.
-    StrEnum: instances are both str and enum — serialization and direct string comparison
-    both work without explicit .value access.
-    """
-    LEARNING_MODE_OFF = "learning_mode_off"
-    ACTIVE_CONTROL_OFF = "active_control_off"
-    MIXED_CONTROL_TYPES = "mixed_control_types_unsupported"
-    ADAPTIVE_SETPOINT = "adaptive_setpoint_active"
-    DEVICE_UNAVAILABLE = "device_unavailable"
-    FAILED_DISPATCH = "failed_dispatch"
-    PARTIAL_DISPATCH = "partial_dispatch"
-    READINESS_UNAVAILABLE = "readiness_unavailable"
-    RESTORE_PENDING = "restore_pending"
-
-
-@dataclass(frozen=True)
-class AdaptiveBoostControlResult:
-    """Typed output of the central adaptive boost resolver for one coordinator cycle.
-
-    Field semantics:
-      ``approved_boost_offset_c``  — 0.0 when any gate blocks; never None.
-      ``applied_boost_offset_c``   — None when inner gates passed and the boost was written
-                                     to trv_setpoint (pre-dispatch; not yet confirmed by
-                                     service call); 0.0 when any gate blocked it (definitely
-                                     not applied).  Post-dispatch truth lives in LiveDecisionRecord.
-    """
-    requested_boost_offset_c: Optional[float]   # raw Learning proposal (None = no prediction)
-    approved_boost_offset_c: float              # 0.0 when any gate blocks; never None
-    applied_boost_offset_c: Optional[float]     # None = pre-dispatch; 0.0 = blocked
-    boost_allowed: bool                         # True only when all outer gates pass
-    selected_scope: Optional[str]               # bucket | general | general_fallback | prior
-    eligibility_reason: str                     # BoostEligibilityReason or gate reason
-    blocking_reason: Optional[str]              # first gate that blocked this cycle
-    release_reason: Optional[str]               # lifecycle release reason, if triggered
-    clamp_applied: bool                         # True when step/device clamp modified offset
-    source_decision_id: Optional[str]           # Learning decision_id that produced the boost
-    # Trace fields — cycle-bound, never persisted
-    authorization_source: Optional[str] = None  # "bootstrap_activation" when authorized_override
-    bypassed_gates: tuple = ()                  # confidence gates bypassed by authorized_override
-    component_version: int = ADAPTIVE_BOOST_RESOLVER_VERSION
-
 
 def _zone_segment(zone_id: str) -> str:
     """Non-identifying, stable token for the store key (never an entity name).
@@ -108,34 +49,10 @@ def _zone_segment(zone_id: str) -> str:
     return zone_segment(zone_id)
 
 
-def _is_celsius_unit(unit: str) -> bool:
-    """Return True when the unit string represents Celsius temperature.
-
-    Accepts only forms actually produced by Learning model contracts:
-      "C"       — AfterheatModel, HeatRate, HeatLoss (short form)
-      "celsius" — ForecastModel, BoostOutcome (long form)
-
-    Rejects "K", "%", "min", empty string, or any unknown unit.
-    Never performs Kelvin conversion; missing unit → conservative False.
-    """
-    return unit in ("C", "celsius")
-
-
 def _decision_type(recommendation: Mapping[str, Any]) -> DecisionType:
     try:
         if recommendation.get("preheat_minutes", 0) and recommendation.get("preheat_minutes", 0) > 0:
             return DecisionType.PREHEAT
-        # D4: the authoritative "controller applied a Boost this cycle" signal is
-        # ``learning_boost_adjusted`` (set by the coordinator when the Boost policy
-        # AND lifecycle approved the offset — the same flag the coordinator uses to
-        # gate post-dispatch applied-offset computation and support-event tracking).
-        # The former ``recommendation["boost_active"]`` key never existed, so this
-        # branch was dead and every Boost cycle was misclassified as NORMAL.
-        # A rejected Boost leaves the flag False (→ NORMAL/PREHEAT); the actual
-        # dispatch success/failure is carried separately and authoritatively by the
-        # LiveDecisionRecord's boost_dispatch, which gates outcome formation.
-        if recommendation.get("learning_boost_adjusted"):
-            return DecisionType.BOOST
         if recommendation.get("window_open") or recommendation.get("is_summer"):
             return DecisionType.IDLE
         return DecisionType.NORMAL
@@ -143,77 +60,12 @@ def _decision_type(recommendation: Mapping[str, Any]) -> DecisionType:
         return DecisionType.UNKNOWN
 
 
-def _boost_dispatch_from_live_record(live_record: Any) -> Optional[Any]:
-    """B2b-1: map the authoritative LiveDecisionRecord -> BoostDispatchRecord.
-
-    This is the single source of truth for what boost was actually written. Returns
-    None when no record is available (runtime then uses the marked legacy fallback).
-    """
-    if live_record is None:
-        return None
-    try:
-        from .capture import BoostDispatchRecord
-        did = getattr(live_record, "decision_id", None)
-        if not did:
-            return None
-        # B2b-3c: device control type from the post-dispatch path ("setpoint"/"direct_valve").
-        dpath = getattr(live_record, "dispatch_path", None)
-        device_type = dpath if dpath in ("setpoint", "direct_valve") else "setpoint"
-        # F-D: fail closed on a non-finite live setpoint/offset (sensor or compute glitch,
-        # e.g. NaN/inf). Such a value must never drive adaptive Boost learning or certify a
-        # clean baseline, so the record is marked unreliable (same fail-closed path as a
-        # corrupt persisted record). The values are left intact for diagnostics; the marker
-        # alone forces rejection at episode close and in the EvidenceMaterializer.
-        _eff_sps = tuple(getattr(live_record, "dispatch_effective_setpoints", ()) or ())
-        _held_sps = tuple(getattr(live_record, "dispatch_held_effective_setpoints", ()) or ())
-        _eff_off = getattr(live_record, "dispatch_effective_boost_offset_c", None)
-
-        def _nonfinite(x) -> bool:
-            try:
-                return isinstance(x, bool) or not math.isfinite(float(x))
-            except (TypeError, ValueError):
-                return True
-
-        _live_unreliable = (any(_nonfinite(s) for s in _eff_sps)
-                            or any(_nonfinite(s) for s in _held_sps)
-                            or (_eff_off is not None and _nonfinite(_eff_off)))
-        return BoostDispatchRecord(
-            decision_id=did,
-            boost_candidate_c=getattr(live_record, "boost_candidate_c", None),
-            # explicit identity: an authoritative 0.0 must NOT become None.
-            boost_applied_c=getattr(live_record, "boost_applied_c", None),
-            baseline_setpoint_c=getattr(live_record, "baseline_setpoint_c", None),
-            final_setpoint_c=getattr(live_record, "final_setpoint_c", None),
-            effective_setpoint_min_c=getattr(live_record, "dispatch_effective_setpoint_min_c", None),
-            effective_setpoint_max_c=getattr(live_record, "dispatch_effective_setpoint_max_c", None),
-            dispatch_status=getattr(live_record, "dispatch_status", "not_attempted"),
-            outcome_eligible=bool(getattr(live_record, "outcome_eligible", False)),
-            outcome_reliability=getattr(live_record, "outcome_reliability", "none"),
-            boost_evaluation_status=getattr(live_record, "boost_evaluation_status", "unknown"),
-            device_control_type=device_type,
-            effective_setpoints=_eff_sps,
-            targets_total=int(getattr(live_record, "dispatch_targets_total", 0) or 0),
-            targets_failed=int(getattr(live_record, "dispatch_targets_failed", 0) or 0),
-            # F1: the authoritative POST-dispatch effective offset for adaptive learning,
-            # and the held devices' observed setpoints for multi-TRV ambiguity.
-            effective_offset_c=_eff_off,
-            held_effective_setpoints=_held_sps,
-            # N1: authoritative dispatch-supported exposure, independent of the min.
-            any_device_boosted=bool(
-                getattr(live_record, "dispatch_any_device_boosted", False)),
-            # F-D: non-finite live setpoint/offset -> fail closed.
-            persistence_unreliable=_live_unreliable)
-    except Exception:
-        return None
-
-
 def build_runtime_cycle_input(zone_id: str, recommendation: Mapping[str, Any], *,
                               weather: Optional[Mapping[str, Any]] = None,
                               schedule_comfort_time_utc: Optional[str] = None,
                               schedule_comfort_temperature_c: Optional[float] = None,
                               ts_iso: Optional[str] = None,
-                              heating_failure: bool = False,
-                              live_record: Any = None) -> RuntimeCycleInput:
+                              heating_failure: bool = False) -> RuntimeCycleInput:
     """Materialise a typed cycle input from already-computed coordinator values.
 
     Defensive: only reads present values, never invents a temperature, keeps 0.0,
@@ -259,10 +111,6 @@ def build_runtime_cycle_input(zone_id: str, recommendation: Mapping[str, Any], *
     elif setpoint is not None and current is not None:
         demand = setpoint > current + 0.3
 
-    boost_offset = None
-    if setpoint is not None and target is not None and setpoint > target:
-        boost_offset = min(setpoint - target, TPI_MAX_BOOST_CELSIUS)
-
     outdoor = None
     outdoor_source = None
     outdoor_last_updated = None
@@ -296,19 +144,13 @@ def build_runtime_cycle_input(zone_id: str, recommendation: Mapping[str, Any], *
         mode=rec.get("mode"), controller_demand=demand,
         controller_decision=ControllerDecisionInput(
             decision_type=decision_type, target_c=target, trv_setpoint_c=setpoint,
-            boost_offset_c=boost_offset,
-            # D4: authoritative applied-boost signal (see _decision_type); the old
-            # rec["boost_active"] key never existed, so this was always False.
-            boost_active=bool(rec.get("learning_boost_adjusted")),
             preheat_active=bool(rec.get("preheat_minutes", 0)),
             mode=rec.get("mode")),
         window_open=rec.get("window_open"), heating_failure=heating_failure,
         outdoor_temp=outdoor, outdoor_source=outdoor_source,
         outdoor_last_updated=outdoor_last_updated,
         forecast_high=rec.get("forecast_high"),
-        device_states=dict(rec.get("device_states") or {}),   # B2b-4e live availability
-        hvac_action=hvac_action,
-        boost_dispatch=_boost_dispatch_from_live_record(live_record))
+        hvac_action=hvac_action)
 
 
 class LearningShadowController:
@@ -316,7 +158,7 @@ class LearningShadowController:
     suggestions, for one config entry / zone.
 
     Owns the prediction-only runtime and exposes safe, bounded adjustment
-    helpers (e.g. boost/preheat suggestions). It does not dispatch a Home
+    helpers (preheat timing, adaptive TRV control). It does not dispatch a Home
     Assistant service call directly — the coordinator gates and applies any
     adjustment according to the effective adaptation mode
     (``ControlAdaptationMode`` in coordinator.py).
@@ -451,18 +293,10 @@ class LearningShadowController:
         # critical events counterpart above. Cleared on save.
         self._research_daily_first_dirty_ts: Optional[str] = None
         self._research_daily_last_error: Optional[str] = None
-        # Cache: schedule target time from last observe_safe call (one cycle lag is acceptable
-        # for deescalation checks — TPI sufficiency uses this to compute remaining_time_to_target).
-        self._last_comfort_time_utc: Optional[str] = None
         # PBH4 L7: last freshness-gate verdict per model key (diagnostics only).
         self._freshness_gate: dict = {}
         # Models whose confidence gate is currently open (see _confidence_gate).
         self._confidence_open: set = set()
-        # Context snapshot at boost-apply time: compared each cycle to detect schedule transitions.
-        # A change in comfort_time (same target, new period) triggers a hard schedule_change release.
-        self._boost_applied_comfort_time_utc: Optional[str] = None
-        # Note: _boost_authorized_this_cycle mutable flag removed in favour of direct
-        # authorized_override parameter on adjust_recommendation_safe() (structural refactor).
 
     @property
     def runtime(self) -> LearningRuntime:
@@ -497,68 +331,22 @@ class LearningShadowController:
         await self._async_load_research_daily_safe()
         return setup_ok
 
-    def note_schedule_event_safe(self, comfort_time_utc: Optional[str]) -> None:
-        """PBH4 F2: record THIS cycle's upcoming-comfort-event identity (UTC ISO, or None
-        inside comfort / schedule disabled) BEFORE the boost authority runs.
-
-        Previously the identity was only cached by ``observe_safe`` AFTER the boost decision,
-        so a boost applied in cycle N recorded cycle N-1's identity as its context and the
-        next cycle read the (correct) identity as a "schedule change". Never raises."""
-        try:
-            self._last_comfort_time_utc = comfort_time_utc
-        except Exception:
-            pass
-
-    def _schedule_context_changed(self) -> bool:
-        """True when the schedule event a boost was applied under no longer applies.
-
-        * identical identity (or none on both sides): unchanged
-        * identity replaced by a different one (schedule edit / timezone change / a
-          different event): changed
-        * identity disappeared: a normally REACHED event (``now >= applied identity``) is
-          the boundary of the comfort window, not a change — the context is adopted and the
-          boost keeps its own target/overshoot/timeout releases. A vanished event that was
-          NOT reached (schedule edited/disabled) is a change.
-        """
-        applied = self._boost_applied_comfort_time_utc
-        last = self._last_comfort_time_utc
-        if applied == last:
-            return False
-        if applied is not None and last is None:
-            try:
-                from datetime import datetime
-                ev = datetime.fromisoformat(applied.replace("Z", "+00:00"))
-                now = datetime.fromisoformat(self._utcnow_iso().replace("Z", "+00:00"))
-                if now >= ev:
-                    self._boost_applied_comfort_time_utc = None
-                    return False
-            except Exception:
-                pass
-        return True
-
     def observe_safe(self, recommendation: Mapping[str, Any], *,
                      weather: Optional[Mapping[str, Any]] = None,
                      schedule_comfort_time_utc: Optional[str] = None,
                      schedule_comfort_temperature_c: Optional[float] = None,
-                     heating_failure: bool = False,
-                     live_record: Any = None) -> None:
+                     heating_failure: bool = False) -> None:
         """Run one prediction-only observation cycle. Never raises; does not
         dispatch a Home Assistant service call.
-
-        ``live_record`` is the authoritative post-dispatch ``LiveDecisionRecord``;
-        when provided, the boost outcome context is bound to its real dispatch result
-        (B2b-1) rather than the setpoint-target heuristic.
         """
         if not self._enabled:
             return
-        # Cache comfort time for TPI-sufficiency check in next adjust_recommendation_safe call.
-        self._last_comfort_time_utc = schedule_comfort_time_utc
         try:
             inp = build_runtime_cycle_input(
                 self._zone, recommendation, weather=weather,
                 schedule_comfort_time_utc=schedule_comfort_time_utc,
                 schedule_comfort_temperature_c=schedule_comfort_temperature_c,
-                heating_failure=heating_failure, live_record=live_record,
+                heating_failure=heating_failure,
                 ts_iso=self._utcnow_iso())
             self._last_result = CoordinatorBridge(self._runtime).process(inp)
         except Exception as err:
@@ -568,11 +356,9 @@ class LearningShadowController:
         """D1: Learning is no longer effective (either switch off). Never raises.
 
         Everything in progress is discarded, because its continuation would span a period
-        nobody observed: open episodes, the observation context, pending Boost attribution
-        and the applied Boost. Trained models, their evidence and their persistence stay."""
+        nobody observed: open episodes and the observation context. Trained models, their
+        evidence and their persistence stay."""
         try:
-            self._release_boost_lifecycle_safe(BoostBlockReason.LEARNING_MODE_OFF)
-            self._boost_applied_comfort_time_utc = None
             self._confidence_open.clear()        # applied values have to qualify again
             self._cp_abort("general:learning_paused")
             self._runtime.discard_in_progress(self._zone, self._utcnow_iso())
@@ -1380,21 +1166,6 @@ class LearningShadowController:
         except Exception as err:
             self._research_daily_last_error = str(err)
 
-    def invalidate_boost_after_failed_dispatch_safe(self, dispatch_status: str) -> None:
-        """Hard-release boost lifecycle when the coordinator reports a failed/partial dispatch.
-
-        Called post-dispatch when the service call did not fully succeed for all setpoint
-        TRVs.  Prevents a stale APPLIED lifecycle from carrying into the next cycle and
-        re-applying a boost offset that was never confirmed by the hardware.  Never raises.
-        """
-        try:
-            reason = (BoostBlockReason.PARTIAL_DISPATCH
-                      if dispatch_status == "partially_succeeded"
-                      else BoostBlockReason.FAILED_DISPATCH)
-            self._release_boost_lifecycle_safe(reason)
-        except Exception as err:
-            self._record_error("invalidate_dispatch", err)
-
     @property
     def control_enabled(self) -> bool:
         return self._enabled and self._runtime.control_enabled
@@ -1560,48 +1331,6 @@ class LearningShadowController:
         ``unconfirmed`` = too few recent episodes to trust the value)."""
         return dict(self._freshness_gate)
 
-    def _boost_model(self):
-        """Return the BoostModel for this zone, or None if unavailable."""
-        try:
-            zr = self._runtime._zone(self._zone)
-            return zr.orchestrator.models.get("boost")
-        except Exception:
-            return None
-
-    def _release_boost_lifecycle_safe(self, reason: str) -> None:
-        """Release active boost lifecycle with the given reason. Never raises."""
-        try:
-            model = self._boost_model()
-            if model is None:
-                return
-            from ..models.boost import BoostLifecycle
-            lc = model._state.lifecycle
-            if lc in (BoostLifecycle.APPLIED, BoostLifecycle.ACTIVE):
-                model.release_lifecycle(reason, self._utcnow_iso())
-        except Exception as err:
-            self._record_error("lifecycle_release", err)
-
-    def _check_lifecycle_timeout_safe(self) -> None:
-        """Release lifecycle if max_boost_duration_s has elapsed since apply. Never raises."""
-        try:
-            model = self._boost_model()
-            if model is None:
-                return
-            from ..models.boost import BoostLifecycle
-            s = model._state
-            if s.lifecycle not in (BoostLifecycle.APPLIED, BoostLifecycle.ACTIVE):
-                return
-            if not s.lifecycle_start_ts:
-                return
-            from datetime import datetime
-            start = datetime.fromisoformat(s.lifecycle_start_ts.replace("Z", "+00:00"))
-            now = datetime.fromisoformat(self._utcnow_iso())
-            elapsed = (now - start).total_seconds()
-            if elapsed >= s.lifecycle_max_duration_s:
-                model.release_lifecycle("timeout", self._utcnow_iso())
-        except Exception as err:
-            self._record_error("lifecycle_timeout", err)
-
     def _get_learning_predictions_for_zone(self) -> dict:
         """Return last_predictions dict for the current zone. Isolated for testing."""
         try:
@@ -1609,543 +1338,6 @@ class LearningShadowController:
             return getattr(zr, "last_predictions", {}) or {}
         except Exception:
             return {}
-
-    def _check_lifecycle_deescalation_safe(self, recommendation: dict) -> None:
-        """Release active boost early when real-time data shows heating is self-sufficient.
-
-        Three ordered checks (early return on first match):
-        1. released_tpi_sufficient: Learning HEAT_RATE projection shows TPI closes gap alone,
-           within the actual schedule remaining time (or fallback horizon when no schedule).
-           High TPI duty alone does NOT prove sufficiency — high duty proves high demand.
-        2. released_overshoot_risk: Learning EXPECTED_OVERSHOOT (AfterheatModel residual rise)
-           covers remaining gap near target (≤ 0.3°C). Safety heuristic (remaining ≤ 0.3°C
-           AND slope > 0 AND active ≥ 600s) fires as fallback when prediction unavailable.
-        3. released_afterheat_sufficient: Learning EXPECTED_OVERSHOOT (AfterheatModel residual
-           rise = learned physical afterheat) covers remaining deficit with safety margin.
-           BOOST_OUTCOME must NOT be used here — it measures historical boost quality,
-           not physical residual rise after heating stops.
-
-        Authority map (no parallel thermal logic):
-          TPI sufficient    → HEAT_RATE + remaining deficit + schedule remaining time
-          Overshoot risk    → EXPECTED_OVERSHOOT (AfterheatModel) primary + heuristic fallback
-          Afterheat suff.   → EXPECTED_OVERSHOOT (AfterheatModel), authoritative
-
-        The 3600s timeout in _check_lifecycle_timeout_safe remains the absolute safety cap.
-        Never raises.
-        """
-        try:
-            model = self._boost_model()
-            if model is None:
-                return
-            from ..models.boost import BoostLifecycle
-            s = model._state
-            if s.lifecycle not in (BoostLifecycle.APPLIED, BoostLifecycle.ACTIVE):
-                return
-            # Coordinator writes current_temp (not current_temperature) in the rec dict
-            current_temp = recommendation.get("current_temp")
-            target = (recommendation.get("effective_target")
-                      or recommendation.get("adjusted_target"))
-            if current_temp is None or target is None:
-                return
-            try:
-                current_f = float(current_temp)
-                target_f = float(target)
-            except (TypeError, ValueError):
-                return
-            remaining = target_f - current_f
-            if remaining <= 0:
-                return  # target already reached; handled by target_reached check
-            slope = recommendation.get("temp_slope")  # °C/min from coordinator
-            ts = self._utcnow_iso()
-            params = model._params
-
-            # Compute active duration since lifecycle start
-            active_dur_s = 0.0
-            if s.lifecycle_start_ts:
-                try:
-                    from datetime import datetime
-                    t0 = datetime.fromisoformat(s.lifecycle_start_ts.replace("Z", "+00:00"))
-                    now_dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                    active_dur_s = max(0.0, (now_dt - t0).total_seconds())
-                except Exception:
-                    pass
-
-            # Compute remaining time to comfort schedule target (for TPI sufficiency gate)
-            remaining_time_to_target_min: Optional[float] = None
-            if self._last_comfort_time_utc:
-                try:
-                    from datetime import datetime
-                    comfort_dt = datetime.fromisoformat(
-                        self._last_comfort_time_utc.replace("Z", "+00:00"))
-                    now_dt2 = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                    rem_s = (comfort_dt - now_dt2).total_seconds()
-                    if rem_s > 0:
-                        remaining_time_to_target_min = rem_s / 60.0
-                except Exception:
-                    pass
-
-            # Read Learning predictions for thermal authority (never raises)
-            heat_rate_c_per_h: Optional[float] = None
-            # AfterheatModel residual rise: authoritative for overshoot risk AND afterheat
-            afterheat_rise_c: Optional[float] = None
-            afterheat_confidence: float = 0.0
-            afterheat_valid: bool = False
-            try:
-                from ..contracts import PredictionType
-                learning_preds = self._get_learning_predictions_for_zone()
-
-                # HEAT_RATE: authoritative for TPI sufficiency projection
-                hr_pred = learning_preds.get(PredictionType.HEAT_RATE)
-                if hr_pred is not None and not getattr(hr_pred, "fallback_used", True):
-                    hr_conf = float(getattr(hr_pred, "confidence", 0.0) or 0.0)
-                    if hr_conf >= params.deescalation_tpi_heat_rate_min_confidence:
-                        hr_val = hr_pred.values.get("heat_rate", 0.0)
-                        if hr_val is not None:
-                            hr_float = float(hr_val)
-                            if hr_float > 0.0:
-                                heat_rate_c_per_h = hr_float
-
-                # EXPECTED_OVERSHOOT (from AfterheatModel): authoritative for overshoot risk
-                # and afterheat sufficiency. Values key: "expected_overshoot" (unit: °C).
-                # BOOST_OUTCOME is NOT used here — it is historical boost outcome quality.
-                # Validity gates (all must pass before prediction is used for control):
-                #   1. fallback_used=False  — non-cold-start learned prediction only
-                #   2. unit must be "C" or "CELSIUS"  — physical sanity check
-                #   3. no "stale"/"superseded" in warnings  — prediction currency
-                #   4. source_episode_id matches current episode (if both known)
-                #   5. confidence >= minimum threshold (checked in release checks below)
-                eo_pred = learning_preds.get(PredictionType.EXPECTED_OVERSHOOT)
-                if eo_pred is not None and not getattr(eo_pred, "fallback_used", True):
-                    # Gate 2: unit — use central contract normalizer (see _is_celsius_unit)
-                    _eo_units = getattr(eo_pred, "units", {}) or {}
-                    _eo_unit = _eo_units.get("expected_overshoot", "")
-                    if _is_celsius_unit(_eo_unit):
-                        # Gate 3: stale / superseded
-                        _eo_warns = getattr(eo_pred, "warnings", ()) or ()
-                        if "stale" not in _eo_warns and "superseded" not in _eo_warns:
-                            # Gate 4: episode binding
-                            _eo_episode = getattr(eo_pred, "source_episode_id", None)
-                            _cur_episode = s.current_episode_id
-                            _episode_ok = (
-                                not _eo_episode or not _cur_episode
-                                or _eo_episode == _cur_episode)
-                            if _episode_ok:
-                                eo_conf = float(getattr(eo_pred, "confidence", 0.0) or 0.0)
-                                eo_val = eo_pred.values.get("expected_overshoot")
-                                if eo_val is not None and eo_conf > 0.0:
-                                    afterheat_rise_c = float(max(0.0, eo_val))
-                                    afterheat_confidence = eo_conf
-                                    afterheat_valid = True
-            except Exception:
-                pass
-
-            # 1. TPI sufficient: Learning heat-rate shows TPI closes gap within the effective horizon.
-            # Effective horizon: remaining_time_to_target - safety_margin (when schedule known),
-            # or fallback fixed horizon (when no schedule available — conservative).
-            if (heat_rate_c_per_h is not None
-                    and remaining <= params.deescalation_tpi_max_remaining_c):
-                try:
-                    heat_rate_per_min = heat_rate_c_per_h / 60.0
-                    predicted_min = remaining / heat_rate_per_min
-                    if remaining_time_to_target_min is not None:
-                        # Use actual remaining time minus safety margin
-                        effective_horizon = (remaining_time_to_target_min
-                                             - params.deescalation_tpi_safety_margin_min)
-                    else:
-                        # No schedule available: use conservative fixed fallback horizon
-                        effective_horizon = params.deescalation_tpi_safety_horizon_min
-                    slope_ok = (slope is None or float(slope) > 0.0)
-                    if predicted_min <= effective_horizon and effective_horizon > 0 and slope_ok:
-                        model.release_lifecycle("released_tpi_sufficient", ts)
-                        return
-                except (TypeError, ValueError, ZeroDivisionError):
-                    pass
-
-            # 2. Overshoot risk: Learning EXPECTED_OVERSHOOT (AfterheatModel residual rise) as primary.
-            # Only fires near-target (remaining ≤ overshoot_deficit_c = 0.3°C) to ensure
-            # separation from the wider-gap afterheat check (Check 3).
-            if (afterheat_valid
-                    and afterheat_confidence >= params.deescalation_overshoot_min_confidence
-                    and afterheat_rise_c is not None
-                    and remaining <= params.deescalation_overshoot_deficit_c):
-                try:
-                    if (remaining <= afterheat_rise_c + params.deescalation_overshoot_safety_buffer_c
-                            and (slope is None or float(slope) > 0.0)):
-                        model.release_lifecycle("released_overshoot_risk", ts)
-                        return
-                except (TypeError, ValueError):
-                    pass
-            # Heuristic fallback: only after min active time and rising slope. No prediction needed.
-            if slope is not None and active_dur_s >= params.deescalation_overshoot_min_active_s:
-                try:
-                    if (remaining <= params.deescalation_overshoot_deficit_c
-                            and float(slope) > 0.0):
-                        model.release_lifecycle("released_overshoot_risk", ts)
-                        return
-                except (TypeError, ValueError):
-                    pass
-
-            # 3. Afterheat sufficient: AfterheatModel residual rise covers remaining gap.
-            # Authority: PredictionType.EXPECTED_OVERSHOOT (not BOOST_OUTCOME).
-            # No valid non-cold-start prediction → no release (slope alone is not afterheat).
-            if (afterheat_valid
-                    and afterheat_confidence >= params.deescalation_afterheat_min_confidence
-                    and afterheat_rise_c is not None):
-                try:
-                    covers_gap = (
-                        afterheat_rise_c >= remaining + params.deescalation_afterheat_safety_margin_c)
-                    slope_supporting = (slope is None or float(slope) > 0.0)
-                    if covers_gap and slope_supporting:
-                        model.release_lifecycle("released_afterheat_sufficient", ts)
-                        return
-                except (TypeError, ValueError):
-                    pass
-        except Exception as err:
-            self._record_error("lifecycle_deescalation", err)
-
-    def adjust_recommendation_safe(self, recommendation: dict, *,
-                                   boost_runtime_limit: Optional[float] = None,
-                                   authorized_override: bool = False) -> None:
-        """In CONTROL mode only, apply Learning boost authority to the dispatched recommendation.
-
-        Full authority: Learning determines the final boost offset (both increases and
-        decreases). The existing TPI setpoint is the baseline; Learning may increase or
-        reduce it, subject to confidence gate and device clamps. Never raises; a no-op
-        in any non-CONTROL mode (SHADOW stays byte-identical).
-
-        ``authorized_override=True`` is passed by resolve_adaptive_boost_control() to bypass
-        the runtime-mode gate and confidence gate; all safety gates remain active.
-
-        Side-effects on ``recommendation`` (Phase B1 provenance tracking):
-          ``_boost_rejection_reason`` — gate that blocked boost, or None when applied.
-          ``_boost_candidate_c``     — raw Learning °C proposal (pre-guard); None = no proposal.
-          ``_boost_applied_c``       — °C offset actually written; None when not applied.
-        """
-        recommendation["_boost_rejection_reason"] = None
-        recommendation["_boost_candidate_c"] = None
-        recommendation["_boost_applied_c"] = None
-        # Mode gate: non-bypassable by authorized_override. Production shadows run in
-        # LearningRuntimeMode.CONTROL (control_enabled=True). SHADOW-mode instances are
-        # read-only capture; they must never apply boost regardless of authorization.
-        if not self.control_enabled:
-            return
-        try:
-            target = recommendation.get("effective_target")
-            if target is None:
-                target = recommendation.get("adjusted_target")
-            setpoint = recommendation.get("trv_setpoint")
-            if target is None or setpoint is None:
-                recommendation["_boost_rejection_reason"] = "no_target"
-                return
-            # Direct valve TRVs: setpoint is always target; heating authority is valve %.
-            # An additive °C offset does not apply — skip boost authority for these.
-            if recommendation.get("tpi_valve_direct"):
-                recommendation["_boost_rejection_reason"] = "direct_valve"
-                return
-            # Block during safety conditions; release lifecycle if currently applied
-            if recommendation.get("window_open"):
-                self._release_boost_lifecycle_safe("window_open")
-                recommendation["_boost_rejection_reason"] = "window_open"
-                return
-            if recommendation.get("heating_failure"):
-                self._release_boost_lifecycle_safe("heating_failure")
-                recommendation["_boost_rejection_reason"] = "heating_failure"
-                return
-            # Release on mode change (non-heating mode ends boost context)
-            mode = recommendation.get("mode") or recommendation.get("hvac_mode")
-            if mode is not None and str(mode).lower() not in ("heat", "auto", "heat_cool"):
-                self._release_boost_lifecycle_safe("mode_change")
-                recommendation["_boost_rejection_reason"] = "mode_change"
-                return
-            # Hard release: manual override — user explicitly changed temperature during boost.
-            # Outcome is marked as manually influenced; no automatic counter-correction against user.
-            if recommendation.get("override_active"):
-                self._release_boost_lifecycle_safe("manual_override")
-                recommendation["_boost_rejection_reason"] = "manual_override"
-                return
-            # Hard release: effective target changed — old episode no longer matches context.
-            # Prevents carrying a stale boost offset into a new schedule slot or target.
-            try:
-                _bm_tc = self._boost_model()
-                if _bm_tc is not None and _bm_tc._state.lifecycle_base_target_c is not None:
-                    if abs(float(_bm_tc._state.lifecycle_base_target_c) - float(target)) > 0.1:
-                        from ..models.boost import BoostLifecycle as _BL
-                        if _bm_tc._state.lifecycle in (_BL.APPLIED, _BL.ACTIVE):
-                            self._release_boost_lifecycle_safe("target_change")
-                            recommendation["_boost_rejection_reason"] = "target_change"
-                            return
-                        # PBH4 F3: the episode already ended (released/failed). Its old target is
-                        # stale context, not a live boost to terminate — forget it and evaluate
-                        # the new target normally in this same cycle.
-                        _bm_tc.clear_stale_target_context()
-            except Exception:
-                pass
-            # Hard release: schedule/comfort-time context changed with target unchanged.
-            # comfort_time_utc is the clearest stable context identifier: it changes when
-            # the schedule period transitions (new slot, preheat→comfort, setback shift, etc.).
-            # One cycle lag (from observe_safe) is acceptable — same lag as TPI sufficiency.
-            try:
-                _bm_ctx = self._boost_model()
-                if _bm_ctx is not None:
-                    _lc_ctx = (_bm_ctx._state.lifecycle.value
-                               if hasattr(_bm_ctx._state.lifecycle, "value")
-                               else str(_bm_ctx._state.lifecycle))
-                    if _lc_ctx in ("applied", "active"):
-                        # At least one side must be non-None (both None = no schedule, no change)
-                        if self._schedule_context_changed():
-                            self._release_boost_lifecycle_safe("schedule_change")
-                            recommendation["_boost_rejection_reason"] = "schedule_change"
-                            return
-            except Exception:
-                pass
-            # Release on lifecycle timeout (max_boost_duration_s elapsed)
-            self._check_lifecycle_timeout_safe()
-            # Hard releases must run BEFORE soft deescalation so they always take priority.
-            # Hard release: target already reached — no boost benefit remaining.
-            #
-            # H1-B1: the VALIDATED FAST room signal is the authority for target
-            # acquisition — the SAME signal the coordinator uses to cap TPI boost.
-            # Relying on the EMA-smoothed ``current_temp`` alone (which lags ~20–25
-            # min) let eligible learned boost re-inflate the dispatched setpoint
-            # (baseline + offset) past the H1 cap once the fast signal had already
-            # reached target. Release when the coordinator's hysteresis-aware
-            # at-target hold is set, or when either the fast signal or the EMA has
-            # reached the effective target. This is a hard release (the single boost
-            # authority), so it covers BOTH a newly proposed boost (rejected before
-            # application) and an already-applied boost (lifecycle released). It
-            # never forces setpoint==target below target: it only fires at/above
-            # target, so legitimate below-target heat-up boost is fully preserved,
-            # and device calibration/compensation (a separate mechanism) is untouched.
-            _at_target_hold = recommendation.get("_at_target_boost_hold")
-            fast_temp = recommendation.get("fast_room_temp")
-            current_temp = recommendation.get("current_temp")
-            _target_reached = bool(_at_target_hold)
-            if not _target_reached:
-                for _probe in (fast_temp, current_temp):
-                    if _probe is None:
-                        continue
-                    try:
-                        if float(_probe) >= float(target):
-                            _target_reached = True
-                            break
-                    except (TypeError, ValueError):
-                        continue
-            if _target_reached:
-                self._release_boost_lifecycle_safe("target_reached")
-                recommendation["_boost_rejection_reason"] = "target_reached"
-                return
-            # Soft deescalation: release active boost mid-episode when TPI or thermal evidence
-            # shows the boost is no longer needed. Only fires after all hard releases above.
-            self._check_lifecycle_deescalation_safe(recommendation)
-            # Deescalation dispatch: hard or soft, depending on the reason.
-            # Hard deesc (overshoot/afterheat): boost is physically overfluous — immediate 0,
-            #   same cycle. No step-down; TPI takes over as sole heating authority.
-            # Soft deesc (TPI sufficient): controlled step-down per cycle; abrupt removal
-            #   not required because TPI *will* close the gap within the schedule window.
-            try:
-                _bm_soft = self._boost_model()
-                if _bm_soft is not None:
-                    _slc = (_bm_soft._state.lifecycle.value
-                            if hasattr(_bm_soft._state.lifecycle, "value")
-                            else str(_bm_soft._state.lifecycle))
-                    _HARD_DEESC = frozenset({
-                        "released_overshoot_risk",
-                        "released_afterheat_sufficient",
-                    })
-                    _SOFT_DEESC = frozenset({"released_tpi_sufficient"})
-                    # PBH4 F3: a (hard or soft) de-escalation is a TRANSITION that ends once the
-                    # offset is removed. The released state used to short-circuit every later
-                    # cycle ("deescalation_*" forever), so one early release blocked ALL future
-                    # boost until restart. Once nothing is left to remove the episode is over
-                    # (its completed-episode binding still blocks a same-episode re-boost) and
-                    # evaluation continues normally for the next episode.
-                    _off_left = float(_bm_soft._state.applied_offset_c or 0.0)
-                    if _slc in _HARD_DEESC and _off_left > 0.0:
-                        _bm_soft.update_deescalation_offset(0.0)
-                        recommendation["_boost_rejection_reason"] = "deescalation_hard"
-                        return  # hard: boost fully removed in this cycle, no step-down
-                    if _slc in _SOFT_DEESC and _off_left > 0.0:
-                        _cur_off = _off_left
-                        _step = getattr(_bm_soft._params, "deescalation_soft_step_c", 0.5)
-                        _new_off = max(0.0, _cur_off - _step)
-                        if _new_off > 0.0:
-                            _bm_soft.update_deescalation_offset(_new_off)
-                            recommendation["tpi_baseline_setpoint"] = float(setpoint)
-                            recommendation["trv_setpoint"] = round(
-                                float(setpoint) + _new_off, 4)
-                            recommendation["_boost_applied_c"] = _new_off
-                            recommendation["learning_boost_adjusted"] = True
-                        else:
-                            _bm_soft.update_deescalation_offset(0.0)
-                            recommendation["_boost_rejection_reason"] = "deescalation_soft"
-                        return  # no further boost during soft deescalation
-            except Exception as err:
-                self._record_error("soft_deescalation", err)
-            # Cooldown guard: skip boost application during active cooldown period
-            _model_cooldown = self._boost_model()
-            if _model_cooldown is not None and _model_cooldown.cooldown_active(self._utcnow_iso()):
-                recommendation["_boost_rejection_reason"] = "cooldown_active"
-                return
-            # Baseline = currently applied learning boost (not TPI offset reconstruction).
-            # Anti-chatter compares against this: 0.0 when no boost active.
-            baseline_offset = 0.0
-            try:
-                _bm = self._boost_model()
-                if _bm is not None:
-                    _lc = _bm._state.lifecycle.value if hasattr(
-                        _bm._state.lifecycle, "value") else str(_bm._state.lifecycle)
-                    if _lc in ("applied", "active"):
-                        baseline_offset = float(_bm._state.applied_offset_c)
-            except Exception:
-                baseline_offset = max(0.0, float(setpoint) - float(target))
-            zr = self._runtime._zone(self._zone)
-            boost_pred = zr.last_predictions.get(PredictionType.BOOST_FACTOR)
-            proposed = boost_pred.values.get("boost_factor") if boost_pred else None
-            # B2b-bootstrap: the orchestrator calls predict() with a default context that
-            # lacks device_prior_offset_c, so last_predictions holds the neutral 0.0 default.
-            # When the activation readiness (already computed by _read_boost_activation_readiness_safe)
-            # reports BOOTSTRAP state with a non-zero factor, use that authoritative factor instead
-            # so the bootstrap prior reaches the control decision.
-            # B2b-bootstrap: the orchestrator calls predict() with a default context that
-            # lacks device_prior_offset_c, so last_predictions holds the neutral 0.0 default.
-            # When the activation readiness (already computed by _read_boost_activation_readiness_safe)
-            # reports BOOTSTRAP state with a non-zero factor, use that authoritative factor instead
-            # so the bootstrap prior reaches the control decision.
-            if proposed is None or proposed <= 0.0:
-                _br = recommendation.get("_boost_readiness")
-                if _br and _br.get("learning_readiness") == "bootstrap":
-                    _cf = _br.get("current_factor_c")
-                    if _cf is not None and float(_cf) > 0.0:
-                        proposed = float(_cf)
-            if proposed is None:
-                recommendation["_boost_rejection_reason"] = "no_prediction"
-                return
-            recommendation["_boost_candidate_c"] = float(proposed)
-            ctx = ControlContext(
-                window_open=bool(recommendation.get("window_open")),
-                heating_failure=bool(recommendation.get("heating_failure")),
-                boost_runtime_limit=boost_runtime_limit,
-                # Forward the boost authorization so ControlPolicy bypasses the shadow-mode
-                # runtime gate and the confidence gate (BoostActivationReadiness is the authority).
-                authorized_override=authorized_override)
-            decision = self._runtime.control_decision(
-                self._zone, ControlFeature.BOOST_OFFSET, baseline_offset, proposed,
-                ConfidencePurpose.BOOST, context=ctx, unit="celsius_offset",
-                model_version=getattr(boost_pred, "model_version", None),
-                parameter_version=getattr(boost_pred, "parameter_version", None))
-            # Full authority: apply any Learning decision (increase or decrease)
-            if decision.applied and decision.final_value is not None:
-                # Wire lifecycle: transition to APPLIED for episode tracking.
-                # apply_lifecycle() returns False when episode binding blocks retry
-                # (same episode that previously failed). In that case, skip the setpoint
-                # update — the failed episode must not boost again in this context.
-                _lifecycle_applied = False
-                try:
-                    model = self._boost_model()
-                    if model is not None:
-                        episode_id = str(getattr(zr, "last_decision_id", None) or "")
-                        _lifecycle_applied = model.apply_lifecycle(
-                            episode_id=episode_id,
-                            applied_offset_c=decision.final_value,
-                            base_target_c=float(target),
-                            ts=self._utcnow_iso())
-                    else:
-                        _lifecycle_applied = True  # no model → no binding check → allow
-                except Exception as err:
-                    self._record_error("lifecycle_apply", err)
-                    _lifecycle_applied = True  # error path → allow (fail open for heating)
-                if _lifecycle_applied:
-                    # Record context at boost-apply time for schedule-change detection.
-                    # Updated every cycle boost is applied; compared next cycle to detect transitions.
-                    self._boost_applied_comfort_time_utc = self._last_comfort_time_utc
-                    # TPI authority: final = tpi_baseline_setpoint + learning_boost_offset.
-                    # Preserve original TPI baseline for audit before overwriting.
-                    recommendation["tpi_baseline_setpoint"] = float(setpoint)
-                    recommendation["trv_setpoint"] = round(
-                        float(setpoint) + decision.final_value, 4)
-                    recommendation["_boost_applied_c"] = decision.final_value
-                    recommendation["learning_boost_adjusted"] = True
-                else:
-                    recommendation["_boost_rejection_reason"] = "lifecycle_blocked"
-            else:
-                recommendation["_boost_rejection_reason"] = "guard_rejected"
-        except Exception as err:
-            self._record_error("control", err)
-
-    def build_live_decision_pre_dispatch(
-        self,
-        recommendation: Mapping[str, Any],
-        *,
-        ts: Optional[str] = None,
-    ) -> Optional[Any]:
-        """Create pre-dispatch LiveDecisionRecord from the current recommendation.
-
-        Called after ``adjust_recommendation_safe()`` but before actual HA dispatch.
-        Returns an immutable record; the caller must add dispatch fields via
-        ``dataclasses.replace()`` after dispatch and then pass the completed record
-        to ``compute_decision_trace_safe()``.  Returns None if the shadow is disabled
-        or an internal error occurs — never raises.
-        """
-        if not self._enabled:
-            return None
-        try:
-            from ..decision.contracts import LiveDecisionRecord
-            from ..contracts import PredictionType as _PT
-            zr = self._runtime._zone(self._zone)
-            decision_id = getattr(zr, "last_decision_id", None)
-            _tpi_diag = recommendation.get("tpi_coef_diag") or {}
-            boost_applied = bool(recommendation.get("learning_boost_adjusted"))
-            baseline_sp = (
-                recommendation.get("tpi_baseline_setpoint")
-                if boost_applied
-                else recommendation.get("trv_setpoint")
-            )
-            mode_str = "control" if self._runtime.control_enabled else "shadow"
-            # Onset delay — read from current predictions (same source as resolver path)
-            onset_delay_min: Optional[float] = None
-            onset_delay_source: Optional[str] = None
-            try:
-                _last_preds = getattr(zr, "last_predictions", {}) or {}
-                _od_pred = _last_preds.get(_PT.ONSET_DELAY)
-                if _od_pred is not None:
-                    _od_fb = getattr(_od_pred, "fallback_used", True)
-                    _od_conf = float(getattr(_od_pred, "confidence", 0.0) or 0.0)
-                    if not _od_fb and _od_conf >= self._PREHEAT_MIN_CONFIDENCE:
-                        onset_delay_min = float(
-                            _od_pred.values.get("onset_delay", 0.0) or 0.0)
-                        onset_delay_source = "valid"
-                    else:
-                        onset_delay_min = self._ONSET_DELAY_PRIOR_MIN
-                        onset_delay_source = "cold_start_prior"
-            except Exception:
-                pass
-            return LiveDecisionRecord(
-                decision_id=decision_id,
-                zone_id=self._zone,
-                ts=ts or self._utcnow_iso(),
-                mode=mode_str,
-                baseline_setpoint_c=(float(baseline_sp) if baseline_sp is not None else None),
-                final_setpoint_c=(float(recommendation["trv_setpoint"])
-                                  if recommendation.get("trv_setpoint") is not None else None),
-                boost_applied=boost_applied,
-                boost_candidate_c=(float(recommendation["_boost_candidate_c"])
-                                   if recommendation.get("_boost_candidate_c") is not None
-                                   else None),
-                boost_applied_c=(float(recommendation["_boost_applied_c"])
-                                 if recommendation.get("_boost_applied_c") is not None
-                                 else None),
-                boost_rejected_reason=recommendation.get("_boost_rejection_reason"),
-                preheat_minutes=float(recommendation.get("preheat_minutes") or 0.0),
-                preheat_status=recommendation.get("preheat_status"),
-                heat_rate_c_per_h=_tpi_diag.get("heat_rate_c_per_h"),
-                heat_rate_confidence=_tpi_diag.get("hr_confidence"),
-                heat_rate_source=recommendation.get("tpi_coef_source"),
-                onset_delay_min=onset_delay_min,
-                onset_delay_source=onset_delay_source,
-            )
-        except Exception as err:
-            self._record_error("live_decision_record", err)
-            return None
 
     def enrich_live_decision_pre_dispatch(
         self,
@@ -2204,32 +1396,12 @@ class LearningShadowController:
     ) -> Any:
         """Derive DecisionTrace from the authoritative live record — no resolver re-run."""
         from ..decision.contracts import (
-            DecisionTrace, DecisionTraceEntry,
-            DecisionReason, FallbackReason, DecisionMode,
-        )
-
-        boost_applied = record.boost_applied
-        boost_applied_c = record.boost_applied_c or 0.0
-        boost_candidate = record.boost_candidate_c
-        boost_rejected = record.boost_rejected_reason
-
-        boost_entry = DecisionTraceEntry(
-            feature="boost_offset",
-            baseline_value=0.0,
-            learning_value=boost_candidate,
-            final_value=boost_applied_c if boost_applied else 0.0,
-            applied=boost_applied,
-            reason=(DecisionReason.LEARNING_APPLIED.value if boost_applied
-                    else (boost_rejected or DecisionReason.BASELINE.value)),
-            fallback_reason=(FallbackReason.NONE.value if boost_applied
-                             else FallbackReason.GUARD_BLOCKED.value),
-            confidence=None,
-            clamp_applied=0.0,
-        )
+            DecisionMode, DecisionReason, DecisionTrace, DecisionTraceEntry)
 
         preheat_min = record.preheat_minutes
         preheat_status = record.preheat_status
         preheat_is_learning = preheat_status in ("valid", "valid_hl_prior")
+        learned_preheat = preheat_is_learning and preheat_min > 0.0
         preheat_entry = DecisionTraceEntry(
             feature="preheat_start",
             baseline_value=recommendation.get("preheat_baseline_minutes"),
@@ -2241,14 +1413,6 @@ class LearningShadowController:
             confidence=record.heat_rate_confidence,
             clamp_applied=0.0,
         )
-
-        reason_codes: list[str] = []
-        if boost_applied:
-            reason_codes.append(DecisionReason.LEARNING_APPLIED.value)
-        if boost_rejected:
-            reason_codes.append(boost_rejected)
-        if not boost_applied and not boost_rejected:
-            reason_codes.append(DecisionReason.BASELINE.value)
 
         mode_str = (DecisionMode.CONTROL.value if self._runtime.control_enabled
                     else DecisionMode.SHADOW.value)
@@ -2265,9 +1429,10 @@ class LearningShadowController:
             decision_id=record.decision_id,
             baseline_setpoint_c=record.baseline_setpoint_c,
             final_setpoint_c=record.final_setpoint_c,
-            applied_any=boost_applied,
-            entries=(boost_entry, preheat_entry),
-            reason_codes=tuple(sorted(set(reason_codes))),
+            applied_any=learned_preheat,
+            entries=(preheat_entry,),
+            reason_codes=((DecisionReason.LEARNING_APPLIED if learned_preheat
+                           else DecisionReason.BASELINE).value,),
             preheat_minutes_learning=preheat_min if preheat_is_learning else None,
             preheat_status=preheat_status,
             preheat_baseline_minutes=recommendation.get("preheat_baseline_minutes"),
@@ -2280,270 +1445,10 @@ class LearningShadowController:
             onset_delay_status=record.onset_delay_source,
             effective_room_heating_duration_min=room_heat_dur,
             preheat_command_lead_time_min=preheat_min,
-            boost_offset_c_applied=boost_applied_c if boost_applied else None,
-            boost_offset_requested_c=boost_candidate,
-            boost_rejected_reason=boost_rejected,
             final_device_setpoint_c=(record.dispatch_setpoint_c
                                       if record.dispatch_setpoint_c is not None
                                       else record.final_setpoint_c),
         )
-
-    def emit_boost_authority_status_safe(self, recommendation: dict) -> None:
-        """B2b-3c: authoritatively emit the three-state boost evaluation for THIS decision.
-
-        Runs every cycle (SHADOW and CONTROL), after ``adjust_recommendation_safe``. The
-        single source of truth for whether a boost was applied / evaluated-not-applied /
-        not-evaluated. ``0.0`` (evaluated, authoritatively no boost) is never collapsed to
-        ``None`` (not evaluated). Never raises; never changes a dispatched value.
-
-        Sets ``_boost_applied_c`` and ``_boost_evaluation_status``; preserves any rejection
-        reason already recorded by the CONTROL applier (e.g. ``direct_valve``).
-        """
-        from ..decision.contracts import BoostEvaluationStatus as _BES
-        try:
-            # Learning disabled / authority not reachable -> boost was NOT evaluated.
-            if not self._enabled:
-                recommendation["_boost_applied_c"] = None
-                recommendation["_boost_evaluation_status"] = _BES.NOT_EVALUATED.value
-                return
-            applied = recommendation.get("_boost_applied_c")
-            # An applied boost (CONTROL path wrote a positive offset) -> APPLIED.
-            if applied is not None and float(applied) > 0.0:
-                recommendation["_boost_evaluation_status"] = _BES.APPLIED.value
-                return
-            target = recommendation.get("effective_target")
-            if target is None:
-                target = recommendation.get("adjusted_target")
-            setpoint = recommendation.get("trv_setpoint")
-            # Required runtime data missing -> no authoritative statement -> NOT_EVALUATED.
-            if target is None or setpoint is None:
-                recommendation["_boost_applied_c"] = None
-                recommendation["_boost_evaluation_status"] = _BES.NOT_EVALUATED.value
-                return
-            # Direct-valve: an additive °C boost is not applicable; the authority evaluated
-            # it and authoritatively applied no boost (§7).
-            if recommendation.get("tpi_valve_direct"):
-                recommendation["_boost_applied_c"] = 0.0
-                recommendation["_boost_evaluation_status"] = _BES.EVALUATED_NOT_APPLIED.value
-                if not recommendation.get("_boost_rejection_reason"):
-                    recommendation["_boost_rejection_reason"] = "direct_valve"
-                return
-            # Heating decision in scope, no boost applied -> authoritatively 0.0.
-            recommendation["_boost_applied_c"] = 0.0
-            recommendation["_boost_evaluation_status"] = _BES.EVALUATED_NOT_APPLIED.value
-        except Exception as err:
-            self._record_error("boost_status", err)
-
-    # ── Adaptive Boost Control Resolver ──────────────────────────────────────
-
-    def _read_boost_activation_readiness_safe(
-        self, recommendation: Mapping[str, Any]
-    ) -> Optional["BoostActivationReadiness"]:
-        """Read the BoostActivationReadiness from the BoostModel for the current context.
-
-        Pure-on-model-state: derived entirely from persisted model state plus current
-        recommendation context.  Returns None on any error (never raises).
-        """
-        try:
-            from ..models.boost import BoostPredictionContext
-            model = self._boost_model()
-            if model is None:
-                return None
-            target = recommendation.get("effective_target")
-            if target is None:
-                target = recommendation.get("adjusted_target")
-            current = recommendation.get("current_temp")
-            deficit = None
-            if target is not None and current is not None:
-                try:
-                    deficit = max(0.0, float(target) - float(current))
-                except (TypeError, ValueError):
-                    pass
-            # Control type from dispatch path
-            ctrl_type = "direct_valve" if recommendation.get("tpi_valve_direct") else "setpoint"
-            # Collect runtime blocking confounders
-            blocking: list[str] = []
-            if recommendation.get("window_open"):
-                blocking.append("window_open")
-            if recommendation.get("heating_failure"):
-                blocking.append("heating_failure")
-            preheat_active = bool(recommendation.get("preheat_minutes", 0))
-            decision_type_str = "preheat" if preheat_active else "normal"
-            # B2b-bootstrap: read zone-configured device prior from recommendation so
-            # the bootstrap path in BoostModel can allow initial controlled trials.
-            _bsp = recommendation.get("boost_bootstrap_prior_c")
-            _device_prior = float(_bsp) if _bsp and float(_bsp) > 0.0 else None
-            ctx = BoostPredictionContext(
-                start_deficit_c=deficit,
-                decision_type=decision_type_str,
-                control_type=ctrl_type,
-                blocking_reasons=tuple(blocking),
-                now_ts=self._utcnow_iso(),
-                device_prior_offset_c=_device_prior,
-            )
-            return model.activation_readiness(ctx)
-        except Exception as err:
-            self._record_error("activation_readiness", err)
-            return None
-
-    def resolve_adaptive_boost_control(
-        self,
-        recommendation: dict,
-        *,
-        learning_mode_on: bool,
-        active_control_on: bool,
-        restore_pending: bool = False,
-        boost_runtime_limit: Optional[float] = None,
-    ) -> "AdaptiveBoostControlResult":
-        """Central adaptive boost resolver. Restore barrier → double gate → readiness → inner safety gates.
-
-        The ONLY production entry point for real boost control.  Returns a fully typed
-        result for provenance; sets diagnostic keys on ``recommendation``.  Never raises.
-
-        Gate order (strict):
-          0. Restore barrier  (active_control RestoreEntity initialized)
-          1. Learning mode ON  (cfg learning_enabled + Learning enabled)
-          2. Active Control ON (coordinator _active_control)
-          3. Mixed-control zone check
-          3.5. Pre-dispatch device availability
-          4. BoostActivationReadiness.eligibility == True AND factor_usable == True
-          5. Inner safety gates (adjust_recommendation_safe) — hard/soft/cooldown/policy
-        """
-        _ZERO = AdaptiveBoostControlResult(
-            requested_boost_offset_c=None, approved_boost_offset_c=0.0,
-            applied_boost_offset_c=0.0, boost_allowed=False,
-            selected_scope=None, eligibility_reason="not_evaluated",
-            blocking_reason=None, release_reason=None, clamp_applied=False,
-            source_decision_id=None,
-        )
-
-        def _blocked(reason: str, *, scope: Optional[str] = None,
-                     release: bool = False) -> AdaptiveBoostControlResult:
-            if release:
-                self._release_boost_lifecycle_safe(reason)
-            recommendation["_boost_rejection_reason"] = reason
-            return AdaptiveBoostControlResult(
-                requested_boost_offset_c=None, approved_boost_offset_c=0.0,
-                applied_boost_offset_c=0.0, boost_allowed=False,
-                selected_scope=scope, eligibility_reason=reason,
-                blocking_reason=reason,
-                release_reason=reason if release else None,
-                clamp_applied=False, source_decision_id=None,
-            )
-
-        try:
-            # Gate 0: Restore initialization barrier.
-            # Active Control RestoreEntity must have completed at least one restore/set
-            # call.  Until then boost is blocked so no partial-restore cycle can
-            # accidentally activate boost.  Learning mode is not part of the barrier:
-            # it defaults to ON and the Learning switch applies its restored state
-            # to the engine as soon as the entity is added.
-            if restore_pending:
-                return _blocked(BoostBlockReason.RESTORE_PENDING)
-
-            # Gate 1: Learning mode (coordinator-side flag + Learning health)
-            if not learning_mode_on or not self._enabled:
-                return _blocked(BoostBlockReason.LEARNING_MODE_OFF, release=True)
-
-            # Gate 2: Active Control
-            if not active_control_on:
-                return _blocked(BoostBlockReason.ACTIVE_CONTROL_OFF, release=True)
-
-            # Gate 3: Mixed control zone — adaptive boost blocked conservatively.
-            # A zone mixing setpoint-TRVs and direct-valve-TRVs cannot safely receive
-            # a per-device split; the entire zone is blocked with a clear typed reason.
-            if recommendation.get("zone_control_type") == "mixed":
-                return _blocked(BoostBlockReason.MIXED_CONTROL_TYPES, release=True)
-
-            # The adaptive setpoint already contains what Boost would add (AL3b).
-            if recommendation.get("tpi_setpoint_adaptive"):
-                return _blocked(BoostBlockReason.ADAPTIVE_SETPOINT, release=True)
-
-            # Gate 3.5: Pre-dispatch device availability.
-            # If any setpoint TRV was unavailable when the coordinator sampled states
-            # before the resolver, boost is blocked for this cycle.  Prevents a partial
-            # dispatch where some TRVs received the boosted setpoint and others did not.
-            if recommendation.get("_setpoint_device_unavailable"):
-                return _blocked(BoostBlockReason.DEVICE_UNAVAILABLE, release=True)
-
-            # Gate 4: BoostActivationReadiness
-            readiness = self._read_boost_activation_readiness_safe(recommendation)
-            selected_scope = readiness.selected_scope if readiness is not None else "prior"
-            if readiness is None or not readiness.eligibility or not readiness.factor_usable:
-                reason = readiness.eligibility_reason if readiness is not None else "readiness_unavailable"
-                self._release_boost_lifecycle_safe(reason)
-                recommendation["_boost_rejection_reason"] = reason
-                return AdaptiveBoostControlResult(
-                    requested_boost_offset_c=None, approved_boost_offset_c=0.0,
-                    applied_boost_offset_c=0.0, boost_allowed=False,
-                    selected_scope=selected_scope, eligibility_reason=reason,
-                    blocking_reason=reason, release_reason=reason,
-                    clamp_applied=False, source_decision_id=None,
-                )
-
-            # AL2b: learned Boost evidence ages like every other learned value. A missing
-            # timestamp is not judged here (a bootstrap trial has no evidence yet).
-            if readiness.learning_readiness != "bootstrap":
-                _age_ok, _age_reason = self.evidence_applicable("boost")
-                if not _age_ok and _age_reason in ("stale", "future", "invalid"):
-                    return _blocked(f"evidence_{_age_reason}", scope=selected_scope, release=True)
-
-            # Gate 4 passed — emit readiness diagnostics on recommendation
-            try:
-                recommendation["_boost_readiness"] = readiness.to_dict()
-            except Exception:
-                pass
-
-            # Inner gates: invoke adjust_recommendation_safe() with authorization.
-            # authorized_override=True passes directly — no mutable flag lifecycle needed.
-            self.adjust_recommendation_safe(
-                recommendation, boost_runtime_limit=boost_runtime_limit,
-                authorized_override=True)
-
-            # Build typed result from what the inner method wrote
-            inner_rejection = recommendation.get("_boost_rejection_reason")
-            applied_c: float = float(recommendation.get("_boost_applied_c") or 0.0)
-            candidate_c = recommendation.get("_boost_candidate_c")
-            boost_applied = bool(recommendation.get("learning_boost_adjusted", False))
-            approved_c: float = applied_c if boost_applied else 0.0
-
-            clamp_applied = False
-            if candidate_c is not None and applied_c > 0.0:
-                try:
-                    clamp_applied = abs(float(candidate_c) - applied_c) > 0.001
-                except (TypeError, ValueError):
-                    pass
-
-            source_did: Optional[str] = None
-            try:
-                zr = self._runtime._zone(self._zone)
-                _did = getattr(zr, "last_decision_id", None)
-                source_did = str(_did) if _did is not None else None
-            except Exception:
-                pass
-
-            return AdaptiveBoostControlResult(
-                requested_boost_offset_c=(float(candidate_c)
-                                          if candidate_c is not None else None),
-                approved_boost_offset_c=approved_c,
-                # None = pre-dispatch; actual applied truth lives in LiveDecisionRecord.
-                # 0.0 when inner gates blocked the offset (definitely not applied).
-                applied_boost_offset_c=None if boost_applied else 0.0,
-                boost_allowed=True,
-                selected_scope=selected_scope,
-                eligibility_reason=readiness.eligibility_reason,
-                blocking_reason=inner_rejection if not boost_applied else None,
-                release_reason=None,
-                clamp_applied=clamp_applied,
-                source_decision_id=source_did,
-                authorization_source="bootstrap_activation",
-                bypassed_gates=(
-                    "confidence", "reliability", "fallback_dominant", "prior_dominant"
-                ),
-            )
-        except Exception as err:
-            self._record_error("resolve_adaptive_boost", err)
-            return _ZERO
 
     def compute_decision_trace_safe(self, recommendation: Mapping[str, Any], *,
                                     active_control: bool = False,
@@ -2562,17 +1467,13 @@ class LearningShadowController:
                 live_record, recommendation, ts=ts or self._utcnow_iso())
             trace_dict = trace.support_dict()
             # Enrich trace with TPI authority chain fields (for audit/debug)
-            # These allow verification that Learning setpoint and TPI baseline are not mixed.
-            # tpi_baseline_setpoint_c: written by adjust_recommendation_safe before boost.
-            # Falls back to trv_setpoint in shadow mode (no boost → not overwritten).
             _tpi_diag = recommendation.get("tpi_coef_diag") or {}
             trace_dict.update({
                 # decision_id: links this trace to the lifecycle capture and any outcome record.
                 "decision_id": trace.decision_id,
                 "comfort_target_c": recommendation.get("effective_target"),
                 "tpi_duty_c": recommendation.get("tpi_duty_cycle"),
-                "tpi_baseline_setpoint_c": (recommendation.get("tpi_baseline_setpoint")
-                                            or recommendation.get("trv_setpoint")),
+                "tpi_baseline_setpoint_c": recommendation.get("trv_setpoint"),
                 "tpi_valve_direct": bool(recommendation.get("tpi_valve_direct", False)),
                 # HeatLoss authority trace (Phase 19D — Variante B bounded adaptive heuristic)
                 "tpi_coef_source": recommendation.get("tpi_coef_source"),
@@ -2604,120 +1505,17 @@ class LearningShadowController:
                 "tpi_duty_candidate": _tpi_diag.get("duty_candidate"),
                 "tpi_duty_used": _tpi_diag.get("duty_used"),
             })
-            # Enrich trace with lifecycle diagnostics from BoostModel (not available in resolver)
-            try:
-                boost_model = self._boost_model()
-                if boost_model is not None:
-                    s = boost_model._state
-                    ts_now = ts or self._utcnow_iso()
-                    active_dur: Optional[float] = None
-                    cooldown_rem: Optional[float] = None
-                    from ..models.boost import BoostLifecycle
-                    from datetime import datetime, timezone, timedelta
-                    if s.lifecycle in (BoostLifecycle.APPLIED, BoostLifecycle.ACTIVE) \
-                            and s.lifecycle_start_ts:
-                        try:
-                            start = datetime.fromisoformat(
-                                s.lifecycle_start_ts.replace("Z", "+00:00"))
-                            now_dt = datetime.fromisoformat(ts_now.replace("Z", "+00:00"))
-                            active_dur = round((now_dt - start).total_seconds(), 1)
-                        except Exception:
-                            pass
-                    if s.cooldown_until_ts:
-                        try:
-                            until_dt = datetime.fromisoformat(
-                                s.cooldown_until_ts.replace("Z", "+00:00"))
-                            now_dt2 = datetime.fromisoformat(ts_now.replace("Z", "+00:00"))
-                            rem = (until_dt - now_dt2).total_seconds()
-                            cooldown_rem = round(max(0.0, rem), 1)
-                        except Exception:
-                            pass
-                    # Classify deescalation type from release reason.
-                    # Overshoot/afterheat deescalation are HARD (immediate 0, same cycle).
-                    # Only TPI sufficient is soft (step-down per cycle).
-                    _release_reason = s.lifecycle_release_reason
-                    _hard_reasons = frozenset({
-                        "window_open", "heating_failure", "mode_change",
-                        "target_reached", "manual_override",
-                        "schedule_change", "timeout", "no_response", "overshoot",
-                        "target_change",
-                        "released_overshoot_risk", "released_afterheat_sufficient"})
-                    _soft_reasons = frozenset({"released_tpi_sufficient"})
-                    _deesc_type = None
-                    if _release_reason in _hard_reasons:
-                        _deesc_type = "hard"
-                    elif _release_reason in _soft_reasons:
-                        _deesc_type = "soft"
-                    # Read afterheat prediction for trace enrichment
-                    _afterheat_c: Optional[float] = None
-                    _afterheat_status: Optional[str] = None
-                    _afterheat_conf: Optional[float] = None
-                    _boost_outcome_risk: Optional[bool] = None
-                    try:
-                        from ..contracts import PredictionType as _PT
-                        _learning_preds = self._get_learning_predictions_for_zone()
-                        _eo_pred = _learning_preds.get(_PT.EXPECTED_OVERSHOOT)
-                        if _eo_pred is not None:
-                            _afterheat_c = float(max(0.0,
-                                _eo_pred.values.get("expected_overshoot", 0.0) or 0.0))
-                            _afterheat_conf = float(getattr(_eo_pred, "confidence", 0.0) or 0.0)
-                            _afterheat_status = (
-                                "cold_start" if getattr(_eo_pred, "fallback_used", True)
-                                else "learned")
-                        else:
-                            _afterheat_status = "unavailable"
-                        _bo_pred = _learning_preds.get(_PT.BOOST_OUTCOME)
-                        if _bo_pred is not None and not getattr(_bo_pred, "fallback_used", True):
-                            _bo_ov = _bo_pred.values.get("expected_overshoot")
-                            if _bo_ov is not None:
-                                _boost_outcome_risk = float(_bo_ov) > 0.0
-                    except Exception:
-                        pass
-                    # Remaining time to target from cached comfort_time_utc
-                    _remaining_tgt_min: Optional[float] = None
-                    if self._last_comfort_time_utc:
-                        try:
-                            from datetime import datetime
-                            _c_dt = datetime.fromisoformat(
-                                self._last_comfort_time_utc.replace("Z", "+00:00"))
-                            _n_dt = datetime.fromisoformat(ts_now.replace("Z", "+00:00"))
-                            _rem_s2 = (_c_dt - _n_dt).total_seconds()
-                            if _rem_s2 > 0:
-                                _remaining_tgt_min = round(_rem_s2 / 60.0, 1)
-                        except Exception:
-                            pass
-                    # Current and new offset for trace
-                    _new_off_c = float(recommendation.get("trv_setpoint", 0.0) or 0.0) - \
-                        float(recommendation.get("tpi_baseline_setpoint") or
-                              recommendation.get("trv_setpoint") or 0.0)
-                    _params_soft = boost_model._params
-                    trace_dict.update({
-                        "boost_lifecycle_state": s.lifecycle.value,
-                        "boost_episode_id": s.current_episode_id,
-                        "boost_active_duration_s": active_dur,
-                        "boost_max_duration_s": s.lifecycle_max_duration_s,
-                        "boost_cooldown_remaining_s": cooldown_rem,
-                        "boost_release_reason": _release_reason,
-                        "boost_applied_offset_c": s.applied_offset_c,
-                        "boost_failed_episode_id": s.last_failed_episode_id,
-                        "boost_completed_episode_id": s.last_completed_episode_id,
-                        "boost_deescalation_type": _deesc_type,
-                        "boost_previous_offset_c": s.applied_offset_c,
-                        "boost_new_offset_c": max(0.0, _new_off_c) if _new_off_c > 0 else 0.0,
-                        "final_device_setpoint_c": recommendation.get("trv_setpoint"),
-                        # Afterheat authority (EXPECTED_OVERSHOOT from AfterheatModel)
-                        "afterheat_prediction_c": _afterheat_c,
-                        "afterheat_prediction_status": _afterheat_status,
-                        "afterheat_confidence": _afterheat_conf,
-                        "expected_afterheat_c": _afterheat_c,  # alias
-                        "boost_outcome_overshoot_risk": _boost_outcome_risk,
-                        # TPI sufficiency time fields
-                        "remaining_time_to_target_min": _remaining_tgt_min,
-                        "tpi_sufficiency_safety_margin_min": getattr(
-                            _params_soft, "deescalation_tpi_safety_margin_min", 5.0),
-                    })
-            except Exception:
-                pass
+            # Afterheat prediction (informational: what the model expects after a heating run)
+            from ..contracts import PredictionType as _PT
+            _eo = self._get_learning_predictions_for_zone().get(_PT.EXPECTED_OVERSHOOT)
+            trace_dict["afterheat_prediction_status"] = (
+                "unavailable" if _eo is None
+                else "cold_start" if getattr(_eo, "fallback_used", True) else "learned")
+            if _eo is not None:
+                trace_dict["afterheat_prediction_c"] = max(
+                    0.0, float(_eo.values.get("expected_overshoot") or 0.0))
+                trace_dict["afterheat_confidence"] = float(
+                    getattr(_eo, "confidence", 0.0) or 0.0)
             # D2-C1b: outdoor-conditioned Preheat-ONLY decision trace (additive, diagnostic).
             # These describe the Preheat DURATION decision only and are clearly distinct from
             # the published general HeatRate prediction/confidence above — they never replace
@@ -2903,7 +1701,7 @@ class LearningShadowController:
     # ── D2-C1b: outdoor-conditioned Preheat activation (audited policy B) ────────
     # Preheat-ONLY. These gate when a learned, outdoor-conditioned HeatRate bucket may
     # nudge the Preheat DURATION. The conditioned prediction is computed locally and
-    # NEVER written into zr.last_predictions, so published predictions / TPI / Boost /
+    # NEVER written into zr.last_predictions, so published predictions / TPI /
     # TRV / shadow planning are unaffected (they all read the general-only published
     # HEAT_RATE). D3 is preserved: the conditioned rate is a NET rate and enters the
     # SAME duration arithmetic (no second HeatLoss subtraction).
@@ -3017,7 +1815,7 @@ class LearningShadowController:
         DURATION only, bounded tightly around the general duration. The returned ``status``
         string is unchanged ("valid"/"valid_hl_prior"); activation detail is exposed
         additively via ``read_conditioned_preheat_diag()``. Published predictions, TPI,
-        Boost, TRV and shadow planning are unaffected; D3 (no second HeatLoss subtraction)
+        TRV and shadow planning are unaffected; D3 (no second HeatLoss subtraction)
         is preserved.
 
         Three semantically distinct durations are kept separate (A = B + C):
@@ -3411,7 +2209,7 @@ class LearningShadowController:
         """Compute a LOCAL outdoor-conditioned HeatRate prediction by driving the model with
         an outdoor context. NEVER written to ``zr.last_predictions`` and NEVER goes through
         the shared ``collect_predictions`` (which uses an empty context), so no published
-        prediction / TPI / Boost / TRV / shadow value is affected. Returns the Prediction or
+        prediction / TPI / TRV / shadow value is affected. Returns the Prediction or
         None. Never raises."""
         try:
             zr = self._runtime._zone(self._zone)
@@ -4161,89 +2959,6 @@ class LearningShadowController:
             self._record_error("builder_lifecycle", err)
             return {"available": False, "builders": {}}
 
-    def boost_effectiveness_safe(self) -> dict:
-        """Boost learning/application diagnostics. Read-only; never creates a zone.
-
-        ``bootstrap_credits``/``bootstrap_credits_remaining``/``general_samples``
-        track cold-start graduation (from the boost model's persisted sample
-        state). ``pending_observer`` counts the deferred post-reach observer
-        lifecycle: ``opened`` when a REACHED episode starts observation,
-        ``finalized`` EVERY time an observer resolves — whether by deadline OR by
-        interruption — so ``finalized`` is NOT the count of successful learning
-        updates, and ``interrupted`` is the subset that ended on a disturbance
-        (window/failure/target change/supersede). ``proposed_attempts`` is the
-        cumulative number of boost control decisions (applied + fallback), derived
-        from the ledger's cumulative counters so it is NOT capped by the ledger's
-        300-entry recent buffer. ``applied_count`` is how often the ControlPolicy
-        APPLIED a learned/bootstrap offset to the setpoint — not a guarantee the
-        boost measurably changed heating. All ledger-derived and pending_observer
-        counts are SESSION-ONLY (reset on restart); the boost model's
-        sample/rejection counts are persisted. ``prior_configured`` is added by
-        the export layer (config, not visible to the runtime)."""
-        try:
-            if not self._enabled:
-                return {"available": False, "reason": "learning_disabled"}
-            zr = self._zone_ro()
-            if zr is None:
-                return {"available": False, "reason": "zone_not_initialized"}
-            now_iso = self._utcnow_iso()
-            sample_counts: dict = {}
-            rejection_counts: dict = {}
-            last_update_age_s = None
-            bootstrap_credits = None
-            general_samples = 0
-            try:
-                model = zr.orchestrator.models.get("boost")
-                if model is not None:
-                    diag = model.diagnostics()
-                    sample_counts = dict(getattr(diag, "sample_counts", None) or {})
-                    rejection_counts = dict(getattr(diag, "rejection_counts", None) or {})
-                    last_update_age_s = self._iso_age_s(getattr(diag, "last_update_ts", None), now_iso)
-                    general_samples = int(sample_counts.get("general", 0) or 0)
-                    params = getattr(model, "_params", None)
-                    bootstrap_credits = int(getattr(params, "bootstrap_credits", 0) or 0)
-            except Exception:
-                pass
-            remaining = (max(0, bootstrap_credits - general_samples)
-                         if bootstrap_credits is not None else None)
-            ledger = zr.control_ledger.summary()
-            # The ledger only ever records BOOST_OFFSET, so its totals are boost
-            # totals. applied_counts/fallback_count are cumulative counters (NOT
-            # the capped recent-entries buffer), so proposed = applied + fallback
-            # is the true cumulative attempt count, uncapped by the 300 buffer.
-            applied = sum(ledger.get("applied_counts", {}).values())
-            fallback = int(ledger.get("fallback_count", 0))
-            return {
-                "available": True,
-                "bootstrap_credits": bootstrap_credits,
-                "bootstrap_credits_remaining": remaining,
-                "general_samples": general_samples,
-                "sample_counts": sample_counts,
-                "rejection_counts": rejection_counts,
-                "last_update_age_s": last_update_age_s,
-                "proposed_attempts": int(applied) + fallback,
-                "applied_count": int(applied),
-                "fallback_count": fallback,
-                "control_rejection_counts": {str(k): int(v)
-                                             for k, v in ledger.get("rejection_counts", {}).items()},
-                "pending_observer": {
-                    "active": zr.pending_boost_outcome is not None,
-                    "opened": int(getattr(zr, "pending_boost_opened", 0)),
-                    "finalized": int(getattr(zr, "pending_boost_finalized", 0)),
-                    "interrupted": int(getattr(zr, "pending_boost_interrupted", 0)),
-                },
-                "counter_scopes": {
-                    "proposed_attempts": "session_cumulative_uncapped",
-                    "applied_count": "session_cumulative",
-                    "fallback_count": "session_cumulative",
-                    "pending_observer": "session_since_restart",
-                    "sample_counts": "model_state_cumulative",
-                },
-            }
-        except Exception as err:
-            self._record_error("boost_effectiveness", err)
-            return {"available": False}
-
     def preheat_comparison_stats_safe(self) -> dict:
         """Open preheat shadow-comparison counts + age distribution. Read-only.
 
@@ -4411,9 +3126,6 @@ class LearningShadowController:
             "prediction_snapshots": h.prediction_snapshots,
             "learning_errors": self._errors, "enabled": self._enabled,
             "control_enabled": h.control_enabled,
-            "control_policy_version": h.control_policy_version,
-            "control_applied": h.control_applied, "control_fallback": h.control_fallback,
-            "control_rejections": dict(h.control_rejections),
             "reversion_count": h.reversion_count,
             "decision_trace": self._last_trace,
         }

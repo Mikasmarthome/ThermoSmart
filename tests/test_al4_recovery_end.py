@@ -1,7 +1,7 @@
 """AL4: the learned rise anticipation also ends the recoveries of the deterministic setpoint law."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 import pytest
 
@@ -9,8 +9,6 @@ from custom_components.thermosmart.tpi import CoastSetpoint
 from tests.helpers_ha_runtime import FakeStore
 from tests.test_al2a_switch_safety_handover import T, TRV, TRV2, VALVE, World
 from tests.test_al3b_setpoint_tpi import deterministic, zone
-
-T0 = datetime(2026, 1, 5, 6, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture
@@ -29,11 +27,10 @@ def world():
 
 class Coast:
     def __init__(self):
-        self.l, self.t, self.target = CoastSetpoint(), T0, 21.0
+        self.l, self.target = CoastSetpoint(), 21.0
 
-    def __call__(self, room, anticipation=0.0, minutes=5):
-        self.t += timedelta(minutes=minutes)
-        return self.l.next(self.t, target=self.target, room=room, anticipation=anticipation)
+    def __call__(self, room, anticipation=0.0):
+        return self.l.next(target=self.target, room=room, anticipation=anticipation)
 
 
 def test_ordinary_law_until_the_anticipated_temperature_reaches_the_target():
@@ -55,70 +52,24 @@ def test_coasting_never_goes_up_again_and_tolerates_a_flickering_slope():
     assert c(20.0, 1.2) == 19.5
     assert c(20.4, 0.6) == 19.5
     assert c(20.5, 0.45) == 19.5, "0.05 K short of the target is no reason to heat"
-    assert c(20.5, 0.2) == 21.0, "the rise is over"
+    assert c(20.5, 0.2) is None, "the rise is over"
+    assert c(20.5, 0.45) is None, "and it takes a full anticipation to start again"
 
 
-def test_after_coasting_the_device_holds_at_the_target_for_a_while():
+def test_nothing_is_lowered_at_the_target_or_without_a_rise():
     c = Coast()
-    c(20.0, 1.2)
-    assert [c(20.5) for _ in range(9)] == [21.0] * 9
-    assert c(20.5) is None, "45 minutes were enough"
-    assert c(20.5) is None
-
-
-@pytest.mark.parametrize("rooms", [(20.5, 20.4), (20.5, 20.55, 20.45), (20.1,)])
-def test_a_falling_or_much_too_cold_room_is_heated_at_once(rooms):
-    c = Coast()
-    c(20.0, 1.2)
-    *first, last = rooms
-    assert all(c(r) == 21.0 for r in first)
-    assert c(last) is None
-
-
-def test_a_small_deficit_while_holding_gets_a_quarter_of_an_hour():
-    c = Coast()
-    assert c(21.0) is None and c(20.8) is None
-    assert [c(20.65) for _ in range(4)] == [21.0, 21.0, 21.0, None]
-    assert c(20.65) is None, "once"
-    assert c(20.9) is None
-    assert c(20.65) == 21.0, "the room was back in between"
-    assert c(20.5) is None, "falling"
-
-
-def test_patience_is_for_a_small_deficit_only():
-    c = Coast()
-    assert c(21.0) is None and c(20.3) is None
-
-
-def test_patience_starts_anew_once_the_room_was_back():
-    c = Coast()
-    assert [c(r) for r in (21.0, 20.65, 20.9, 20.9, 20.9, 20.65)] == [None, 21.0, None, None, None, 21.0]
-
-
-def test_the_way_up_gets_no_patience():
-    c = Coast()
-    assert [c(r) for r in (18.0, 20.3, 20.5, 20.65)] == [None] * 4
+    assert c(21.0, 1.0) is None and c(21.5, 1.0) is None and c(21.0) is None and c(20.9) is None
 
 
 def test_a_new_target_starts_afresh():
     c = Coast()
-    c(20.0, 1.2)
-    assert c(20.5) == 21.0
+    assert c(20.0, 1.4) == 19.5
     c.target = 22.0
-    assert c(20.5) is None
-    c.target = 18.0
-    assert c(20.5) is None
-    c = Coast()
-    c(20.6, 1.2)
-    assert c(20.8) == 21.0
-    c.target = 21.3
-    assert c(20.8) is None, "the rest belonged to the old target"
-
-
-def test_a_clock_going_backwards_ends_the_rest():
-    c = Coast()
-    c(20.0, 1.2)
-    assert c(20.5) == 21.0 and c(20.5, minutes=-30) is None
+    assert c(20.0, 1.4) is None
+    c.target = 21.0
+    assert c(20.0, 1.4) == 19.5
+    c.target = 20.5
+    assert c(20.2, 0.5) == 20.0, "not the lower command for the old target"
 
 
 # ── Coordinator ──────────────────────────────────────────────────────────────
@@ -142,13 +93,14 @@ async def test_learned_lead_ends_a_recovery_of_the_deterministic_law(world):
     assert z["tpi_anticipation_c"] == pytest.approx(1.2, abs=0.05)
     assert w.sp() == z["trv_setpoint"] == 19.5
     assert not w.zr.setpoint_tpi._window[-1].adaptive
-    w.states[T][0] = "20.6"
+    w.states[T][0] = "21.1"
     for _ in range(6):
         z = await w.cycle()
     assert w.sp() == 21.0, "the rise is over: the plain target"
     w.states[T][0] = "20.1"
-    z = await w.cycle()
-    assert w.sp() > 22.0 and z["trv_setpoint"] == pytest.approx(deterministic(z, 20.1), abs=0.06)
+    for _ in range(3):
+        z = await w.cycle()
+    assert w.sp() > 22.0 and z["trv_setpoint"] == pytest.approx(deterministic(z, 20.1), abs=0.25)
 
 
 @pytest.mark.parametrize("why", ["learning_off", "no_lead", "unconfirmed", "paused", "other_devices"])

@@ -23,7 +23,7 @@ from .temperature_units import (
     is_plausible_temperature_c,
     to_internal_temperature_c,
 )
-from .tpi import AdaptiveSetpoint, compute_tpi, duty_to_setpoint
+from .tpi import AdaptiveSetpoint, CoastSetpoint, compute_tpi, duty_to_setpoint
 from .const import (
     DOMAIN,
     DEFAULT_SCAN_INTERVAL,
@@ -389,6 +389,7 @@ class ThermoSmartCoordinator(
         self._valve_direction: int = 0
         # Adaptive setpoint TRVs: the last command and when it was decided (session only).
         self._adaptive_setpoint = AdaptiveSetpoint()
+        self._coast_setpoint = CoastSetpoint()
 
         # Injectable clock — replaced by FakeClock in simulation/tests.
         # All fachliche Zeitaufrufe in this coordinator must go through self._clock.
@@ -1218,6 +1219,13 @@ class ThermoSmartCoordinator(
                 recommendation["tpi_setpoint_adaptive"] = _adaptive_sp
                 recommendation["tpi_setpoint_offset_c"] = (
                     _setpoint_tpi["offset_c"] if _adaptive_sp else 0.0)
+                # The deterministic law ends its recoveries by the same learned anticipation.
+                _coast_ant = 0.0 if _adaptive_sp else _setpoint_tpi.get("anticipation_c", 0.0)
+                if tpi_room is not None:
+                    tpi_room += _coast_ant
+                    if _coast_ant > 0:
+                        duty_cycle = compute_tpi(
+                            target, tpi_room, weather_data.get("temperature"), coef_int, coef_ext)
 
                 if has_valve:
                     # TRV mit Ventilsteuerung: Setpoint = Ziel (kein Boost nötig)
@@ -1240,6 +1248,8 @@ class ThermoSmartCoordinator(
                         _valve_tpi = {
                             "adaptive": True, "anticipation_c": _setpoint_tpi["anticipation_c"],
                             "hold": _setpoint_tpi["valve_hold"]}
+                    elif _coast_ant > 0:
+                        _valve_tpi = {"anticipation_c": _coast_ant}
                     if (_learning_mode_on and self._learning_shadow is not None
                             and self._all_trvs_valve_controlled(cfg)):
                         _valve_tpi = self._learning_shadow.read_valve_tpi_safe(
@@ -1330,6 +1340,17 @@ class ThermoSmartCoordinator(
                     ):
                         trv_setpoint = target
                         recommendation["boost_suppressed_at_target"] = True
+                    _coast = None
+                    if _adaptive_sp or tpi_room is None or not _setpoint_tpi.get("lead_min"):
+                        self._coast_setpoint.reset()
+                    else:
+                        _coast = self._coast_setpoint.next(
+                            self._clock.now_utc(), target=target, room=tpi_room - _coast_ant,
+                            anticipation=_coast_ant)
+                    if _coast is not None:
+                        trv_setpoint = _coast
+                    if _coast_ant > 0:
+                        recommendation["tpi_anticipation_c"] = round(_coast_ant, 3)
                     if _adaptive_sp:
                         trv_setpoint = self._adaptive_setpoint.next(
                             self._clock.now_utc(), target=target, room=tpi_room,
@@ -1461,6 +1482,7 @@ class ThermoSmartCoordinator(
                 await self._async_apply_quirks(cfg)
                 await self._watchdog_hvac(cfg, recommendation)
                 await self._async_calibrate_trvs(cfg, recommendation)
+                self._note_control_setpoint(recommendation)
                 _sp_stats = await self._apply_temperature(cfg, recommendation)
                 if not self.cycle_obsolete:  # a refused obsolete command is no device failure
                     _dispatch_failure_crossed = self._update_dispatch_failure_counters(_sp_stats)

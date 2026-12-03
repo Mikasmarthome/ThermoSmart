@@ -5,8 +5,8 @@ evidence over the life of a heating or passive-cooling episode and exposes it as
 an immutable, optional sidecar (:class:`OutdoorEvidence`). It is STRICTLY
 observational:
 
-* It never changes any model prediction, model update, regime, TPI, Preheat,
-  Boost or TRV output. Nothing in the control or learning path reads it.
+* It never changes any model prediction, model update, regime, TPI, Preheat
+  or TRV output. Nothing in the control or learning path reads it.
 * It never treats missing, invalid, implausible or corrupted data as valid
   evidence — only a present, plausible value with a usable :class:`DataQuality`
   contributes to the aggregates. Everything else is counted toward the sample

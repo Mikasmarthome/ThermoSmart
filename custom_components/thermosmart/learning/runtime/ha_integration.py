@@ -1271,7 +1271,8 @@ class LearningShadowController:
                                outdoor: Optional[float], devices: list) -> dict:
         """Parameters of the setpoint controller for THIS cycle. Never raises.
 
-        ``{}`` or ``adaptive`` False means: use the deterministic controller unchanged."""
+        ``{}`` means: use the deterministic controller unchanged. ``adaptive`` False means: its law
+        stays in charge, only the end of its recoveries uses ``anticipation_c`` (if any)."""
         if not self._enabled or fast is None or target is None:
             return {}
         try:
@@ -1286,13 +1287,20 @@ class LearningShadowController:
             if p.adaptive and blocked:
                 diag.update(applied=False, reason=blocked)
             if not p.adaptive or blocked:
-                return {"adaptive": False, "diag": diag}
+                # The rise anticipation does not depend on the holding offset: it also ends the
+                # recoveries of the deterministic law (tpi.CoastSetpoint).
+                lead = p.lead_min if model.fits(devices) else 0.0
+                anticipation = model.anticipation(now, float(fast), lead)
+                if not math.isfinite(anticipation):
+                    return {}
+                return {"adaptive": False, "diag": diag, "lead_min": lead,
+                        "anticipation_c": anticipation}
             offset = model.offset(p.trim, float(target), float(outdoor))
             anticipation = model.anticipation(now, float(fast), p.lead_min)
             if not (math.isfinite(offset) and math.isfinite(anticipation)):
                 return {}
             return {"adaptive": True, "offset_c": offset, "anticipation_c": anticipation,
-                    "valve_hold": model.valve_hold(p.trim), "coarse": p.coarse, "diag": diag}
+                    "valve_hold": model.valve_hold(p.trim), "lead_min": p.lead_min, "coarse": p.coarse, "diag": diag}
         except Exception as err:
             self._record_error("setpoint_tpi_read", err)
             return {}

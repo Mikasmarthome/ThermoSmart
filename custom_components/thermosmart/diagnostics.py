@@ -113,6 +113,10 @@ async def _zone_diagnostics(
             # Zones with setpoint TRVs: the same, plus the measured baseline it is judged by.
             "setpoint_adaptation": ((coord.data or {}).get("zone") or {}).get("tpi_setpoint_adaptation")
             or {"status": "not_used"},
+            # What measured comfort starts make of the calculated pre-heating time.
+            "preheat_factor": (coord._learning_shadow.preheat_factor_safe(
+                                   ((coord.data or {}).get("zone") or {}).get("preheat_status"))
+                                       if coord._learning_shadow is not None else 1.0),
             "handover": coord.handover_snapshot() or {"status": "none"},
             "current_mode": getattr(coord, "_mode", None),
             "confidence": round(

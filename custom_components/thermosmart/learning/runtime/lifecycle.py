@@ -176,12 +176,16 @@ class _ZoneRuntime:
         # AL3b: the same for zones with setpoint TRVs (models/setpoint_tpi.py).
         from ..models.setpoint_tpi import SetpointTpiModel
         self.setpoint_tpi = SetpointTpiModel()
+        # AL6: what the learned pre-heating time lacks, measured at the start of comfort periods.
+        from ..models.preheat_timing import PreheatTimingModel
+        self.preheat_timing = PreheatTimingModel()
 
     def discard_in_progress(self) -> None:
         """Forget what only makes sense if observation continues without interruption."""
         self.pipeline.discard_open_episodes()
         self.valve_tpi.reset_session()
         self.setpoint_tpi.reset_session()
+        self.preheat_timing.reset_session()
         self.capture.close_open_decision()
         self.open_comparisons.clear()
         self.last_regime = None
@@ -193,6 +197,7 @@ class _ZoneRuntime:
                 "ledger": self.ledger.serialize(),
                 "valve_tpi": self.valve_tpi.serialize(),
                 "setpoint_tpi": self.setpoint_tpi.serialize(),
+                "preheat_timing": self.preheat_timing.serialize(),
                 "model_update_counts": dict(self.model_update_counts),
                 "cycles": self.cycles, "last_cycle_ts": self.last_cycle_ts}
 
@@ -222,6 +227,8 @@ class _ZoneRuntime:
                 errors.append(f"valve_tpi:restore:{type(err).__name__}")
         if "setpoint_tpi" in data and not self.setpoint_tpi.restore(data["setpoint_tpi"]):
             errors.append("setpoint_tpi:restore:defaults")
+        if "preheat_timing" in data and not self.preheat_timing.restore(data["preheat_timing"]):
+            errors.append("preheat_timing:restore:defaults")
         self.model_update_counts = {k: v for k, v in data.get("model_update_counts", {}).items()
                                     if k in self.orchestrator.models}
         self.cycles = data.get("cycles", 0)

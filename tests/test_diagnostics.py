@@ -163,6 +163,7 @@ class TestZoneEntryDiagnostics:
             "learning_effective": False,
             "valve_adaptation": {"status": "not_used"},
             "setpoint_adaptation": {"status": "not_used"},
+            "preheat_factor": 1.0,
             "handover": {"status": "completed"},
             "current_mode": "auto",
             "confidence": 0.73,

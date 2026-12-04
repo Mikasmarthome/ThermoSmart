@@ -96,6 +96,9 @@ TPI_MAX_BOOST_CELSIUS = 8.0    # max. °C über Zieltemp für Setpoint-Konvertie
 TPI_VALVE_MIN_CHANGE_PCT = 3
 TPI_VALVE_UNCONFIRMED_CHANGE_PCT = 10
 TPI_VALVE_OVERHEAT_C = 0.3
+# Outdoor temperature unavailable: last value for this long, then a mild winter day.
+OUTDOOR_BRIDGE_S, OUTDOOR_MISSING_S = 6 * 3600, 24 * 3600
+OUTDOOR_NOMINAL_C = 10.0
 TPI_VALVE_BUMP_PCT    = 10     # % extra beim Schließen (TRVZB motor-workaround)
 TPI_VALVE_BUMP_DELAY  = 5.0    # Sekunden zwischen Bump-Open und Zielwert
 

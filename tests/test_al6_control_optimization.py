@@ -613,3 +613,32 @@ async def test_valves_close_early_in_every_recovery(world):
     w.c.set_active_control(True)
     z = await warm_up(w, (19.0, 19.3, 19.6, 19.9, 20.2, 20.5))
     assert z["tpi_duty_cycle"] == compute_tpi(21.0, 20.5 + z["tpi_anticipation_c"], z["outdoor_temp"], 0.6, 0.01)
+
+
+# ── Missing outdoor temperature ──────────────────────────────────────────────
+
+async def test_missing_outdoor_temperature_is_bridged_and_then_replaced(world):
+    w = world()
+    c, out = w.c, w.c._effective_outdoor
+    assert out(None) == (const.OUTDOOR_NOMINAL_C,) * 2, "a zone that never had one"
+    assert out(-3.0) == (-3.0, -3.0)
+    w.clock.advance(6 * 3600)
+    assert out(None) == (-3.0, None), "used, but nothing is learned from it"
+    w.clock.advance(60)
+    assert out(None) == (const.OUTDOOR_NOMINAL_C, None)
+    w.clock.advance(18 * 3600)
+    assert out(None) == (const.OUTDOOR_NOMINAL_C,) * 2
+    assert out(4.0) == (4.0, 4.0) and c._outdoor_last[1] == 4.0
+
+
+async def test_without_an_outdoor_temperature_a_valve_still_gets_its_holding_part(world):
+    w = world(room=21.0)
+    w.states[VALVE] = ["20", {"min": 0, "max": 100}]
+    w.c._auto_valve_map = {TRV: VALVE}
+    w.c.set_active_control(True)
+
+    async def weather():
+        return {"condition": "cloudy"}
+    w.c.weather_engine.async_get_data = weather
+    z = await w.cycle()
+    assert z["tpi_duty_cycle"] == 11.0 and z["outdoor_temp"] is None, "used for the demand, never shown"

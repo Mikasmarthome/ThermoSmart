@@ -1214,7 +1214,8 @@ class LearningShadowController:
 
     # ── AL3a: adaptive direct-valve parameters ───────────────────────────────
 
-    def read_valve_tpi_safe(self, *, fast: Optional[float], outdoor: Optional[float]) -> dict:
+    def read_valve_tpi_safe(self, *, fast: Optional[float], outdoor: Optional[float],
+                            recovering: bool) -> dict:
         """Parameters of the direct-valve controller for THIS cycle. Never raises.
 
         ``{}`` means: use the deterministic controller unchanged."""
@@ -1225,7 +1226,8 @@ class LearningShadowController:
             model = self._runtime._zone(self._zone).valve_tpi
             now = datetime.fromisoformat(self._utcnow_iso())
             p = model.parameters(now)
-            anticipation = model.anticipation(now, float(fast), p.lead_min)
+            anticipation = (model.anticipation(now, float(fast), p.lead_min)
+                            if p.lead_confirmed or recovering else 0.0)
             values = (p.hold, p.lead_min, anticipation)
             if not all(math.isfinite(v) for v in values):
                 return {}
@@ -1268,7 +1270,8 @@ class LearningShadowController:
     # ── AL3b: adaptive setpoint parameters ───────────────────────────────────
 
     def read_setpoint_tpi_safe(self, *, target, fast: Optional[float],
-                               outdoor: Optional[float], devices: list) -> dict:
+                               outdoor: Optional[float], devices: list,
+                               recovering: bool) -> dict:
         """Parameters of the setpoint controller for THIS cycle. Never raises.
 
         ``{}`` means: use the deterministic controller unchanged. ``adaptive`` False means: its law
@@ -1277,6 +1280,7 @@ class LearningShadowController:
             return {}
         try:
             from datetime import datetime
+            from ..models.setpoint_tpi import PULSE
             model = self._runtime._zone(self._zone).setpoint_tpi
             now = datetime.fromisoformat(self._utcnow_iso())
             p = model.parameters(now)
@@ -1289,25 +1293,32 @@ class LearningShadowController:
             if not p.adaptive or blocked:
                 # The rise anticipation does not depend on the holding offset: it also ends the
                 # recoveries of the deterministic law (tpi.CoastSetpoint).
-                lead = p.lead_min if model.fits(devices) else 0.0
-                anticipation = model.anticipation(now, float(fast), lead)
+                if not model.fits(devices):
+                    return {"adaptive": False, "diag": diag}
+                anticipation = model.anticipation(now, float(fast), p.lead_min) if recovering else 0.0
                 if not math.isfinite(anticipation):
                     return {}
-                return {"adaptive": False, "diag": diag, "lead_min": lead,
-                        "anticipation_c": anticipation}
-            offset = model.offset(p.trim, float(target), float(outdoor))
-            anticipation = model.anticipation(now, float(fast), p.lead_min)
+                return {"adaptive": False, "diag": diag, "anticipation_c": anticipation}
+            pulse = p.mode == PULSE
+            if pulse:
+                offset = p.hold * (float(target) - float(outdoor))
+            else:
+                offset = model.offset(p.trim, float(target), float(outdoor))
+            anticipation = (model.anticipation(now, float(fast), p.lead_min)
+                            if p.lead_confirmed or recovering else 0.0)
             if not (math.isfinite(offset) and math.isfinite(anticipation)):
                 return {}
             return {"adaptive": True, "offset_c": offset, "anticipation_c": anticipation,
-                    "valve_hold": model.valve_hold(p.trim), "lead_min": p.lead_min, "coarse": p.coarse, "diag": diag}
+                    "valve_hold": model.valve_hold(p.trim), "diag": diag,
+                    "pulse": pulse, "hold": p.hold, "pulse_min": model.pulse_minutes(offset) if pulse else None}
         except Exception as err:
             self._record_error("setpoint_tpi_read", err)
             return {}
 
     def observe_setpoint_tpi_safe(self, *, target, room, fast, outdoor, setpoint, offset_c,
                                   anticipation_c, adaptive: bool, recovering: bool,
-                                  commands: float, devices: list, disturbed: bool) -> None:
+                                  commands: float, devices: list, disturbed: bool,
+                                  duty: float = 0.0, fine_steps: bool = True) -> None:
         """Train the setpoint parameters with one executed cycle. Never raises."""
         if not self._enabled:
             return
@@ -1316,6 +1327,9 @@ class LearningShadowController:
             from ..models.setpoint_tpi import SetpointSample
             model = self._runtime._zone(self._zone).setpoint_tpi
             now = datetime.fromisoformat(self._utcnow_iso())
+            # Next to a radiator that heats steadily, pulses would only disturb it.
+            model.may_pulse = not any(d.endswith(":True") for d in devices)
+            model.may_smooth = fine_steps
             if not model.use_devices(devices, now):
                 return
             if any(v is None or not math.isfinite(float(v)) for v in (target, room, fast, setpoint)):
@@ -1328,7 +1342,7 @@ class LearningShadowController:
                     outdoor=None if outdoor is None else float(outdoor),
                     setpoint=float(setpoint), offset_k=float(offset_c),
                     anticipation_k=float(anticipation_c), adaptive=bool(adaptive),
-                    commands=float(commands), recovering=bool(recovering),
+                    commands=float(commands), recovering=bool(recovering), duty=float(duty),
                     disturbed=bool(disturbed))):
                 self._runtime.mark_dirty()
         except Exception as err:

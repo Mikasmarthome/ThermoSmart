@@ -9,7 +9,7 @@ import pytest
 from custom_components.thermosmart.const import TPI_COEF_INT_DEFAULT as KP
 from custom_components.thermosmart.learning.models import setpoint_tpi as st
 from custom_components.thermosmart.learning.models.setpoint_tpi import SetpointSample, SetpointTpiModel
-from custom_components.thermosmart.tpi import AdaptiveSetpoint, compute_tpi
+from custom_components.thermosmart.tpi import AdaptiveSetpoint, SetpointDeadband, compute_tpi
 from tests.helpers_ha_runtime import FakeStore
 from tests.test_al2a_switch_safety_handover import T, TRV, TRV2, VALVE, World
 
@@ -91,6 +91,7 @@ class Feed:
 
     def __init__(self, needs=0.04, base_error=0.2, over=0.1, commands=40, m=None):
         self.m = m or SetpointTpiModel()
+        self.m.may_pulse = False                                   # smooth commands; pulses: test_al6
         self.t, self.out, self.needs = T0, OUT, needs
         self.base_error, self.over, self.commands = base_error, over, commands
 
@@ -190,7 +191,7 @@ def test_lead_is_learned_and_offered_before_the_adaptation_starts():
     f = Feed(over=0.6).days(3)
     p = f.m.parameters(f.t)
     assert f.m.phase == "baseline" and not p.adaptive
-    assert 0 < p.lead_min == f.m.lead <= st.LEAD_MAX_MIN
+    assert 0 < p.lead_min == f.m.lead <= 60.0
     before = f.m.lead
     f.day()
     assert f.m.phase == "active" and f.m.lead >= before, "it goes on from there"
@@ -236,7 +237,7 @@ def test_clearly_worse_than_the_baseline_ends_it_at_once():
 
 def test_more_overshoot_than_before_ends_it():
     f = active(over=0.1)
-    f.over = 0.5
+    f.over = 0.9
     f.days(5)
     assert f.m.last_end == "worse"
 
@@ -272,29 +273,31 @@ def test_no_benefit_ends_it_for_a_month():
     assert f.m.last_end in ("no_benefit", "no_effect")
     f = active()
     f.m.results = []
-    f.m.results = [(f.t, 0.19)] * 20
+    f.m.results = [(f.t, 0.19, 16.0)] * 20
     f.m.started = f.t - timedelta(days=7)
     f.m._judge(f.t)
     assert f.m.last_end == "no_benefit"
     assert (f.m.trust.pause_until - f.t).days == st.PAUSE_NO_BENEFIT_D
 
 
-def test_too_many_commands_get_a_coarser_grid_and_then_end_it():
-    f = active(needs=0.03, commands=20)
+def test_too_many_commands_end_it_unless_the_room_is_clearly_better():
+    f = active(needs=0.03, commands=45)
     f.m.base["rms"] = 0.13
-    f.commands = 26
+    f.commands = 60
     f.days(5)
-    assert f.m.coarse and f.m.parameters(f.t).coarse and f.m.phase == "active"
-    f.error = lambda target: 0.11                                  # hardly better
-    f.days(5)
+    assert f.m.phase == "active"
+    f.error = lambda target: 0.12                                  # hardly better
+    f.days(6)
     assert f.m.phase == "baseline" and f.m.last_end == "commands"
 
 
-def test_clear_improvement_may_cost_more_commands_but_not_any_number():
+def test_a_few_commands_are_free_and_there_is_an_upper_limit():
     f = active(needs=0.04, commands=10)
-    f.commands = 30
+    f.commands = st.COMMANDS_FREE - 5
+    f.error = lambda target: 0.11
     f.days(10)
-    assert f.m.coarse and f.m.phase == "active"
+    assert f.m.phase == "active"
+    f.error = lambda target: 0.0
     f.commands = st.CLEAR_COMMANDS + 5
     f.days(5)
     assert f.m.last_end == "commands"
@@ -426,22 +429,22 @@ def test_offset_and_valve_coefficient_are_bounded():
 
 # ── Coordinator ──────────────────────────────────────────────────────────────
 
-async def zone(world, *, trim=0.05, lead=0.0, room=21.0, trvs=(TRV,), phase="active", coarse=False, valve=False,
+async def zone(world, *, trim=0.05, lead=0.0, room=21.0, trvs=(TRV,), phase="active", valve=False,
                store=None, cfg=None):
     w = world(learning=True, room=room, trvs=trvs, store=store, cfg=cfg, trv_temp=20.0)
     if valve:
         w.states[VALVE] = ["20", {"min": 0, "max": 100}]
         w.c._auto_valve_map = {TRV: VALVE}
     await w.shadow.async_setup()
-    prepare(w, trim, lead, phase, coarse)
+    prepare(w, trim, lead, phase)
     w.c.set_active_control(True)
     return w
 
 
-def prepare(w, trim, lead=0.0, phase="active", coarse=False):
+def prepare(w, trim, lead=0.0, phase="active"):
     m, now = w.zr.setpoint_tpi, w.clock.now_utc()
-    m.trim, m.lead, m.phase, m.coarse = trim, lead, phase, coarse
-    m.base = {"rms": 0.2, "overshoot": 0.3, "commands": 40.0}
+    m.trim, m.lead, m.phase = trim, lead, phase
+    m.base = {"rms": 0.2, "overshoot": 0.3, "commands": 40.0, "delta": 16.0}
     m.started = m.changed_at = now - timedelta(days=1)
     for trust in (m.trust, m.lead_trust):
         trust.confirmed = [now - timedelta(days=d) for d in (3, 2, 1)]
@@ -484,11 +487,11 @@ async def test_without_both_switches_nothing_learned_is_used_or_trained(world, l
     await w.cycle()
     w.c.set_learning_switch(learning)
     w.c.set_active_control(active)
-    state = w.zr.setpoint_tpi.serialize()
+    state, band = w.zr.setpoint_tpi.serialize(), SetpointDeadband()
     for room in (20.6, 20.4, 20.2):
         w.states[T][0] = str(room)
         z = await w.cycle()
-        assert z["trv_setpoint"] == pytest.approx(deterministic(z, room), abs=0.06)
+        assert z["trv_setpoint"] == pytest.approx(band.next(21.0, deterministic(z, room)), abs=0.06)
         assert not z["tpi_setpoint_adaptive"] and z["tpi_coef_source"] == "deterministic_baseline"
         assert "_setpoint_tolerance" not in z and w.c._adaptive_setpoint.command is None
     assert w.zr.setpoint_tpi.serialize() == state and w.zr.setpoint_tpi._last is None

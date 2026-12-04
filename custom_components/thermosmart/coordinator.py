@@ -23,7 +23,10 @@ from .temperature_units import (
     is_plausible_temperature_c,
     to_internal_temperature_c,
 )
-from .tpi import AdaptiveSetpoint, CoastSetpoint, compute_tpi, duty_to_setpoint
+from .tpi import (
+    AdaptiveSetpoint, CoastSetpoint, PulseSetpoint, Recovery, SetpointDeadband, compute_tpi,
+    duty_to_setpoint,
+)
 from .const import (
     DOMAIN,
     DEFAULT_SCAN_INTERVAL,
@@ -389,7 +392,10 @@ class ThermoSmartCoordinator(
         self._valve_direction: int = 0
         # Adaptive setpoint TRVs: the last command and when it was decided (session only).
         self._adaptive_setpoint = AdaptiveSetpoint()
+        self._pulse_setpoint = PulseSetpoint()
         self._coast_setpoint = CoastSetpoint()
+        self._setpoint_deadband = SetpointDeadband()
+        self._recovery = Recovery()
 
         # Injectable clock — replaced by FakeClock in simulation/tests.
         # All fachliche Zeitaufrufe in this coordinator must go through self._clock.
@@ -1200,6 +1206,11 @@ class ThermoSmartCoordinator(
                     for eid in cfg.get("climate_entities", [])
                 )
 
+                # The radiators keep heating after the valves have closed. Until (or without) Learning
+                # knows this room better, a recovery ends by the default anticipation.
+                self._recovery.update(
+                    self._clock.now_utc(), target, recommendation.get("fast_room_temp"))
+
                 # AL3b: zones with setpoint TRVs may use a learned holding offset and rise
                 # anticipation (models/setpoint_tpi.py). Without effective Learning, without
                 # enough evidence or without benefit they keep the deterministic controller.
@@ -1208,19 +1219,24 @@ class ThermoSmartCoordinator(
                     _setpoint_tpi = self._learning_shadow.read_setpoint_tpi_safe(
                         target=target, fast=recommendation.get("fast_room_temp"),
                         outdoor=weather_data.get("temperature"),
-                        devices=self._trv_kinds(cfg))
+                        devices=self._trv_kinds(cfg), recovering=self._recovery.active)
                     recommendation["tpi_setpoint_adaptation"] = _setpoint_tpi.get("diag")
                 _grid = self._adaptive_setpoint_grid(cfg, _setpoint_trvs)
-                if _grid is None and _setpoint_tpi.get("adaptive"):
+                _pulse = bool(_setpoint_tpi.get("pulse"))
+                if _grid is None and _setpoint_tpi.get("adaptive") and not _pulse:
                     _setpoint_tpi["diag"].update(applied=False, reason="setpoint_steps_too_coarse")
-                _adaptive_sp = bool(_setpoint_tpi.get("adaptive")) and _grid is not None
-                if not _adaptive_sp:
+                _adaptive_sp = bool(_setpoint_tpi.get("adaptive")) and (
+                    _pulse or _grid is not None)
+                if not _adaptive_sp or _pulse:
                     self._adaptive_setpoint.reset()
+                if not _adaptive_sp or not _pulse:
+                    self._pulse_setpoint.reset()
                 recommendation["tpi_setpoint_adaptive"] = _adaptive_sp
                 recommendation["tpi_setpoint_offset_c"] = (
-                    _setpoint_tpi["offset_c"] if _adaptive_sp else 0.0)
-                # The deterministic law ends its recoveries by the same learned anticipation.
-                _coast_ant = 0.0 if _adaptive_sp else _setpoint_tpi.get("anticipation_c", 0.0)
+                    _setpoint_tpi["offset_c"] if _adaptive_sp and not _pulse else 0.0)
+                _coast_ant = 0.0
+                if _setpoint_trvs and not _adaptive_sp:
+                    _coast_ant = _setpoint_tpi.get("anticipation_c", self._recovery.anticipation)
                 if tpi_room is not None:
                     tpi_room += _coast_ant
                     if _coast_ant > 0:
@@ -1248,15 +1264,16 @@ class ThermoSmartCoordinator(
                         _valve_tpi = {
                             "adaptive": True, "anticipation_c": _setpoint_tpi["anticipation_c"],
                             "hold": _setpoint_tpi["valve_hold"]}
-                    elif _coast_ant > 0:
+                    elif _setpoint_trvs:
                         _valve_tpi = {"anticipation_c": _coast_ant}
                     if (_learning_mode_on and self._learning_shadow is not None
                             and self._all_trvs_valve_controlled(cfg)):
                         _valve_tpi = self._learning_shadow.read_valve_tpi_safe(
                             fast=recommendation.get("fast_room_temp"),
-                            outdoor=weather_data.get("temperature"))
+                            outdoor=weather_data.get("temperature"),
+                            recovering=self._recovery.active)
                         recommendation["tpi_valve_adaptation"] = _valve_tpi.get("diag")
-                    _anticipation = _valve_tpi.get("anticipation_c", 0.0)
+                    _anticipation = _valve_tpi.get("anticipation_c", self._recovery.anticipation)
                     if _valve_tpi.get("hold") is not None:
                         coef_ext = _valve_tpi["hold"]
                     if _valve_tpi.get("adaptive"):
@@ -1265,15 +1282,17 @@ class ThermoSmartCoordinator(
                     # Small corrections are held back, but never after a target change and
                     # never while the room is clearly too warm.
                     _hold_back = (
-                        _valve_tpi.get("adaptive")
-                        and self._valve_last_target is not None
+                        self._valve_last_target is not None
                         and abs(target - self._valve_last_target) <= 0.05
                         and current_temp is not None
                         and current_temp < target + TPI_VALVE_OVERHEAT_C)
                     self._valve_last_target = target
                     if current_temp is not None:
+                        # While the room rises the smoothed temperature is far behind it.
+                        _valve_room = (max(current_temp, tpi_room - _coast_ant)
+                                       if self._recovery.anticipation > 0 else current_temp)
                         dispatch_duty = compute_tpi(
-                            target, current_temp + _anticipation,
+                            target, _valve_room + _anticipation,
                             weather_data.get("temperature"),
                             coef_int, coef_ext,
                         )
@@ -1341,28 +1360,43 @@ class ThermoSmartCoordinator(
                         trv_setpoint = target
                         recommendation["boost_suppressed_at_target"] = True
                     _coast = None
-                    if _adaptive_sp or tpi_room is None or not _setpoint_tpi.get("lead_min"):
+                    if _adaptive_sp or tpi_room is None:
                         self._coast_setpoint.reset()
                     else:
                         _coast = self._coast_setpoint.next(
                             target=target, room=tpi_room - _coast_ant, anticipation=_coast_ant)
                     if _coast is not None:
                         trv_setpoint = _coast
+                    if _adaptive_sp:
+                        self._setpoint_deadband.reset()
+                    else:
+                        trv_setpoint = self._setpoint_deadband.next(target, trv_setpoint)
                     if _coast_ant > 0:
                         recommendation["tpi_anticipation_c"] = round(_coast_ant, 3)
                     if _adaptive_sp:
-                        trv_setpoint = self._adaptive_setpoint.next(
-                            self._clock.now_utc(), target=target, room=tpi_room,
-                            offset=_setpoint_tpi["offset_c"],
-                            anticipation=_setpoint_tpi["anticipation_c"],
-                            grid=AdaptiveSetpoint.COARSE_GRID_K if _setpoint_tpi["coarse"]
-                            else _grid)
+                        if _pulse:
+                            dispatch_duty = compute_tpi(
+                                target, tpi_room + _setpoint_tpi["anticipation_c"],
+                                weather_data.get("temperature"),
+                                coef_int, _setpoint_tpi["hold"])
+                            trv_setpoint = self._pulse_setpoint.next(
+                                self._clock.now_utc(), target=target, room=tpi_room,
+                                duty=dispatch_duty / 100.0,
+                                anticipation=_setpoint_tpi["anticipation_c"],
+                                pulse_min=_setpoint_tpi["pulse_min"])
+                        else:
+                            trv_setpoint = self._adaptive_setpoint.next(
+                                self._clock.now_utc(), target=target, room=tpi_room,
+                                offset=_setpoint_tpi["offset_c"],
+                                anticipation=_setpoint_tpi["anticipation_c"],
+                                grid=_grid)
                         recommendation["boost_suppressed_at_target"] = False
                         recommendation["tpi_anticipation_c"] = round(_setpoint_tpi["anticipation_c"], 3)
-                        recommendation["tpi_coef_source"] = "adaptive_setpoint"
+                        recommendation["tpi_coef_source"] = (
+                            "adaptive_pulses" if _pulse else "adaptive_setpoint")
                         # The grid already limits the number of commands.
                         recommendation["_setpoint_tolerance"] = 0.25
-                        if not has_valve:
+                        if not has_valve and not _pulse:
                             # Heat is requested as far as the setpoint is above the room.
                             dispatch_duty = max(0.0, min(
                                 100.0, (trv_setpoint - tpi_room) / TPI_MAX_BOOST_CELSIUS * 100.0))
@@ -1691,6 +1725,8 @@ class ThermoSmartCoordinator(
                             offset_c=recommendation.get("tpi_setpoint_offset_c") or 0.0,
                             adaptive=bool(recommendation.get("tpi_setpoint_adaptive")),
                             recovering=self._adaptive_setpoint.recovering,
+                            duty=(recommendation.get("tpi_duty_cycle") or 0.0) / 100.0,
+                            fine_steps=self._adaptive_setpoint_grid(cfg, _trvs) is not None,
                             commands=sum(e in _sp_stats.effective_setpoints_by_entity
                                          for e in _trvs) / len(_trvs),
                             devices=self._trv_kinds(cfg))
@@ -1748,7 +1784,7 @@ class ThermoSmartCoordinator(
             state = self.hass.states.get(entity_id)
             if state is not None:
                 steps.append(finite_float(state.attributes.get("target_temp_step")) or 0.0)
-        return max(steps) if max(steps) <= AdaptiveSetpoint.COARSE_GRID_K else None
+        return max(steps) if max(steps) <= AdaptiveSetpoint.MAX_GRID_K else None
 
     def _obsolete_cycle_result(self, weather_data: dict, recommendation: dict, presence) -> dict:
         """Result of a cycle whose decision became obsolete: display data only."""

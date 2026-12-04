@@ -294,6 +294,15 @@ def test_growing_swing_counts_as_harm():
     assert f.m.hold == before and f.m.hold_trust.failures
 
 
+@pytest.mark.parametrize("later, blamed", [(0, True), (vt.HARM_WITHIN_D, False)])
+def test_a_step_is_not_blamed_for_what_happens_days_later(later, blamed):
+    f = mature(0.018, days=8)
+    f.m.trial = {"from": f.m.hold - 0.004, "step": 0.004, "effect": 0.1, "error": 0.02, "swing": 0.02}
+    f.m.windows, f.m.changed_at = [], f.t - timedelta(days=later)
+    f.hours(9, room=21.3)
+    assert bool(f.m.hold_trust.failures) is blamed
+
+
 def test_tiny_step_is_not_blamed_for_what_it_cannot_cause():
     f = mature(0.018, days=8)
     f.m.trial = {"from": f.m.hold - 0.001, "step": 0.001, "effect": 0.001 * 16 / KP, "error": 0.02, "swing": 0.02}

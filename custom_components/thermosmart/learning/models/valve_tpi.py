@@ -68,6 +68,7 @@ HOLD_AGREE_SHARE = 2 / 3          # ... and how many of them must
 HARM_MARGIN_K = 0.03
 HARM_MIN_K = 0.10
 HARM_SWING_K = 0.08
+HARM_WITHIN_D = 3.0                # what goes wrong later has another reason
 HARM_MIN_EFFECT_K = 0.05          # a step that cannot move the room this much cannot have harmed
 
 
@@ -213,12 +214,12 @@ class ValveTpiModel(RoomResponse):
     def _trial_harmed(self, ts: datetime) -> bool:
         """Compare the latest observed temperatures with those before the last step.
 
-        Judged with every new window until the next step replaces the trial."""
+        Judged with every new window for a few days, or until the next step replaces the trial."""
         latest = self.windows[-HOLD_MIN_WINDOWS:]
         if len(latest) < HOLD_MIN_WINDOWS:
             return False
         t = self.trial
-        if t["effect"] < HARM_MIN_EFFECT_K:
+        if t["effect"] < HARM_MIN_EFFECT_K or _days(ts, self.changed_at) > HARM_WITHIN_D:
             return False
         error = median([e for _, _, e, _ in latest])
         swing = median([s for _, _, _, s in latest])

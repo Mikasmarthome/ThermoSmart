@@ -105,6 +105,7 @@ CHANGE_AFTER_D, CHANGE_LATE_D = 5.0, 14.0
 CHANGE_ERROR_K, CHANGE_SHARE = 0.15, 0.75
 CHANGE_OVERSHOOT_K = 0.35
 BACK_ERROR_K, BACK_SHARE = 0.18, 1.15
+BACK_EARLY_D, BACK_EARLY_SHARE = 5.0, 1.4      # that much worse need not be watched any longer
 TRIED_D = 120.0                   # ... and not again for this long if it did not do better
 
 # -- commands -------------------------------------------------------------------------
@@ -116,7 +117,7 @@ COMMANDS_FREE = 40.0              # the deterministic law may need very few; thi
 # More than that only for a clear improvement, and never without a limit: a baseline that jumps
 # between two setpoints needs few commands and lets the room swing.
 CLEAR_SHARE = 0.85
-CLEAR_COMMANDS = 95.0
+CLEAR_COMMANDS = 120.0
 WEATHER_MAX = 2.0                 # a colder month may need this many times the commands
 
 # -- pulses (tpi.PulseSetpoint) -------------------------------------------------------
@@ -512,7 +513,7 @@ class SetpointTpiModel(RoomResponse):
         if (_days(ts, self.started) >= (BENEFIT_AFTER_PULSES_D if pulse else BENEFIT_AFTER_D)
                 and not self._beneficial(ts)):
             return self._end(ts, "no_benefit")
-        if (_days(ts, self.started) >= (BENEFIT_AFTER_PULSES_D if pulse else CHANGE_AFTER_D)
+        if (_days(ts, self.started) >= (BACK_EARLY_D if pulse else CHANGE_AFTER_D)
                 and self._change(ts)):
             return self._end(ts, "no_benefit")
         commands = self.commands_per_day()
@@ -528,8 +529,9 @@ class SetpointTpiModel(RoomResponse):
             return False
         if self.mode == PULSE:
             before = self.tried.get(SMOOTH)
-            return (before is not None and before[1] is not None
-                    and recent > max(BACK_ERROR_K, BACK_SHARE * before[1]))
+            early = _days(ts, self.started) < BENEFIT_AFTER_PULSES_D
+            return (before is not None and before[1] is not None and recent > max(
+                BACK_ERROR_K, (BACK_EARLY_SHARE if early else BACK_SHARE) * before[1]))
         # A clear improvement is not given up at once, but it is compared before long.
         enough = CHANGE_ERROR_K
         if _days(ts, self.started) < CHANGE_LATE_D:

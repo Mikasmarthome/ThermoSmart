@@ -103,14 +103,12 @@ async def test_learned_lead_ends_a_recovery_of_the_deterministic_law(world):
     assert w.sp() > 22.0 and z["trv_setpoint"] == pytest.approx(deterministic(z, 20.1), abs=0.25)
 
 
-@pytest.mark.parametrize("why", ["learning_off", "no_lead", "unconfirmed", "paused", "other_devices"])
-async def test_without_a_usable_lead_the_command_is_exactly_the_deterministic_one(world, why):
+@pytest.mark.parametrize("why", ["learning_off", "unconfirmed", "paused", "other_devices"])
+async def test_without_a_confirmed_lead_the_command_is_exactly_the_deterministic_one(world, why):
     w = await zone(world, trim=0.0, lead=30.0, room=19.0, phase="baseline")
     m = w.zr.setpoint_tpi
     if why == "learning_off":
         w.c.set_learning_switch(False)
-    elif why == "no_lead":
-        m.lead = 0.0
     elif why == "unconfirmed":
         m.lead_trust.confirmed = m.lead_trust.confirmed[:1]
     elif why == "paused":
@@ -126,15 +124,15 @@ async def test_without_a_usable_lead_the_command_is_exactly_the_deterministic_on
         z, expected = await w.cycle(), await plain.cycle()
         assert z["trv_setpoint"] == expected["trv_setpoint"] and w.sp() == plain.sp()
         assert z["tpi_duty_cycle"] == expected["tpi_duty_cycle"]
-        assert z["trv_setpoint"] > 23 or room > 20.6, "raised at once, as ever"
-        assert "tpi_anticipation_c" not in z
+        assert z.get("tpi_anticipation_c") == expected.get("tpi_anticipation_c")
 
 
 async def test_switching_learning_off_while_coasting_returns_to_the_deterministic_law(world):
     w, _ = await coasting(world)
     w.c.set_learning_switch(False)
     z = await w.cycle()
-    assert z["trv_setpoint"] == pytest.approx(deterministic(z, 20.0), abs=0.06) and w.sp() > 24
+    assert z["trv_setpoint"] == pytest.approx(
+        deterministic(z, 20.0 + 12 * 0.04 * 0.8), abs=0.06) and w.sp() > 24, "the default one at most"
     assert w.c._coast_setpoint.command is None
 
 

@@ -89,7 +89,7 @@ TPI_COEF_EXT_DEFAULT  = 0.01   # Duty-Cycle-Anteil pro °C Außentemperatur-Delt
 # Gate 4 in read_tpi_coefficients_safe() and all unit assertions use this constant.
 UNIT_C_PER_H = "C/h"
 TPI_MAX_BOOST_CELSIUS = 8.0    # max. °C über Zieltemp für Setpoint-Konvertierung
-# Adaptive direct-valve control only: smallest change of the opening worth a command (% points).
+# Direct-valve control: smallest change of the opening worth a command (% points).
 # 0 and 100 %, a changed target and a room clearly above target are always sent.
 # A change below the second value must also point in the same direction for two cycles: the
 # smoothed room temperature has 0.1 °C steps, and one step alone is 6 % points of opening.

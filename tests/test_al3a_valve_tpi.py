@@ -143,7 +143,7 @@ def test_learns_the_coefficient_the_room_needs(needs):
 
 def test_cold_start_uses_the_deterministic_values():
     p = ValveTpiModel(KP).parameters(T0)
-    assert (p.hold, p.lead_min, p.adaptive) == (0.01, 0.0, False)
+    assert (p.hold, p.lead_min, p.lead_confirmed, p.adaptive) == (0.01, 12.0, False, False)
 
 
 def test_first_step_needs_windows_from_two_days_and_known_recoveries():
@@ -326,19 +326,30 @@ def test_repeated_failures_suspend_the_adaptation_and_use_deterministic_values()
 
 # ── Rise anticipation ────────────────────────────────────────────────────────
 
-def test_anticipation_starts_only_after_several_overshooting_recoveries():
+def test_learned_anticipation_is_used_only_once_it_is_confirmed():
     f = Feed()
+    f.recovery_day(0.8)
+    f.recovery_day(0.8)
+    p = f.m.parameters(f.t)
+    assert f.m.lead > 12.0 and (p.lead_min, p.lead_confirmed) == (12.0, False)
+    f.recovery_day(0.8)
+    p = f.m.parameters(f.t)
+    assert p.lead_source == "adaptive" and p.lead_min == f.m.lead and p.lead_confirmed
+
+
+def test_a_room_that_needs_no_anticipation_gets_it_back_only_after_several_overshoots():
+    f = Feed()
+    f.m.lead = 0.0
     f.recovery_day(0.8)
     f.recovery_day(0.8)
     assert f.m.lead == 0.0
     f.recovery_day(0.8)
     assert 0 < f.m.lead <= rr.LEAD_MAX_STEP_MIN
-    p = f.m.parameters(f.t)
-    assert p.lead_source == "adaptive" and p.lead_min == f.m.lead
 
 
 def test_three_recoveries_of_one_day_are_not_enough():
     f = Feed()
+    f.m.lead = 0.0
     for _ in range(3):
         f.recovery(0.8)
     assert len(f.m.recoveries) == 3 and f.m.lead == 0.0
@@ -348,16 +359,18 @@ def test_no_anticipation_without_overshoot_or_in_a_slow_room():
     f = Feed()
     for _ in range(6):
         f.recovery_day(0.1)
-    assert f.m.lead == 0.0
-    f = Feed()
-    for _ in range(6):
-        f.recovery_day(0.5, rise=0.006)
-    assert f.m.lead == 0.0
+    assert 0 < f.m.lead < 12.0, "a little less each time"
+    for lead in (0.0, 12.0):
+        f = Feed()
+        f.m.lead = lead
+        for _ in range(6):
+            f.recovery_day(0.5, rise=0.006)
+        assert f.m.lead == lead, "it cannot act there"
 
 
 def test_anticipation_step_day_and_total_limits():
     f = Feed()
-    last = 0.0
+    last = f.m.lead
     for _ in range(20):
         f.recovery_day(2.0, rise=0.02)
         assert f.m.lead - last <= rr.LEAD_MAX_STEP_MIN + 1e-9
@@ -399,6 +412,7 @@ def test_two_stalls_in_a_row_roll_back_to_the_last_good_anticipation():
 
 def test_room_that_stops_short_without_anticipation_teaches_nothing():
     f = Feed()
+    f.m.lead = 0.0
     for _ in range(4):
         f.recovery_day(0, stall=True)
     assert not f.m.recoveries and f.m.lead == 0.0
@@ -443,7 +457,7 @@ def test_old_values_are_not_applied_until_confirmed_again():
     stored = (f.m.hold, f.m.lead)
     f.t += timedelta(days=40)
     p = f.m.parameters(f.t)
-    assert (p.hold, p.lead_min) == (vt.HOLD_DEFAULT, 0.0)
+    assert (p.hold, p.lead_min) == (vt.HOLD_DEFAULT, 12.0)
     assert p.hold_source == p.lead_source == "deterministic:unconfirmed"
     assert (f.m.hold, f.m.lead) == stored, "kept"
     f.day(0.018)
@@ -495,7 +509,7 @@ def test_invalid_state_starts_from_the_defaults(change):
     f = mature(0.018, days=4)
     m = ValveTpiModel(KP)
     assert m.restore({**f.m.serialize(), **change}) is False
-    assert (m.hold, m.lead, m.parameters(f.t).adaptive) == (0.01, 0.0, False)
+    assert (m.hold, m.lead, m.parameters(f.t).adaptive) == (0.01, 12.0, False)
     assert m.restore(None) is False and m.restore([1]) is False
 
 
@@ -543,7 +557,7 @@ async def test_anticipation_reduces_demand_while_the_room_rises(world):
         z = await w.cycle()
     assert z["tpi_anticipation_c"] == pytest.approx(1.2, abs=0.05)
     assert z["tpi_duty_cycle"] == compute_tpi(
-        21.0, z["current_temp"] + 30 * 0.04, z["outdoor_temp"], KP, 0.01)
+        21.0, 20.0 + 30 * 0.04, z["outdoor_temp"], KP, 0.01), "from the reading, not the average behind it"
 
 
 @pytest.mark.parametrize(("learning", "active"), [(True, False), (False, True), (False, False)])
@@ -556,9 +570,10 @@ async def test_without_both_switches_nothing_learned_is_used_or_trained(world, l
     for k in range(5):
         w.states[T][0] = str(round(19.0 + 0.2 * k, 1))
         z = await w.cycle()
-        assert z["tpi_duty_cycle"] == compute_tpi(21.0, z["current_temp"], z["outdoor_temp"], KP, 0.01)
+        room = z["fast_room_temp"] + w.c._recovery.anticipation if w.c._recovery.anticipation else z["current_temp"]
+        assert z["tpi_duty_cycle"] == compute_tpi(21.0, room, z["outdoor_temp"], KP, 0.01)
+        assert w.c._recovery.anticipation <= 12 * 0.04 + 1e-9
         assert z["tpi_coef_ext"] == 0.01 and z["tpi_coef_source"] == "deterministic_baseline"
-        assert not z.get("_valve_min_change_pct")
     assert w.zr.valve_tpi.serialize() == state
     assert w.zr.valve_tpi._last is None, "the interrupted observation is discarded"
 
@@ -663,12 +678,14 @@ async def test_warm_room_is_never_held_back(world):
     assert z["tpi_duty_cycle"] > 0 and w.sent("set_value")
 
 
-async def test_deterministic_valve_commands_are_unchanged(world):
+async def test_deterministic_valve_commands_are_held_back_in_the_same_way(world):
     w = await _valve_zone(world, prepared=False)
     z = await w.cycle()
-    w.states[VALVE][0] = str(round(z["tpi_duty_cycle"]) + 1)
-    await w.cycle()
-    assert w.sent("set_value"), "every 1 % step as before"
+    duty = round(z["tpi_duty_cycle"])
+    for away, sent in ((2, False), (9, False), (11, True)):
+        w.states[VALVE][0] = str(duty + away)
+        await w.cycle()
+        assert bool(w.sent("set_value")) is sent, away
 
 
 @pytest.mark.parametrize("disturb", ["window", "sensor", "jump", "failure", "dispatch"])

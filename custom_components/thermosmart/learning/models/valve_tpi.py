@@ -11,7 +11,8 @@ Controller, for zones whose TRVs are ALL controlled by valve position::
              temperature, per K of difference between room target and outdoor temperature.
              Deterministic value 0.01. A wrong value shows as a lasting temperature error.
   * ``lead`` rise anticipation, minutes: how far ahead the current rise is continued. The
-             radiator keeps heating after the valve has closed. Deterministic value 0.
+             radiator keeps heating after the valve has closed. Deterministic value 12, in
+             recoveries only (tpi.Recovery).
   * ``rise`` slope of the fast room signal in K/min, only while the room clearly warms up.
 
 What is learned from, and what is not
@@ -39,7 +40,7 @@ from typing import Any, Mapping, Optional
 
 from .base import clamp, median
 from .room_response import (
-    CONFIRM_MIN_DAYS, LEAD_MAX_MIN, MAX_WINDOW_ERROR_K, WINDOW_MAX_AGE_D,
+    CONFIRM_MIN_DAYS, MAX_WINDOW_ERROR_K, WINDOW_MAX_AGE_D,
     RoomResponse, _LOG, _Trust, _days, _num, _ts,
 )
 
@@ -91,6 +92,7 @@ class ValveParameters:
     lead_min: float
     hold_source: str              # "adaptive" | "deterministic:<reason>"
     lead_source: str
+    lead_confirmed: bool = False
 
     @property
     def adaptive(self) -> bool:
@@ -133,13 +135,14 @@ class ValveTpiModel(RoomResponse):
         hold_no = self.hold_trust.applicable(now)
         lead_no = self.lead_trust.applicable(now)
         hold = HOLD_DEFAULT if hold_no else clamp(self.hold, 0.0, HOLD_MAX)
-        lead = 0.0 if lead_no else clamp(self.lead, 0.0, LEAD_MAX_MIN)
+        lead, confirmed = self.applied_lead(now)
         return ValveParameters(
             hold=hold, lead_min=lead,
             hold_source="deterministic:" + hold_no if hold_no else (
                 "adaptive" if hold != HOLD_DEFAULT else "deterministic:unchanged"),
             lead_source="deterministic:" + lead_no if lead_no else (
-                "adaptive" if lead > 0 else "deterministic:not_needed"))
+                "adaptive" if lead > 0 else "deterministic:not_needed"),
+            lead_confirmed=confirmed)
 
     # -- learning the holding coefficient -----------------------------------------
 

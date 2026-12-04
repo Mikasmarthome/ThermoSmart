@@ -12,6 +12,9 @@ import math
 from datetime import datetime, timedelta
 from typing import Any, Mapping, Optional
 
+from ...tpi import (
+    ANTICIPATION_MAX_K, LEAD_DEFAULT_MIN, RISE_MIN_K_PER_MIN, RISE_POINTS, room_rise,
+)
 from .base import clamp, is_finite, median
 
 LEAD_MAX_MIN = 60.0
@@ -22,9 +25,6 @@ SETTLE_S = 7200.0                 # constant target AND room near it before a wi
 WINDOW_MAX_AGE_D = 10.0
 
 # -- rise anticipation -----------------------------------------------------------
-RISE_POINTS = 5
-RISE_MIN_K_PER_MIN = 0.010        # below: noise, quantisation or a slow room
-ANTICIPATION_MAX_K = 2.5
 RECOVERY_MIN_DEFICIT_K = 0.8
 REACHED_BAND_K = 0.1
 PEAK_WATCH_S = 5400.0
@@ -131,8 +131,8 @@ class RoomResponse:
     """Observation of one zone: settled windows, recoveries and the anticipation learned from them."""
 
     def _reset_response(self) -> None:
-        self.lead = 0.0
-        self.good_lead = 0.0
+        self.lead = LEAD_DEFAULT_MIN
+        self.good_lead = LEAD_DEFAULT_MIN
         self.lead_trust = _Trust()
         # finished recoveries: (ts, overshoot K, fastest rise K/min, stalled)
         self.recoveries: list[tuple[datetime, float, float, bool]] = []
@@ -152,17 +152,15 @@ class RoomResponse:
 
     def rise(self, now: datetime, fast: float) -> float:
         """Slope of the fast room signal in K/min; 0 unless the room clearly warms up."""
-        pts = [p for p in self._points if 0 < (now - p[0]).total_seconds() <= 1800]
-        pts = (pts + [(now, fast)])[-RISE_POINTS:]
-        if len(pts) < RISE_POINTS:
-            return 0.0
-        xs = [(t - pts[0][0]).total_seconds() / 60.0 for t, _ in pts]
-        mx, my = sum(xs) / len(xs), sum(v for _, v in pts) / len(pts)
-        var = sum((x - mx) ** 2 for x in xs)
-        if var <= 0:
-            return 0.0
-        slope = sum((x - mx) * (v - my) for x, (_, v) in zip(xs, pts)) / var
-        return slope if math.isfinite(slope) and slope >= RISE_MIN_K_PER_MIN else 0.0
+        return room_rise(self._points, now, fast)
+
+    def applied_lead(self, now: datetime) -> tuple[float, bool]:
+        """Minutes to use now, and whether they are confirmed. An unconfirmed value may be used in
+        recoveries only (tpi.Recovery), and only up to the default."""
+        lead = clamp(self.lead, 0.0, LEAD_MAX_MIN)
+        if self.lead_trust.applicable(now):
+            return min(lead, LEAD_DEFAULT_MIN), False
+        return lead, True
 
     def anticipation(self, now: datetime, fast: float, lead_min: float) -> float:
         """Temperature still to come, in K."""
@@ -254,7 +252,7 @@ class RoomResponse:
             return True                           # too slow for anticipation to act at all
         if 0.0 <= overshoot <= 2 * OVERSHOOT_GOAL_K:
             self.good_lead = self.lead
-        self._move_lead(ts, LEAD_GAIN * (overshoot - OVERSHOOT_GOAL_K) / rise)
+        self._move_lead(ts, LEAD_GAIN * (overshoot - self._overshoot_goal()) / rise)
         return True
 
     def _move_lead(self, ts: datetime, delta: float) -> None:
@@ -272,6 +270,9 @@ class RoomResponse:
         if len(self.recoveries) >= LEAD_MIN_RECOVERIES:
             return True
         return not self.recoveries and _days(ts, self.first_seen) >= 7.0
+
+    def _overshoot_goal(self) -> float:
+        return OVERSHOOT_GOAL_K
 
     def _heats_again(self, s: Any, recovery: dict[str, Any]) -> bool:
         """Has the controller started to heat anew? What follows is not the radiator's afterheat."""

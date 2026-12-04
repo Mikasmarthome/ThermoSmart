@@ -240,6 +240,19 @@ def test_pulses_that_help_but_less_than_the_smooth_commands_do_not_stay():
     assert PULSE in mode and mode[-1] == SMOOTH and f.m.phase == "active"
 
 
+@pytest.mark.parametrize(("error", "days"), [(0.30, 5), (0.25, 10)])
+def test_the_worse_the_pulses_do_the_sooner_they_end(error, days):
+    f = switching()
+    f.m.base["rms"] = 0.5
+    f.error = lambda target: -0.2 if f.m.mode == SMOOTH else -error
+    while f.m.mode == SMOOTH:
+        f.day()
+    start = f.t
+    while f.m.mode == PULSE:
+        f.day(duty=0.2)
+    assert days <= (f.t - start).days <= days + 2
+
+
 def test_a_room_whose_error_is_small_enough_keeps_its_smooth_commands():
     f = active(base_error=0.25)
     f.m.may_pulse = True
@@ -420,7 +433,7 @@ def test_the_command_budget_follows_the_weather():
 
 def test_more_commands_need_a_clear_improvement_and_have_an_upper_limit():
     assert judged(rms=0.16, commands=90) == "" and judged(rms=0.18, commands=90) == "commands"
-    assert judged(rms=0.05, commands=96) == "commands"
+    assert judged(rms=0.05, commands=118) == "" and judged(rms=0.05, commands=122) == "commands"
     assert judged(rms=0.19, commands=39, base_commands=10.0) == "", "few, whatever the share is"
     assert judged(rms=0.19, commands=41, base_commands=10.0) == "commands"
 

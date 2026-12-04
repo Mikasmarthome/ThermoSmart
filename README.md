@@ -269,7 +269,7 @@ ThermoSmart combines two independent switches:
 
 - **Learning enabled + Active Control off** — ThermoSmart only monitors. Learning is paused and resumes with Active Control; everything learned so far is kept.
 - **Learning disabled + Active Control on** — ThermoSmart controls deterministically using TPI, without anything learned.
-- **Learning enabled + Active Control on** — ThermoSmart controls adaptively: the Learning runtime supplies the preheat timing it has learned for the zone, falling back to deterministic defaults until there is enough evidence. On zones whose TRVs are all controlled by valve position it also learns how far the valve must stay open to hold the temperature and how early it has to close before the target. Zones with setpoint TRVs learn the same for the setpoint (see *Adaptive setpoint* above).
+- **Learning enabled + Active Control on** — ThermoSmart controls adaptively: the Learning runtime supplies the preheat timing it has learned for the zone, falling back to deterministic defaults until there is enough evidence. It also checks at each start of a comfort period whether the room was warm in time, and lengthens or shortens the next pre-heatings accordingly (by a factor of 0.4 to 1.5, 4 hours at most). On zones whose TRVs are all controlled by valve position it also learns how far the valve must stay open to hold the temperature and how early it has to close before the target. Zones with setpoint TRVs learn the same for the setpoint (see *Adaptive setpoint* above).
 - **Both off** — ThermoSmart only monitors that zone.
 
 **Does ThermoSmart still use the outdoor temperature?**

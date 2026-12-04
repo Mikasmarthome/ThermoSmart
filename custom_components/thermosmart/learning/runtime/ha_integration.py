@@ -20,6 +20,7 @@ import asyncio
 import hashlib
 import logging
 import math
+from datetime import datetime
 from typing import Any, Callable, Mapping, Optional
 
 from ..clock import Clock
@@ -1222,7 +1223,6 @@ class LearningShadowController:
         if not self._enabled or fast is None:
             return {}
         try:
-            from datetime import datetime
             model = self._runtime._zone(self._zone).valve_tpi
             now = datetime.fromisoformat(self._utcnow_iso())
             p = model.parameters(now)
@@ -1248,7 +1248,6 @@ class LearningShadowController:
         if not self._enabled:
             return
         try:
-            from datetime import datetime
             from ..models.valve_tpi import ValveSample
             model = self._runtime._zone(self._zone).valve_tpi
             now = self._utcnow_iso()
@@ -1279,7 +1278,6 @@ class LearningShadowController:
         if not self._enabled or fast is None or target is None:
             return {}
         try:
-            from datetime import datetime
             from ..models.setpoint_tpi import PULSE
             model = self._runtime._zone(self._zone).setpoint_tpi
             now = datetime.fromisoformat(self._utcnow_iso())
@@ -1323,7 +1321,6 @@ class LearningShadowController:
         if not self._enabled:
             return
         try:
-            from datetime import datetime
             from ..models.setpoint_tpi import SetpointSample
             model = self._runtime._zone(self._zone).setpoint_tpi
             now = datetime.fromisoformat(self._utcnow_iso())
@@ -1347,6 +1344,33 @@ class LearningShadowController:
                 self._runtime.mark_dirty()
         except Exception as err:
             self._record_error("setpoint_tpi_observe", err)
+
+    # ── AL6: comfort-start feedback for the pre-heating time ─────────────────
+
+    def observe_preheat_timing_safe(self, *, target, room, preheating: bool, status,
+                                    planned_min, disturbed: bool) -> None:
+        """Measure with one executed cycle whether pre-heating was in time. Never raises."""
+        if not self._enabled:
+            return
+        try:
+            model = self._runtime._zone(self._zone).preheat_timing
+            if any(v is None or not math.isfinite(float(v)) for v in (target, room)):
+                model.reset_session()
+                return
+            if model.observe(datetime.fromisoformat(self._utcnow_iso()), target=float(target),
+                             room=float(room), preheating=bool(preheating),
+                             status=str(status), planned_min=float(planned_min or 0.0), disturbed=bool(disturbed)):
+                self._runtime.mark_dirty()
+        except Exception as err:
+            self._record_error("preheat_timing_observe", err)
+
+    def preheat_factor_safe(self, status) -> Optional[float]:
+        """Factor that measured comfort starts give the pre-heating time (diagnostics)."""
+        try:
+            model = self._runtime._zone(self._zone).preheat_timing
+            return round(model.factor(datetime.fromisoformat(self._utcnow_iso()), str(status)), 2)
+        except Exception:
+            return None
 
     def freshness_gate_snapshot(self) -> dict:
         """Last gate verdict per model (``fresh``/``aging`` applied; others fell back, e.g.
@@ -1715,6 +1739,7 @@ class LearningShadowController:
     # still surfaced as a diagnostic value; it just never enters the duration math.)
     # Absolute maximum preheat allowed from Learning (prevents runaway early starts).
     _PREHEAT_MAX_MIN: float = 180.0
+    _PREHEAT_PROVEN_MAX_MIN: float = 240.0  # only after measured comfort starts (preheat_timing.py)
     # Minimum temperature deficit that justifies a preheat command (°C).
     _PREHEAT_MIN_DELTA_C: float = 0.5
     # Legacy alias kept for any external references; remove in v1.2
@@ -1814,7 +1839,24 @@ class LearningShadowController:
             self._record_error("onset_delay_read", err)
         return self._ONSET_DELAY_PRIOR_MIN, "cold_start_prior"
 
-    def read_preheat_minutes_safe(
+    def read_preheat_minutes_safe(self, current_temp: Optional[float], comfort_temp: float,
+                                  **outdoor) -> tuple:
+        """Pre-heating time and its status, see ``_read_preheat_minutes``.
+
+        AL6: multiplied by what measured comfort starts have shown to be right for this room
+        (models/preheat_timing.py; 1 without evidence). Only here a time may exceed
+        ``_PREHEAT_MAX_MIN``: the room has proved that it needs it."""
+        minutes, status = self._read_preheat_minutes(current_temp, comfort_temp, **outdoor)
+        try:
+            factor = self._runtime._zone(self._zone).preheat_timing.factor(
+                datetime.fromisoformat(self._utcnow_iso()), status) if self._enabled else 1.0
+            if factor != 1.0:
+                minutes = round(min(minutes * factor, self._PREHEAT_PROVEN_MAX_MIN), 1)
+        except Exception as err:
+            self._record_error("preheat_timing_read", err)
+        return minutes, status
+
+    def _read_preheat_minutes(
         self,
         current_temp: Optional[float],
         comfort_temp: float,

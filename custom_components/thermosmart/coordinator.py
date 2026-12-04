@@ -1715,6 +1715,12 @@ class ThermoSmartCoordinator(
                         or not recommendation.get("room_reference_available")
                         or recommendation.get("room_signal_discontinuity")
                         or _vv_stats.targets_failed)
+                    self._learning_shadow.observe_preheat_timing_safe(
+                        target=_observed["target"], room=_observed["fast"],
+                        preheating=bool(recommendation.get("preheat_active")),
+                        status=recommendation.get("preheat_status"),
+                        planned_min=recommendation.get("preheat_minutes"),
+                        disturbed=bool(_disturbed or recommendation.get("override_active")))
                     if self._all_trvs_valve_controlled(cfg):
                         self._learning_shadow.observe_valve_tpi_safe(
                             **_observed, disturbed=_disturbed,

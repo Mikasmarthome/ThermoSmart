@@ -331,7 +331,7 @@ def test_the_demand_of_all_hours_becomes_the_holding_coefficient():
         t = hold_windows(m, t, 0.32) + timedelta(hours=9)
         steps.append(m.hold - before)
     assert m.hold == pytest.approx(0.02, abs=0.001), "0.32 at 16 K, though every hour says something else"
-    assert max(steps) <= st.HOLD_MAX_STEP + 1e-9
+    assert max(steps) <= st.HOLD_FIRST_STEP + 1e-9
 
 
 def test_a_room_that_is_warm_without_us_says_nothing_about_the_demand():
@@ -348,7 +348,69 @@ def test_a_few_hours_are_not_enough():
     assert m.hold == 0.01
     m = pulsing(SetpointTpiModel(), T0, days_ago=2)
     hold_windows(m, T0, 0.32, hours=2 + st.HOLD_MIN_WINDOWS)
-    assert m.hold == pytest.approx(0.01 + st.HOLD_MAX_STEP)
+    assert m.hold == pytest.approx(0.01 + st.HOLD_FIRST_STEP)
+    m = pulsing(SetpointTpiModel(), T0, days_ago=st.HOLD_FIRST_D + 1)
+    hold_windows(m, T0, 0.25, hours=2 + st.HOLD_MIN_WINDOWS)
+    assert m.hold == pytest.approx(0.01 + st.HOLD_MAX_STEP), "later only in small steps"
+
+
+def test_a_room_that_suddenly_needs_more_is_followed_within_two_days():
+    m = pulsing(SetpointTpiModel(), T0, days_ago=15, hold=0.018)
+    t = T0
+    for _ in range(3):
+        t = hold_windows(m, t, 0.29) + timedelta(hours=9)
+    m.changed_at = t - timedelta(days=10)
+    assert m.hold == pytest.approx(0.018, abs=0.001)
+    before = m.hold
+    for room in (20.7, 20.95):
+        t = hold_windows(m, t, 0.5, room=room, hours=15) + timedelta(hours=9)
+    assert m.phase == "active" and m.hold >= before + st.HOLD_FIRST_STEP
+
+
+def test_a_slightly_cool_room_is_corrected_in_the_usual_small_steps():
+    m = pulsing(SetpointTpiModel(), T0, days_ago=15, hold=0.018)
+    hold_windows(m, T0, 0.5, room=20.9)
+    assert m.hold == pytest.approx(0.018 + st.HOLD_MAX_STEP)
+
+
+def test_a_room_that_suddenly_needs_less_is_followed_at_once():
+    m = pulsing(SetpointTpiModel(), T0, days_ago=15, hold=0.03)
+    hold_windows(m, T0, 0.2, room=21.2, hours=3 + st.NEW_WINDOWS)
+    assert m.phase == "active" and m.hold == pytest.approx(0.03 - st.HOLD_FIRST_STEP)
+
+
+def test_a_small_difference_is_no_reason_to_hurry():
+    m = pulsing(SetpointTpiModel(), T0, days_ago=15, hold=0.018)
+    hold_windows(m, T0, 0.32, room=20.7, hours=3 + st.NEW_WINDOWS)
+    assert m.hold == 0.018
+
+
+def test_after_such_a_step_the_room_gets_time_to_follow():
+    m = pulsing(SetpointTpiModel(), T0, days_ago=15, hold=0.018)
+    hold_windows(m, T0, 0.6, room=20.4, hours=5 + st.NEW_WINDOWS)
+    assert m.phase == "active" and m.hold == pytest.approx(0.018 + st.HOLD_FIRST_STEP)
+
+
+def test_an_old_step_is_not_judged_together_with_a_new_one():
+    m = pulsing(SetpointTpiModel(), T0, days_ago=15, hold=0.018)
+    m.trial = {"error": 0.02, "effect": 0.4}
+    hold_windows(m, T0, 0.32)
+    assert m.hold > 0.018 and m.trial["effect"] < 0.1
+
+
+@pytest.mark.parametrize(("bad", "phase"), [(st.HARM_LASTING_WINDOWS, "active"), (20, "baseline")])
+def test_half_a_day_is_not_enough_against_a_proven_control(bad, phase):
+    m = pulsing(SetpointTpiModel(), T0, days_ago=15, rms=0.2)
+    errors = [0.1] * 30 + [0.35] * bad
+    m.results = [(T0 - timedelta(hours=len(errors) - k), e, 16.0) for k, e in enumerate(errors)]
+    m._judge(T0)
+    assert m.phase == phase
+
+
+def test_the_demand_is_not_raised_without_end_when_there_is_no_heat():
+    m = pulsing(SetpointTpiModel(), T0, days_ago=15, hold=0.018)
+    hold_windows(m, T0, 0.9, room=20.4, hours=60)
+    assert m.phase == "baseline" and m.hold <= 0.018 + 3 * st.HOLD_FIRST_STEP + 1e-9
 
 
 def test_pulse_length_follows_the_room():
@@ -417,6 +479,50 @@ def test_one_bad_half_day_is_no_harm_unless_it_is_severe():
     assert judged(rms=0.4, n=st.HARM_WINDOWS) == ""
     assert judged(rms=0.5, n=st.HARM_WINDOWS) == "worse"
     assert judged(rms=0.4) == "worse" and judged(rms=0.27) == ""
+
+
+@pytest.mark.parametrize("why", ["worse", "no_benefit", "commands", "no_effect"])
+def test_a_proven_control_is_suspended_for_days_not_given_up(why):
+    for days, proven in ((st.PROVEN_D - 1, False), (st.PROVEN_D, True)):
+        m = pulsing(SetpointTpiModel(), T0, days_ago=days)
+        m.may_smooth = False
+        m._end(T0, why)
+        assert m.phase == "baseline" and m.last_end == why and (PULSE in m.tried) is not proven
+        pause = (m.trust.pause_until - T0).days
+        assert pause == (3 if proven or why in ("worse", "no_effect") else st.PAUSE_NO_BENEFIT_D)
+    assert m._next_mode(T0) == PULSE
+
+
+def test_a_few_bad_days_do_not_end_a_proven_control():
+    for days, expected in ((8.0, "no_benefit"), (st.PROVEN_D, "")):
+        m = SetpointTpiModel()
+        m.may_pulse = False
+        m.phase, m.started, m.changed_at = "active", T0 - timedelta(days=days), T0 - timedelta(days=days)
+        m.base = {"rms": 0.2, "overshoot": 0.4, "commands": 50.0, "delta": 16.0}
+        m.results = [(T0 - timedelta(hours=2 * k), 0.24 if k < 36 else 0.08, 16.0) for k in range(96)][::-1]
+        m._judge(T0)
+        assert m.last_end == expected
+
+
+def test_new_pulses_have_some_days_to_learn_the_demand():
+    for days, rms, expected in ((1.0, 0.4, ""), (1.0, 0.5, "worse"), (4.0, 0.4, "worse")):
+        m = pulsing(SetpointTpiModel(), T0, days_ago=days, rms=0.25)
+        m.may_smooth = False
+        m.results = [(T0 - timedelta(hours=13 - k), rms, 16.0) for k in range(st.HARM_LASTING_WINDOWS)]
+        m._judge(T0)
+        assert m.last_end == expected
+
+
+def test_a_step_is_not_blamed_for_what_happens_later():
+    for days, expected in ((1.5, "no_effect"), (st.EFFECT_WITHIN_D + 1, "")):
+        m = SetpointTpiModel()
+        m.may_pulse = False
+        m.phase, m.started, m.changed_at = "active", T0 - timedelta(days=5), T0 - timedelta(days=days)
+        m.base = {"rms": 0.3, "overshoot": 0.4, "commands": 50.0, "delta": 16.0}
+        m.trial = {"error": 0.2, "effect": 0.4}
+        m.windows = [st._Window(T0 - timedelta(hours=k), None, 0.25, 0.25) for k in range(8)][::-1]
+        m._judge(T0)
+        assert m.last_end == expected
 
 
 def test_overshoot_weighs_less_in_a_room_that_became_clearly_better():

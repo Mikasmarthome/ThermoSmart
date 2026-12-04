@@ -69,6 +69,9 @@ TRIM_AGREE_SHARE = 2 / 3
 VALVE_KP = 0.6                    # gain of the direct-valve law, 1/K
 HOLD_MAX_STEP = 0.004             # pulses: 1/K, limits of valve_tpi.py otherwise
 HOLD_MIN_STEP = 0.001
+HOLD_FIRST_D, HOLD_FIRST_STEP = 5.0, 0.008  # from the default to what this room needs, or far off
+NEW_WINDOWS, NEW_ERROR_K = 6, 0.12  # that many hours this far off: the demand is followed at once
+FOLLOW_EFFECT_K = 0.5
 OTHER_DEVICES_AFTER_D = 1.0
 OFFSET_MAX_K = 3.0                # whatever trim and outdoor temperature say
 
@@ -93,6 +96,7 @@ HARM_OVERSHOOT_K = 0.25
 HARM_OVERSHOOT_MIN_K = 0.55
 EFFECT_MIN_K = 0.15               # less cannot be told from noise
 EFFECT_SHARE = 0.25
+EFFECT_WITHIN_D = 3.0              # a room that gets cold later is no result of that step
 BENEFIT_AFTER_D = 6.0
 BENEFIT_AFTER_PULSES_D = 10.0     # they start from defaults, not from what was observed
 BENEFIT_WINDOWS = 12
@@ -100,6 +104,8 @@ BENEFIT_ERROR_SHARE = 0.90
 BENEFIT_GOOD_ERROR_K = 0.15       # nothing to complain about, whatever the baseline was
 BENEFIT_OVERSHOOT_SHARE = 0.75
 PAUSE_NO_BENEFIT_D = 30.0
+PROVEN_D = 14.0                   # was better this long: something else has changed, not the room
+PROVEN_WINDOW_D = 8.0             # and a few bad days say little
 # The other kind of command is tried when the present one does not do well enough ...
 CHANGE_AFTER_D, CHANGE_LATE_D = 5.0, 14.0
 CHANGE_ERROR_K, CHANGE_SHARE = 0.15, 0.75
@@ -127,6 +133,7 @@ PULSES_PER_DAY = 32.0             # two commands each
 CLIMB_WEIGHT = 0.25
 PULSE_OVERSHOOT_GOAL_K = 0.0
 HOLD_MIN_WINDOWS = 12
+PULSE_SETTLE_D = 3.0               # until then only severe harm ends them: they still learn the demand
 MAX_PULSE_OVERHEAT_K = 0.30       # the room is warm enough without us
 
 
@@ -385,7 +392,7 @@ class SetpointTpiModel(RoomResponse):
             self.trust.confirm(ts)
         self.windows = [x for x in self.windows if _days(ts, x.ts) <= WINDOW_MAX_AGE_D][-_LOG:]
         self.windows.append(_Window(ts, estimate, error, rms))
-        self.results = [x for x in self.results if _days(ts, x[0]) <= WINDOW_MAX_AGE_D][-2 * _LOG:]
+        self.results = [x for x in self.results if _days(ts, x[0]) <= WINDOW_MAX_AGE_D][-4 * _LOG:]
         self.results.append((ts, rms, self._delta or None))
         (self._judge if self.phase == "active" else self._maybe_start)(ts)
         return True
@@ -453,8 +460,12 @@ class SetpointTpiModel(RoomResponse):
     def _clear_observations(self) -> None:
         self.windows, self.results, self.days = [], [], []
 
-    def _end(self, ts: datetime, why: str) -> None:
+    def _end(self, ts: datetime, why: str, change: bool = False) -> None:
         """Back to the deterministic controller; its baseline is measured again."""
+        if self._proven(ts) and not change:
+            # A suspension, not a verdict: a weak supply or a change in the room. Soon once more.
+            self.trust.fail(ts)
+            return self._to_baseline(why)
         recent = self._recent_error(ts)
         self.tried[self.mode] = (ts, recent)
         other = PULSE if self.mode == SMOOTH else SMOOTH
@@ -481,8 +492,12 @@ class SetpointTpiModel(RoomResponse):
 
     # running -------------------------------------------------------------------------
 
+    def _proven(self, ts: datetime) -> bool:
+        return self.started is not None and _days(ts, self.started) >= PROVEN_D
+
     def _recent_error(self, ts: datetime) -> Optional[float]:
-        recent = [r for t, r, _ in self.results if _days(ts, t) <= BENEFIT_AFTER_D / 2
+        days = PROVEN_WINDOW_D if self._proven(ts) else BENEFIT_AFTER_D / 2
+        recent = [r for t, r, _ in self.results if _days(ts, t) <= days
                   and (self.mode == SMOOTH or t > self.changed_at)]
         return median(recent) if len(recent) >= BENEFIT_WINDOWS else None
 
@@ -494,14 +509,25 @@ class SetpointTpiModel(RoomResponse):
         return max(COMMANDS_FREE, COMMAND_SHARE * weather * self.base["commands"] + COMMAND_MARGIN)
 
     def _judge(self, ts: datetime) -> None:
+        if self._far_off():
+            before = self.changed_at
+            self._step_trim(ts, at_once=True)
+            if self.changed_at != before:
+                return                            # first the demand, then the verdict
         limit = max(HARM_MIN_K, self.base["rms"] + HARM_MARGIN_K)
         if self._less_overshoot():
             limit += HARM_MARGIN_K                # worth a little more error
-        for n, most in ((HARM_WINDOWS, max(HARM_SEVERE_K, limit)), (HARM_LASTING_WINDOWS, limit)):
-            latest = [r for _, r, _ in self.results[-n:]]
+        # Something around a proven control has changed: time to learn it.
+        lasting = HARM_LASTING_WINDOWS * (2 if self._proven(ts) else 1)
+        # Right after such a step the room still shows the demand before it.
+        since = self.changed_at if self.mode == PULSE else self.started
+        for n, most in ((HARM_WINDOWS, max(HARM_SEVERE_K, limit)), (lasting, limit)):
+            latest = [r for t, r, _ in self.results[-n:] if n != HARM_WINDOWS or t > since]
+            if n != HARM_WINDOWS and self.mode == PULSE and _days(ts, self.started) < PULSE_SETTLE_D:
+                continue
             if len(latest) == n and median(latest) > most:
                 return self._end(ts, "worse")
-        if self._trial_without_effect():
+        if self._trial_without_effect(ts):
             return self._end(ts, "no_effect")
         over = [o for t, o in self.peaks if t > self.started]
         if (len(over) >= LEAD_MIN_RECOVERIES and self.base["overshoot"] is not None
@@ -515,7 +541,7 @@ class SetpointTpiModel(RoomResponse):
             return self._end(ts, "no_benefit")
         if (_days(ts, self.started) >= (BACK_EARLY_D if pulse else CHANGE_AFTER_D)
                 and self._change(ts)):
-            return self._end(ts, "no_benefit")
+            return self._end(ts, "no_benefit", change=True)
         commands = self.commands_per_day()
         if commands is not None and commands > self._command_budget(ts) and (
                 commands > CLEAR_COMMANDS or not self._clearly_better(ts)):
@@ -560,16 +586,28 @@ class SetpointTpiModel(RoomResponse):
         return (before is not None and now is not None and before > BASE_GOOD_OVERSHOOT_K
                 and now <= CLEAR_SHARE * before)
 
-    def _trial_without_effect(self) -> bool:
+    def _far_off(self) -> bool:
+        """Pulses: too cold or too warm for hours although the demand is a matter of learning.
+
+        Something has changed: the room, the supply, or the pulses have just begun. The demand is
+        followed at once, but upwards only as far as the room must have become warmer by then."""
+        latest = [x.error for x in self.windows[-NEW_WINDOWS:]]
+        if self.mode != PULSE or len(latest) < NEW_WINDOWS:
+            return False
+        return max(latest) < -NEW_ERROR_K or min(latest) > NEW_ERROR_K and (
+            self.trial is None or self.trial["effect"] < FOLLOW_EFFECT_K)
+
+    def _trial_without_effect(self, ts: datetime) -> bool:
         """A higher trim must warm the room. If it does not, there is no heat to be had."""
         t = self.trial
-        if t is None or t["effect"] < EFFECT_MIN_K or len(self.windows) < TRIM_MIN_WINDOWS:
+        if (t is None or t["effect"] < EFFECT_MIN_K or len(self.windows) < TRIM_MIN_WINDOWS
+                or _days(ts, self.changed_at) > EFFECT_WITHIN_D):
             return False
         error = median([x.error for x in self.windows[-TRIM_MIN_WINDOWS:]])
         return error > EFFECT_MIN_K and t["error"] - error < EFFECT_SHARE * t["effect"]
 
-    def _step_trim(self, ts: datetime) -> None:
-        if (ts - self.changed_at).total_seconds() < TRIM_MIN_HOURS_BETWEEN_STEPS * 3600:
+    def _step_trim(self, ts: datetime, at_once: bool = False) -> None:
+        if not at_once and (ts - self.changed_at).total_seconds() < TRIM_MIN_HOURS_BETWEEN_STEPS * 3600:
             return
         usable = [x for x in self.windows if x.estimate is not None]
         if len(usable) < TRIM_MIN_WINDOWS:
@@ -577,7 +615,9 @@ class SetpointTpiModel(RoomResponse):
         values = [x.estimate for x in usable]
         pulse = self.mode == PULSE
         if pulse:
-            if len(values) < HOLD_MIN_WINDOWS:
+            if at_once:
+                values = values[-NEW_WINDOWS:]
+            elif len(values) < HOLD_MIN_WINDOWS:
                 return
             candidate = sum(values) / len(values)
         else:
@@ -587,12 +627,18 @@ class SetpointTpiModel(RoomResponse):
                 return
         value, limit, least = ((self.hold, HOLD_MAX_STEP, HOLD_MIN_STEP) if pulse else
                                (self.trim, TRIM_MAX_STEP, TRIM_MIN_STEP))
+        if at_once or pulse and _days(ts, self.started) < HOLD_FIRST_D:
+            limit = HOLD_FIRST_STEP
         step = clamp(candidate - value, -limit, limit)
-        if abs(step) < least:
+        if abs(step) < (HOLD_MAX_STEP if at_once else least) or at_once and step * usable[-1].error < 0:
             return
         if step > 0:                              # steps up in a row are judged together
-            first = self.trial or {"error": median([x.error for x in usable]), "effect": 0.0}
-            self.trial = {"error": first["error"],
+            error = median([x.error for x in (usable[-NEW_WINDOWS:] if at_once else usable)])
+            first = self.trial
+            if first is None or _days(ts, self.changed_at) > EFFECT_WITHIN_D:
+                first = {"error": error, "effect": 0.0}
+            # A room that was still warm at the first step has changed since.
+            self.trial = {"error": max(error, first["error"]) if at_once else first["error"],
                           "effect": first["effect"] + step * self._delta
                           / (VALVE_KP if pulse else ERROR_GAIN + 0.5)}
         else:
@@ -692,7 +738,7 @@ class SetpointTpiModel(RoomResponse):
             self.peaks.append((_ts(t), float(over)))
         self.peaks = self.peaks[-12:]
         self.windows, self.results, self.days = \
-            self.windows[-_LOG:], self.results[-2 * _LOG:], self.days[-_LOG:]
+            self.windows[-_LOG:], self.results[-4 * _LOG:], self.days[-_LOG:]
         return True
 
     def diagnostics(self, now: datetime) -> dict:

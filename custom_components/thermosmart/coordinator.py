@@ -71,6 +71,9 @@ from .const import (
     TPI_VALVE_MIN_CHANGE_PCT,
     TPI_VALVE_UNCONFIRMED_CHANGE_PCT,
     TPI_VALVE_OVERHEAT_C,
+    OUTDOOR_BRIDGE_S,
+    OUTDOOR_MISSING_S,
+    OUTDOOR_NOMINAL_C,
 )
 from .device_profiles import DeviceProfile
 from .learning.clock import Clock, SystemClock
@@ -396,6 +399,7 @@ class ThermoSmartCoordinator(
         self._coast_setpoint = CoastSetpoint()
         self._setpoint_deadband = SetpointDeadband()
         self._recovery = Recovery()
+        self._outdoor_last: tuple[datetime, float] | None = None
 
         # Injectable clock — replaced by FakeClock in simulation/tests.
         # All fachliche Zeitaufrufe in this coordinator must go through self._clock.
@@ -1108,6 +1112,7 @@ class ThermoSmartCoordinator(
             # adjusted_target is only the display value.
             target = recommendation.get("effective_target")
             current_temp = recommendation.get("current_temp")
+            _outdoor, _outdoor_learning = self._effective_outdoor(weather_data.get("temperature"))
             if target is not None:
                 # TPI-Koeffizienten: Learning authoritative (Phase 19D).
                 # When the Learning shadow is not attached, deterministic TPI
@@ -1194,7 +1199,7 @@ class ThermoSmartCoordinator(
                 if tpi_room is not None:
                     duty_cycle = compute_tpi(
                         target, tpi_room,
-                        weather_data.get("temperature"),
+                        _outdoor,
                         coef_int, coef_ext,
                     )
                 else:
@@ -1218,7 +1223,7 @@ class ThermoSmartCoordinator(
                 if _learning_mode_on and self._learning_shadow is not None and _setpoint_trvs:
                     _setpoint_tpi = self._learning_shadow.read_setpoint_tpi_safe(
                         target=target, fast=recommendation.get("fast_room_temp"),
-                        outdoor=weather_data.get("temperature"),
+                        outdoor=_outdoor,
                         devices=self._trv_kinds(cfg), recovering=self._recovery.active)
                     recommendation["tpi_setpoint_adaptation"] = _setpoint_tpi.get("diag")
                 _grid = self._adaptive_setpoint_grid(cfg, _setpoint_trvs)
@@ -1241,7 +1246,7 @@ class ThermoSmartCoordinator(
                     tpi_room += _coast_ant
                     if _coast_ant > 0:
                         duty_cycle = compute_tpi(
-                            target, tpi_room, weather_data.get("temperature"), coef_int, coef_ext)
+                            target, tpi_room, _outdoor, coef_int, coef_ext)
 
                 if has_valve:
                     # TRV mit Ventilsteuerung: Setpoint = Ziel (kein Boost nötig)
@@ -1270,7 +1275,7 @@ class ThermoSmartCoordinator(
                             and self._all_trvs_valve_controlled(cfg)):
                         _valve_tpi = self._learning_shadow.read_valve_tpi_safe(
                             fast=recommendation.get("fast_room_temp"),
-                            outdoor=weather_data.get("temperature"),
+                            outdoor=_outdoor,
                             recovering=self._recovery.active)
                         recommendation["tpi_valve_adaptation"] = _valve_tpi.get("diag")
                     _anticipation = _valve_tpi.get("anticipation_c", self._recovery.anticipation)
@@ -1293,7 +1298,7 @@ class ThermoSmartCoordinator(
                                        if self._recovery.anticipation > 0 else current_temp)
                         dispatch_duty = compute_tpi(
                             target, _valve_room + _anticipation,
-                            weather_data.get("temperature"),
+                            _outdoor,
                             coef_int, coef_ext,
                         )
                         recommendation["_valve_min_change_pct"] = (
@@ -1377,7 +1382,7 @@ class ThermoSmartCoordinator(
                         if _pulse:
                             dispatch_duty = compute_tpi(
                                 target, tpi_room + _setpoint_tpi["anticipation_c"],
-                                weather_data.get("temperature"),
+                                _outdoor,
                                 coef_int, _setpoint_tpi["hold"])
                             trv_setpoint = self._pulse_setpoint.next(
                                 self._clock.now_utc(), target=target, room=tpi_room,
@@ -1424,7 +1429,7 @@ class ThermoSmartCoordinator(
                     # for the setpoint path, baseline EMA for the direct-valve path)
                     # so duty_candidate/duty_used stay comparable to the dispatched duty.
                     _duty_cand = compute_tpi(
-                        target, diag_src, weather_data.get("temperature"),
+                        target, diag_src, _outdoor,
                         _cand_ci, coef_ext)
                     _tpi_d["duty_previous"] = (round(self._tpi_duty_previous, 1)
                                                if self._tpi_duty_previous is not None else None)
@@ -1699,7 +1704,7 @@ class ThermoSmartCoordinator(
                         target=recommendation.get("effective_target"),
                         room=recommendation.get("current_temp"),
                         fast=recommendation.get("fast_room_temp"),
-                        outdoor=weather_data.get("temperature"),
+                        outdoor=_outdoor_learning,
                         anticipation_c=recommendation.get("tpi_anticipation_c") or 0.0)
                     # Anything that breaks the link between demand and temperature.
                     _disturbed = bool(
@@ -1785,6 +1790,24 @@ class ThermoSmartCoordinator(
             if state is not None:
                 steps.append(finite_float(state.attributes.get("target_temp_step")) or 0.0)
         return max(steps) if max(steps) <= AdaptiveSetpoint.MAX_GRID_K else None
+
+    def _effective_outdoor(self, measured: float | None) -> tuple[float, float | None]:
+        """Outdoor temperature for (control, learning).
+
+        Without one the demand would lack everything the room needs at its target. A gap is
+        bridged with the last value, then with a mild winter day. A zone that never gets one
+        learns what it needs relative to that day."""
+        now = self._clock.now_utc()
+        if measured is not None:
+            self._outdoor_last = (now, measured)
+            return measured, measured
+        if self._outdoor_last is not None:
+            since = (now - self._outdoor_last[0]).total_seconds()
+            if since <= OUTDOOR_BRIDGE_S:
+                return self._outdoor_last[1], None
+            if since <= OUTDOOR_MISSING_S:
+                return OUTDOOR_NOMINAL_C, None
+        return OUTDOOR_NOMINAL_C, OUTDOOR_NOMINAL_C
 
     def _obsolete_cycle_result(self, weather_data: dict, recommendation: dict, presence) -> dict:
         """Result of a cycle whose decision became obsolete: display data only."""

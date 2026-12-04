@@ -606,14 +606,14 @@ async def test_mixed_and_setpoint_zones_stay_deterministic(world):
     assert z["tpi_coef_ext"] == 0.01
 
 
-async def test_missing_outdoor_temperature_keeps_the_deterministic_equation(world):
+async def test_missing_outdoor_temperature_uses_a_mild_day(world):
     w = await _valve_zone(world, hold=0.05)
 
     async def weather():
         return {"weather_condition": "cloudy"}
     w.c.weather_engine.async_get_data = weather
     z = await w.cycle()
-    assert z["tpi_duty_cycle"] == compute_tpi(21.0, 20.5, None, KP, 0.01)
+    assert z["tpi_duty_cycle"] == compute_tpi(21.0, 20.5, 10.0, KP, 0.05)
 
 
 async def test_small_corrections_are_held_back_but_never_the_important_ones(world):

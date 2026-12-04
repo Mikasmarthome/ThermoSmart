@@ -515,15 +515,14 @@ async def test_switching_learning_off_during_a_cycle_sends_no_adaptive_setpoint(
     assert w.sp() == 21.0
 
 
-async def test_no_outdoor_temperature_means_deterministic(world):
+async def test_without_an_outdoor_temperature_the_offset_is_that_of_a_mild_day(world):
     w = await zone(world, trim=0.1)
 
     async def weather():
         return {"weather_condition": "cloudy"}
     w.c.weather_engine.async_get_data = weather
     z = await w.cycle()
-    assert not z["tpi_setpoint_adaptive"] and w.sp() == 21.0
-    assert z["tpi_setpoint_adaptation"]["reason"] == "no_outdoor_temperature"
+    assert z["tpi_setpoint_offset_c"] == pytest.approx(0.1 * (21.0 - 10.0)) and w.sp() == 22.0
 
 
 @pytest.mark.parametrize(("step", "tolerance", "applied"), [

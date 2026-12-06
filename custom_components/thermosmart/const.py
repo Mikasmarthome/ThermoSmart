@@ -82,6 +82,23 @@ AUTO_VALVE_MODE_PATTERNS = ["trv_mode"]           # Eurotronic SPZB0001 (Zigbee2
 # Seconds all external temp sensors must be unavailable before switching TRV to internal
 TEMP_SOURCE_SENSOR_GRACE_SECONDS = 300
 
+# Sensor-outage fallback (sensor_outage.py). Every value is a ThermoSmart decision, not a
+# documented device timeout: devices differ and most do not document how long they keep using a
+# supplied value, so none is assumed.
+# The room reference must be unusable this long before a supplied source is given back.
+SENSOR_OUTAGE_CONFIRM_SECONDS = 300
+# ... and usable this long (and the device must have been on its own sensor for the minimum
+# dwell) before the supplied source is taken again.
+SENSOR_OUTAGE_RECOVERY_SECONDS = 600
+SENSOR_OUTAGE_MIN_DWELL_SECONDS = 900
+# After this many fallbacks within the flap window recovery needs the longer hold.
+SENSOR_OUTAGE_FLAP_COUNT = 4
+SENSOR_OUTAGE_FLAP_WINDOW_SECONDS = 21600
+SENSOR_OUTAGE_FLAP_RECOVERY_SECONDS = 3600
+# Source commands per episode and the pause between two of them.
+SENSOR_OUTAGE_MAX_ATTEMPTS = 3
+SENSOR_OUTAGE_RETRY_SECONDS = 300
+
 # TPI-Regler Konstanten
 TPI_COEF_INT_DEFAULT  = 0.6    # Duty-Cycle-Anteil pro °C Raumfehler (0→100%)
 TPI_COEF_EXT_DEFAULT  = 0.01   # Duty-Cycle-Anteil pro °C Außentemperatur-Delta

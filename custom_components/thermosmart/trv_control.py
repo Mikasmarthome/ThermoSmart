@@ -40,7 +40,6 @@ from .const import (
     CONF_WINDOW_OPEN_TEMP,
     EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS,
     EXTERNAL_TEMP_RETRY_SECONDS,
-    TEMP_SOURCE_SENSOR_GRACE_SECONDS,
     WINDOW_OPEN_SETPOINT,
     TPI_VALVE_BUMP_PCT,
     TPI_VALVE_BUMP_DELAY,
@@ -305,11 +304,18 @@ class TRVControlMixin:
         valve_map: dict[str, str] = {}
         valve_mode_map: dict[str, str] = {}
         temp_source_map: dict[str, str] = {}
+        limit_map: dict[str, dict[str, str]] = {}
         for device_id, climate_id in device_to_climate.items():
             position = mode = source = None
             for entry in er.async_entries_for_device(ent_reg, device_id):
                 domain, text = entry.entity_id.split(".")[0], _entity_text(entry)
                 if domain == "number":
+                    # Opening and closing limits of the valve (SONOFF TRVZB). Read for diagnostics
+                    # only: they bound the valve, they are not its position and are never written.
+                    for name, pattern in (("opening", "valve_opening_degree"),
+                                          ("closing", "valve_closing_degree")):
+                        if pattern in text and _number_range(self._capabilities(entry)) is not None:
+                            limit_map.setdefault(climate_id, {})[name] = entry.entity_id
                     if any(p in text for p in AUTO_VALVE_PATTERNS) \
                             and _number_range(self._capabilities(entry)) is not None:
                         position = entry.entity_id
@@ -351,6 +357,7 @@ class TRVControlMixin:
         self._auto_valve_map = valve_map
         self._auto_temp_source_map = temp_source_map
         self._auto_valve_mode_map = valve_mode_map
+        self._auto_valve_limit_map = limit_map
 
     def _capabilities(self, entry) -> Mapping:
         """Static attributes of an entity: registry first, it also covers a late integration."""
@@ -528,6 +535,13 @@ class TRVControlMixin:
             _LOGGER.debug(
                 "ThermoSmart '%s': calibration skipped – no independent room-temperature "
                 "reference (TRV fallback in use)", self.zone_name,
+            )
+            return
+        # AL6-R2: a reading no room sensor has refreshed for hours is not a reference either.
+        if (recommendation.get("sensor_outage") or {}).get("reference_usable") is False:
+            _LOGGER.debug(
+                "ThermoSmart '%s': calibration skipped – the room sensors are silent",
+                self.zone_name,
             )
             return
 
@@ -1316,8 +1330,8 @@ class TRVControlMixin:
         sent = self._external_sent_at.get(climate_id)
         return sent is None or (self._clock.now_utc() - sent).total_seconds() >= interval
 
-    def _room_sensors_fresh(self, cfg: dict) -> bool:
-        """True when every room sensor in use has reported recently.
+    def _room_sensors_fresh(self, cfg: dict, any_sensor: bool = False) -> bool:
+        """True when every room sensor in use has reported recently (``any_sensor``: one is enough).
 
         A repeated value must not keep a dead sensor alive on the device. ``last_reported`` also
         moves when a sensor repeats an unchanged value; a missing timestamp is not fresh."""
@@ -1329,9 +1343,12 @@ class TRVControlMixin:
                 continue
             reported = getattr(state, "last_reported", None) or getattr(state, "last_updated", None)
             try:
-                if not timedelta(minutes=-5) <= now - reported <= limit:
-                    return False
+                current = timedelta(minutes=-5) <= now - reported <= limit
             except TypeError:
+                current = False
+            if not current:
+                if any_sensor:
+                    continue
                 return False
             fresh = True
         return fresh
@@ -1347,10 +1364,10 @@ class TRVControlMixin:
         external_temperature_input ('external' below).  The actual names depend on the
         integration, see temperature_source.py.
 
-        Active control + external sensors available  →  set to 'external'
+        Active control + room reference usable       →  set to 'external'
         Observation mode or summer mode              →  restore to 'internal' if owned
-        All sensors unavailable > grace period       →  restore to 'internal' if owned
-        Sensor recovery during active control        →  set back to 'external'
+        Room reference unusable                      →  not here: sensor_outage.py gives the
+                                                        device back and validates the recovery
 
         A device that has fallen back by itself still has the external source selected:
         the next value (see _external_refresh_due) brings it back, not a new selection.
@@ -1371,15 +1388,15 @@ class TRVControlMixin:
             return
 
         ext_map: dict[str, str] = getattr(self, "_auto_ext_temp_map", {})
-        now = self._now_local()
 
-        # Zone-wide sensor availability check. Readings that were rejected as implausible are
-        # not written either, so they leave the device with a frozen value just the same.
+        # The supplied source is only selected while a usable room reference exists. Readings that
+        # were rejected as implausible are not written either, so they would leave the device with a
+        # frozen value just the same.
         sensors_available = recommendation.get("room_reference_available", True) and any(
             (st := self.hass.states.get(sid)) is not None
             and st.state not in ("unavailable", "unknown", "None")
             for sid in temp_sensors
-        )
+        ) and self._room_sensors_fresh(cfg, any_sensor=True)
 
         # While a handover is pending it owns the release (awaited, with confirmation).
         if (self._handover or {}).get("status") == "pending":
@@ -1437,6 +1454,8 @@ class TRVControlMixin:
                     )
                     continue
 
+            if select_entity in self._outage:
+                continue                    # a sensor outage fallback decides when it returns
             selected = source.is_external or source.fallen_back
             owned = self._temp_source_owned.get(select_entity)
 
@@ -1457,36 +1476,9 @@ class TRVControlMixin:
                 continue
 
             # ── Active control ───────────────────────────────────────
-            if not sensors_available:
-                if self._sensor_unavail_since is None:
-                    self._sensor_unavail_since = now
-                    _LOGGER.warning(
-                        "ThermoSmart '%s': All temp sensors unavailable – "
-                        "starting %ds grace period before switching %s to internal",
-                        self.zone_name, TEMP_SOURCE_SENSOR_GRACE_SECONDS, select_entity,
-                    )
-                elapsed = (now - self._sensor_unavail_since).total_seconds()
-                if elapsed >= TEMP_SOURCE_SENSOR_GRACE_SECONDS:
-                    if owned:
-                        _LOGGER.warning(
-                            "ThermoSmart '%s': Grace period elapsed (%.0fs) – "
-                            "switching %s to internal",
-                            self.zone_name, elapsed, select_entity,
-                        )
-                        await self._set_temp_source(select_entity, source.own, climate_id)
-                        self._temp_source_owned.pop(select_entity, None)
-            else:
-                # Sensors back: clear grace period timer, set to external if needed
-                if self._sensor_unavail_since is not None:
-                    _LOGGER.info(
-                        "ThermoSmart '%s': Temp sensors available again",
-                        self.zone_name,
-                    )
-                    self._sensor_unavail_since = None
-
-                if not selected:
-                    self._temp_source_owned[select_entity] = source.external
-                    await self._set_temp_source(select_entity, source.external, climate_id)
+            if sensors_available and not selected:
+                self._temp_source_owned[select_entity] = source.external
+                await self._set_temp_source(select_entity, source.external, climate_id)
 
     async def _set_temp_source(self, select_entity: str, option: str, climate_id: str) -> None:
         """Select a temperature source.

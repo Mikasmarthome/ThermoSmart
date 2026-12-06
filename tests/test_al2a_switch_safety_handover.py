@@ -29,8 +29,9 @@ SRC = "select.a_temperature_sensor"
 
 
 class _State:
-    def __init__(self, state, attributes):
+    def __init__(self, state, attributes, reported=None):
         self.state, self.attributes = state, attributes
+        self.last_reported = self.last_updated = reported
 
 
 class World:
@@ -54,7 +55,11 @@ class World:
         self.calls: list[tuple] = []
         self.on_call = None
         self.tasks: list = []
-        c.hass.states.get = lambda e: _State(*self.states[e]) if e in self.states else None
+        # Entities report with every cycle unless a test makes one silent (``self.reported[e]``).
+        self.reported: dict[str, datetime] = {}
+        c.hass.states.get = lambda e: (
+            _State(*self.states[e], self.reported.get(e, self.clock.now_utc()))
+            if e in self.states else None)
 
         async def call(domain, service, data=None, blocking=False, **_):
             data = data or {}

@@ -116,6 +116,7 @@ class HandoverMixin:
         # Select and switch entities changed by a handover: entity -> (option set, original option).
         self._released_selects: dict[str, tuple[str, str]] = {}
         self._restore_attempts: dict[str, int] = {}
+        self._summer_attempts: dict[str, int] = {}
         # Last setpoint ISSUED per device, whatever became of the command: a failed or
         # timed-out command may still have reached the device (see device_commands).
         self._last_commanded_setpoints: dict[str, float] = {}
@@ -576,6 +577,33 @@ class HandoverMixin:
                                 self.zone_name, entity_id, err)
 
         await asyncio.gather(*map(_release, self.direct_valves()))
+
+    async def _async_summer_valves(self, cfg: dict, room: float | None) -> Any:
+        """Summer: a valve controlled by its position ignores the frost setpoint.
+
+        It is closed as the law would do for the frost temperature, then given back to the
+        device, which keeps the frost protection itself. Bounded; the next winter takes it again
+        like after a handover."""
+        stats = None
+        if room is not None and room >= TEMP_FROST_PROTECTION and self.direct_valves():
+            stats = await self._async_set_valve_percent(cfg, 0.0)
+        for entity_id in self.direct_valves():
+            mode_entity = self._auto_valve_mode_map.get(entity_id)
+            state = self.hass.states.get(mode_entity) if mode_entity else None
+            pair = option_pair(state.attributes.get("options"), VALVE_MODE_OPTIONS)                 if state else None
+            if pair is None or state.state != pair[1] or is_command_running(self, mode_entity):
+                continue
+            attempts = self._summer_attempts.get(mode_entity, 0)
+            if attempts >= HANDOVER_MAX_ATTEMPTS:
+                continue
+            self._summer_attempts[mode_entity] = attempts + 1
+            self._released_selects.setdefault(mode_entity, pair)
+            try:
+                await async_set_option(self, mode_entity, pair[0])
+            except Exception as err:
+                _LOGGER.warning("ThermoSmart '%s': valve of %s not given back for the summer: %s",
+                                self.zone_name, entity_id, err)
+        return stats
 
     def direct_valves(self) -> list[str]:
         return [e for e in self._auto_valve_map if self._direct_valve(e)]

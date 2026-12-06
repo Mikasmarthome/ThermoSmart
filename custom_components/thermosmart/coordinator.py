@@ -1514,8 +1514,11 @@ class ThermoSmartCoordinator(
             duty = 0.0
             _sp_stats = _DispatchStats()   # setpoint/frost dispatch stats
             _vv_stats = _DispatchStats()   # direct valve dispatch stats
-            if self._active_control and self._released_selects:
+            # In summer a valve stays with the device (see _async_summer_valves).
+            if self._active_control and self._released_selects and not effective_summer:
                 await self._async_restore_released_selects()
+            if not effective_summer:
+                self._summer_attempts.clear()
             if self._active_control and not effective_summer:
                 await self._async_apply_quirks(cfg)
                 await self._watchdog_hvac(cfg, recommendation)
@@ -1539,6 +1542,9 @@ class ThermoSmartCoordinator(
             elif self._active_control and effective_summer:
                 await self._async_apply_quirks(cfg)
                 await self._apply_frost_protection(cfg)
+                _vv_stats = await self._async_summer_valves(
+                    cfg, recommendation.get("current_temp")) or _vv_stats
+                self._valve_sent_duty = None         # the device has moved it since
                 recommendation["trv_setpoint"] = TEMP_FROST_PROTECTION
             else:
                 await self._async_run_handover(cfg, recommendation)

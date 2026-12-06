@@ -269,6 +269,55 @@ async def test_valve_without_known_release_is_reported_for_any_position(world, p
     assert w.h()["unresolved"] == [ho.VALVE_UNSUPPORTED] and w.h()["status"] == "incomplete"
 
 
+# ── Summer: a valve on its position ignores the frost setpoint ────────────────
+
+async def summer_world(world):
+    w = await valve_world(world)
+    w.states[VALVE][0] = "100"
+    w.c.set_summer_override(True)
+    return w
+
+
+async def test_in_summer_the_valve_is_closed_and_given_back_to_the_device(world):
+    w = await summer_world(world)
+    await w.cycle()
+    assert w.sent("set_value")[-1][2:] == (VALVE, 0) and w.states[VALVE][0] == "0"
+    assert ("select", "select_option", MODE, "2") in w.sent()
+    for _ in range(3):
+        await w.cycle()
+        assert not w.sent("set_value", "select_option"), "the device has it now"
+    w.c.set_summer_override(False)
+    await w.cycle()
+    assert w.states[MODE][0] == "1", "winter takes it again"
+
+
+async def test_a_valve_that_cannot_be_given_back_still_does_not_heat_the_summer(world):
+    w = await summer_world(world)
+    w.on_call = lambda d, s, data: (_ for _ in ()).throw(RuntimeError("no"))         if s == "select_option" else None
+    n = 0
+    for _ in range(8):
+        await w.cycle()
+        n += len(w.sent("select_option"))
+    assert n == ho.HANDOVER_MAX_ATTEMPTS and w.states[VALVE][0] == "0"
+    w.on_call = None
+    w.c.set_summer_override(False)
+    await w.cycle()
+    w.c.set_summer_override(True)
+    await w.cycle()
+    assert w.states[MODE][0] == "2", "the next summer tries again"
+
+
+async def test_active_control_switched_on_in_summer_leaves_the_valve_with_the_device(world):
+    w = await valve_world(world)
+    w.c.set_active_control(False)
+    await w.cycle(0)
+    w.c.set_summer_override(True)
+    w.c.set_active_control(True)
+    for _ in range(3):
+        await w.cycle()
+    assert w.states[MODE][0] == "2" and not w.sent("select_option")
+
+
 # ── Restart and reload ───────────────────────────────────────────────────────
 
 async def test_interrupted_handover_is_resumed_once_the_device_is_back(world):

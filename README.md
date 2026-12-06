@@ -220,7 +220,7 @@ Any `climate` entity supporting `set_temperature` that does not match a named pr
 | `on` | Forces summer mode — heating disabled, frost protection (12 °C) active |
 | `off` | Forces winter mode — normal heating regardless of outdoor temperature |
 
-In summer mode all normal heating is suspended. TRVs are held at 12 °C to keep valves exercised.
+In summer mode all normal heating is suspended. TRVs are held at 12 °C to keep valves exercised. A directly controlled valve (see *Which TRVs use direct valve control?*) ignores that setpoint, so ThermoSmart closes it and returns it to the TRV's automatic mode, which then keeps the 12 °C itself; when summer mode ends, it takes the valve back. If the TRV refuses the mode change three times, the valve stays closed and under ThermoSmart's control.
 
 ### Vacation Mode (`switch.thermosmart_vacation_mode`)
 

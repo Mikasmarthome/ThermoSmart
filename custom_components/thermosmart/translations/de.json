@@ -289,6 +289,7 @@
           "vacation": "Urlaub",
           "away": "Abwesend",
           "heating": "Heizend",
+          "heating_demand": "Heizbedarf",
           "idle": "Temperatur gehalten",
           "active": "Aktiv"
         }

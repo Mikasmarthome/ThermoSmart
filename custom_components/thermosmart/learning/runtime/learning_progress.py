@@ -10,12 +10,12 @@ up to 35%). Because "outcome" episodes complete far more often than
 heat_rate/heat_loss/afterheat transitions in many real installations, several
 zones independently reaching outcome-only saturation produced the exact same
 25.0% value — regardless of situation diversity, regime coverage, data
-quality, or confounder contamination. That is the root cause of the "several
+quality, or the share of rejected episodes. That is the root cause of the "several
 zones stuck at exactly 25%" symptom this module was built to fix.
 
 Design: six weighted components (summing to 1.0), each derived only from data
-the models already track (no invented fields), followed by a confounder
-penalty multiplier:
+the models already track (no invented fields), followed by a rejection-share
+multiplier:
 
     data_volume_score              total accepted episode-driven updates,
                                     log-scaled across ALL models together
@@ -44,7 +44,7 @@ penalty multiplier:
                                     contributes here — preserves the original
                                     "bootstrap/priors excluded" guarantee)
 
-confounder_penalty then dampens the weighted sum multiplicatively (capped at
+rejection_share then dampens the weighted sum multiplicatively (capped at
 50% reduction), derived from the same rejection/outlier counts.
 
 Regime-breadth ceiling (added after initial calibration review): the six
@@ -129,9 +129,9 @@ _QUALITY_DEGRADED_OVERSHOOT = 0.25
 _QUALITY_DEGRADED_DATA_QUALITY = 0.45
 _QUALITY_DEGRADED_PARTIAL_RATIO = 0.60
 
-# Confounder penalty cap — heavy contamination can suppress up to half of the
+# Rejection-share cap (an ordinary rejection is not a confounder: it can be a too short episode) — heavy contamination can suppress up to half of the
 # weighted score, never all of it (some trustworthy signal may still exist).
-_MAX_CONFOUNDER_PENALTY = 0.5
+_MAX_REJECTION_SHARE = 0.5
 
 # --- Regime-breadth ceiling constants -------------------------------------
 # Below this many total accepted updates, missing outcome validation is
@@ -238,7 +238,7 @@ def cold_learning_progress_result(reason: str) -> dict:
         "situation_diversity_score": 0.0,
         "outcome_validation_score": 0.0,
         "model_confidence_score": 0.0,
-        "confounder_penalty": 0.0,
+        "rejection_share": 0.0,
         "regime_cap_pct": 100.0,
         "recency_score": None,
         "recency_score_gap": "requires historical progress snapshots (not yet persisted)",
@@ -414,8 +414,8 @@ def compute_learning_progress(
             sum(confidence_values) / len(confidence_values) if confidence_values else 0.0
         )
 
-        confounder_penalty = (
-            min(_MAX_CONFOUNDER_PENALTY, total_rejected_all / total_activity_all)
+        rejection_share = (
+            min(_MAX_REJECTION_SHARE, total_rejected_all / total_activity_all)
             if total_activity_all > 0 else 0.0
         )
 
@@ -427,7 +427,7 @@ def compute_learning_progress(
             + _WEIGHT_OUTCOME * outcome_validation_score
             + _WEIGHT_CONFIDENCE * model_confidence_score
         )
-        final_score = raw_score * (1.0 - confounder_penalty)
+        final_score = raw_score * (1.0 - rejection_share)
         pre_cap_pct = max(0.0, min(100.0, final_score * 100.0))
 
         regime_cap_pct = min(
@@ -447,18 +447,18 @@ def compute_learning_progress(
             "insufficient_outcome_validation": _WEIGHT_OUTCOME * (1.0 - outcome_validation_score),
             "insufficient_model_confidence": _WEIGHT_CONFIDENCE * (1.0 - model_confidence_score),
         }
-        if confounder_penalty > 0.05:
-            main_blocker = "confounder_contamination"
+        if rejection_share > 0.05:
+            main_blocker = "high_rejection_share"
         else:
             main_blocker = max(component_gaps, key=component_gaps.get)
 
         _next_needed = {
-            "confounder_contamination": "reduce confounder exposure (window/manual overrides during heating)",
+            "high_rejection_share": "fewer rejected episodes (open windows, manual overrides, sensor gaps, too short or too few samples)",
             "no_completed_episodes_yet": "at least one completed heating/afterheat/cooling/outcome episode",
             "insufficient_data_volume": "more accepted episode-driven model updates overall",
             "insufficient_regime_coverage": "episodes across more regimes (heating/afterheat/cooling/outcome)",
             "insufficient_situation_diversity": "episodes across a wider range of outdoor temperatures/situations",
-            "insufficient_clean_episodes": "fewer confounded/rejected/outlier episodes relative to accepted ones",
+            "insufficient_clean_episodes": "fewer rejected or outlier episodes relative to accepted ones",
             "insufficient_outcome_validation": "more accepted outcome episodes with stable (low timeout/overshoot) quality",
             "insufficient_model_confidence": "more repeated evidence for the models that already have some data",
         }[main_blocker]
@@ -466,7 +466,7 @@ def compute_learning_progress(
         if progress_pct == 0.0:
             status = "cold_start"
         elif thermal_regime_coverage_score >= 0.99 and outcome_validation_score >= 0.99 \
-                and confounder_penalty < 0.05:
+                and rejection_share < 0.05:
             status = "learned"
         else:
             status = "learning"
@@ -482,7 +482,7 @@ def compute_learning_progress(
             "situation_diversity_score": round(situation_diversity_score, 3),
             "outcome_validation_score": round(outcome_validation_score, 3),
             "model_confidence_score": round(model_confidence_score, 3),
-            "confounder_penalty": round(confounder_penalty, 3),
+            "rejection_share": round(rejection_share, 3),
             # Transparency for the regime-breadth ceiling: the tightest of the
             # three real-signal-derived caps that bounded this cycle's score.
             # A value of 100.0 means no ceiling was binding this cycle.

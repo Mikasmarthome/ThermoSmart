@@ -152,6 +152,7 @@ class TestZoneEntryDiagnostics:
         coord.handover_snapshot.return_value = {"status": "completed"}
         coord._mode = "auto"
         coord.data = {"learning_confidence": 0.73}
+        coord.learning_status_snapshot.return_value = {"maturity_pct": 73.0}
         coord._learning_shadow = None  # simplest valid state — every helper falls back safely
         hass.data = {DOMAIN: {"zone_1": {"coordinator": coord}}}
 

@@ -1,6 +1,8 @@
 """Config flow für ThermoSmart."""
 from __future__ import annotations
 
+from typing import Any
+
 import voluptuous as vol
 
 from homeassistant import config_entries
@@ -49,6 +51,37 @@ class _NullableEntitySelector(selector.EntitySelector):
         return super().__call__(data)
 
 
+# ── Optional entity pickers can be emptied (R7) ─────────────────────────────
+#
+# An optional picker that carries ``default=<current value>`` brings the old value back as soon as
+# the user clears it (the browser then leaves the key out, and the schema fills the default in).
+# The current value is therefore only SUGGESTED to the form, and a key the form did not send counts
+# as cleared. Only the pickers listed here are affected; every other field keeps its default.
+
+_CLEARABLE: dict[str, Any] = {
+    "temp_sensors": [], "humidity_sensors": [], "window_sensors": [],
+    CONF_PRESENCE_PERSONS: [],
+    CONF_WEATHER_ENTITY: None, CONF_OUTDOOR_TEMP_SENSOR: None, CONF_OUTDOOR_HUMIDITY_SENSOR: None,
+    CONF_OUTDOOR_WIND_SENSOR: None, CONF_OUTDOOR_SOLAR_SENSOR: None, CONF_OUTDOOR_RAIN_SENSOR: None,
+}
+
+
+def _suggest(d: dict, key: str) -> dict[str, Any]:
+    """``description`` argument that pre-fills an optional picker without defaulting it."""
+    value = d.get(key)
+    return {"suggested_value": value} if value else {}
+
+
+def _with_cleared(user_input: dict, schema: vol.Schema) -> dict:
+    """``user_input`` with every clearable picker of ``schema`` the form left out set to empty."""
+    shown = {str(k) for k in schema.schema}
+    result = dict(user_input)
+    for key, empty in _CLEARABLE.items():
+        if key in shown and not result.get(key):
+            result[key] = list(empty) if isinstance(empty, list) else empty
+    return result
+
+
 # ── Validierung ─────────────────────────────────────────────────────────────
 
 def _validate_temps(data: dict) -> dict[str, str]:
@@ -74,15 +107,15 @@ def _schema_devices(d: dict) -> vol.Schema:
         vol.Required("climate_entities", default=d.get("climate_entities", [])):
             selector.EntitySelector(selector.EntitySelectorConfig(domain="climate", multiple=True)),
 
-        vol.Optional("temp_sensors", default=d.get("temp_sensors", [])):
+        vol.Optional("temp_sensors", description=_suggest(d, "temp_sensors")):
             selector.EntitySelector(selector.EntitySelectorConfig(
                 domain="sensor", device_class="temperature", multiple=True
             )),
-        vol.Optional("humidity_sensors", default=d.get("humidity_sensors", [])):
+        vol.Optional("humidity_sensors", description=_suggest(d, "humidity_sensors")):
             selector.EntitySelector(selector.EntitySelectorConfig(
                 domain="sensor", device_class="humidity", multiple=True
             )),
-        vol.Optional("window_sensors", default=d.get("window_sensors", [])):
+        vol.Optional("window_sensors", description=_suggest(d, "window_sensors")):
             selector.EntitySelector(selector.EntitySelectorConfig(
                 domain="binary_sensor", device_class=["window", "opening", "door"], multiple=True
             )),
@@ -159,7 +192,7 @@ def _schema_presence(d: dict) -> vol.Schema:
     entries created before this field was removed from the UI.
     """
     return vol.Schema({
-        vol.Optional(CONF_PRESENCE_PERSONS, default=d.get(CONF_PRESENCE_PERSONS, [])):
+        vol.Optional(CONF_PRESENCE_PERSONS, description=_suggest(d, CONF_PRESENCE_PERSONS)):
             selector.EntitySelector(selector.EntitySelectorConfig(domain="person", multiple=True)),
 
         vol.Optional(CONF_HOME_ZONE, default=d.get(CONF_HOME_ZONE, "zone.home")):
@@ -178,26 +211,26 @@ def _schema_presence(d: dict) -> vol.Schema:
 
 def _schema_weather(d: dict) -> vol.Schema:
     return vol.Schema({
-        vol.Optional(CONF_WEATHER_ENTITY, default=d.get(CONF_WEATHER_ENTITY) or None):
+        vol.Optional(CONF_WEATHER_ENTITY, description=_suggest(d, CONF_WEATHER_ENTITY)):
             _NullableEntitySelector(selector.EntitySelectorConfig(domain="weather")),
 
-        vol.Optional(CONF_OUTDOOR_TEMP_SENSOR, default=d.get(CONF_OUTDOOR_TEMP_SENSOR) or None):
+        vol.Optional(CONF_OUTDOOR_TEMP_SENSOR, description=_suggest(d, CONF_OUTDOOR_TEMP_SENSOR)):
             _NullableEntitySelector(selector.EntitySelectorConfig(
                 domain="sensor", device_class="temperature"
             )),
-        vol.Optional(CONF_OUTDOOR_HUMIDITY_SENSOR, default=d.get(CONF_OUTDOOR_HUMIDITY_SENSOR) or None):
+        vol.Optional(CONF_OUTDOOR_HUMIDITY_SENSOR, description=_suggest(d, CONF_OUTDOOR_HUMIDITY_SENSOR)):
             _NullableEntitySelector(selector.EntitySelectorConfig(
                 domain="sensor", device_class="humidity"
             )),
-        vol.Optional(CONF_OUTDOOR_WIND_SENSOR, default=d.get(CONF_OUTDOOR_WIND_SENSOR) or None):
+        vol.Optional(CONF_OUTDOOR_WIND_SENSOR, description=_suggest(d, CONF_OUTDOOR_WIND_SENSOR)):
             _NullableEntitySelector(selector.EntitySelectorConfig(
                 domain="sensor", device_class="wind_speed"
             )),
-        vol.Optional(CONF_OUTDOOR_SOLAR_SENSOR, default=d.get(CONF_OUTDOOR_SOLAR_SENSOR) or None):
+        vol.Optional(CONF_OUTDOOR_SOLAR_SENSOR, description=_suggest(d, CONF_OUTDOOR_SOLAR_SENSOR)):
             _NullableEntitySelector(selector.EntitySelectorConfig(
                 domain="sensor", device_class="irradiance"
             )),
-        vol.Optional(CONF_OUTDOOR_RAIN_SENSOR, default=d.get(CONF_OUTDOOR_RAIN_SENSOR) or None):
+        vol.Optional(CONF_OUTDOOR_RAIN_SENSOR, description=_suggest(d, CONF_OUTDOOR_RAIN_SENSOR)):
             _NullableEntitySelector(selector.EntitySelectorConfig(
                 domain="sensor", device_class=["precipitation", "precipitation_intensity"]
             )),
@@ -245,7 +278,7 @@ class ThermoSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             elif not user_input.get("climate_entities"):
                 errors["climate_entities"] = "required"
             else:
-                self._data.update(user_input)
+                self._data.update(_with_cleared(user_input, _schema_devices(self._data)))
                 return await self.async_step_schedule()
 
         return self.async_show_form(
@@ -270,7 +303,7 @@ class ThermoSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_presence(self, user_input: dict | None = None):
         if user_input is not None:
-            self._data.update(user_input)
+            self._data.update(_with_cleared(user_input, _schema_presence(self._data)))
             return await self.async_step_weather()
 
         return self.async_show_form(
@@ -281,6 +314,7 @@ class ThermoSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_weather(self, user_input: dict | None = None):
         errors: dict[str, str] = {}
         if user_input is not None:
+            user_input = _with_cleared(user_input, _schema_weather({}))
             weather = user_input.get(CONF_WEATHER_ENTITY, "")
             if weather and self.hass.states.get(weather) is None:
                 errors[CONF_WEATHER_ENTITY] = "entity_not_found"
@@ -355,6 +389,7 @@ class ThermoSmartOptionsFlow(config_entries.OptionsFlow):
             elif not user_input.get("climate_entities"):
                 errors["climate_entities"] = "required"
             else:
+                user_input = _with_cleared(user_input, _schema_devices(current))
                 return self.async_create_entry(title="", data={**current, **user_input})
         return self.async_show_form(
             step_id="devices",
@@ -378,6 +413,7 @@ class ThermoSmartOptionsFlow(config_entries.OptionsFlow):
     async def async_step_presence(self, user_input: dict | None = None):
         current = self._current()
         if user_input is not None:
+            user_input = _with_cleared(user_input, _schema_presence(current))
             return self.async_create_entry(title="", data={**current, **user_input})
         return self.async_show_form(
             step_id="presence",
@@ -388,6 +424,7 @@ class ThermoSmartOptionsFlow(config_entries.OptionsFlow):
         errors: dict[str, str] = {}
         current = self._current()
         if user_input is not None:
+            user_input = _with_cleared(user_input, _schema_weather(current))
             weather = user_input.get(CONF_WEATHER_ENTITY, "")
             if weather and self.hass.states.get(weather) is None:
                 errors[CONF_WEATHER_ENTITY] = "entity_not_found"

@@ -175,6 +175,7 @@ def test_a_device_report_wins_over_the_demand():
                                                   "tpi_duty_cycle": 0.0})
     assert a["reported_hvac_action"] == "heating" and a["heating_source"] == "device_reported"
     assert a["devices_reporting"] == 2 and a["requested_demand"]["active"] is False
+    assert a["heating"] is True, "a device that reports heating is heating, whatever the demand says"
 
 
 def test_valve_position_and_limits_are_kept_apart():

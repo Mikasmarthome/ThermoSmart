@@ -331,3 +331,49 @@ async def test_a_pending_command_blocks_a_second_one(world):
         assert not commands
     finally:
         so.is_command_running = original
+
+
+async def test_the_device_stays_on_its_own_sensor_for_the_minimum_dwell(world):
+    """The reference is back at once, and the recovery hold (10 min) passes before the minimum
+    dwell on the own sensor (15 min) does: the switch back waits for the dwell (no flapping)."""
+    w = build(world, KINDS[0])
+    await settle(w)
+    w.states[T][0] = "unavailable"
+    for _ in range(12):
+        await step(w, minutes=1)
+        if source_of(w, KINDS[0]) == "local_temperature":
+            break
+    assert source_of(w, KINDS[0]) == "local_temperature"
+    entered = w.c._outage[KINDS[0][0]]["since"]
+    w.states[T][0] = "21.0"
+    w.c._ema_temps = {}
+    returned = None
+    for _ in range(40):
+        await step(w, minutes=1)
+        if source_of(w, KINDS[0]) == "remote_temperature":
+            returned = w.clock.now_utc()
+            break
+    assert returned is not None
+    assert (returned - entered).total_seconds() >= so.SENSOR_OUTAGE_MIN_DWELL_SECONDS
+
+
+async def test_a_switch_back_the_device_does_not_confirm_is_not_reported_as_done(world):
+    """Success is the source reading back as selected, not a successful service call."""
+    w = build(world, KINDS[0])
+    await settle(w)
+    seen = []
+
+    def deaf(domain, service, data):
+        if service == "select_option" and data["option"] == "remote_temperature":
+            seen.append(data["option"])
+            raise RuntimeError("the device does not accept it")
+    w.on_call = deaf
+    w.states[T][0] = "unavailable"
+    await step(w); await step(w)
+    w.states[T][0] = "21.0"
+    w.c._ema_temps = {}
+    for _ in range(80):
+        await step(w, minutes=5)
+    assert source_of(w, KINDS[0]) == "local_temperature"
+    assert outage(w)["state"] == so.STATE_RESTORE_FAILED
+    assert len(seen) == so.SENSOR_OUTAGE_MAX_ATTEMPTS

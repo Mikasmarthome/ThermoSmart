@@ -28,7 +28,10 @@ From estimate to control
   It is then applied in small steps. A step is judged by the temperatures observed AFTER it;
   a calculation alone cannot show how the room would have behaved otherwise. A step that made
   things worse in the direction it acts is taken back and learning pauses for a while;
-  repeated failures switch the adaptation off for longer. Values that were not confirmed
+  repeated failures switch the adaptation off for longer. A step does not change the valve
+  opening the room needs (the room settles where the proportional term makes up for it); a
+  clearly larger need in the direction of the harm (less supply, a colder day) is a changed
+  situation, not a consequence of the step. Values that were not confirmed
   recently are not applied: the deterministic ones are.
 """
 from __future__ import annotations
@@ -70,6 +73,7 @@ HARM_MIN_K = 0.10
 HARM_SWING_K = 0.08
 HARM_WITHIN_D = 3.0                # what goes wrong later has another reason
 HARM_MIN_EFFECT_K = 0.05          # a step that cannot move the room this much cannot have harmed
+HARM_NEED_SHIFT = 0.05            # mean valve opening; a larger change of need is another situation
 
 
 @dataclass(frozen=True)
@@ -117,9 +121,10 @@ class ValveTpiModel(RoomResponse):
         self.hold = HOLD_DEFAULT
         self.good_hold = HOLD_DEFAULT
         self.hold_trust = _Trust()
-        # settled windows since the last change of hold: (ts, coefficient, error, swing);
-        # coefficient is None when the window did not qualify for an estimate
-        self.windows: list[tuple[datetime, Optional[float], float, float]] = []
+        # settled windows since the last change of hold: (ts, coefficient, error, swing, duty);
+        # coefficient is None when the window did not qualify for an estimate, duty (the mean
+        # valve opening) None when it is not known (state of an older version)
+        self.windows: list[tuple[datetime, Optional[float], float, float, Optional[float]]] = []
         self.trial: Optional[dict[str, float]] = None
         self.changed_at: Optional[datetime] = None
 
@@ -168,7 +173,7 @@ class ValveTpiModel(RoomResponse):
                 used = sum(x.hold_used for x in w) / len(w)
                 estimate = clamp(used + self._kp * error / delta, 0.0, HOLD_MAX)
         self.windows = [x for x in self.windows if _days(ts, x[0]) <= WINDOW_MAX_AGE_D][-_LOG:]
-        self.windows.append((ts, estimate, error, swing))
+        self.windows.append((ts, estimate, error, swing, sum(x.duty for x in w) / len(w)))
         if estimate is not None and \
                 abs(estimate - self.hold) <= abs(estimate - HOLD_DEFAULT) + 1e-9:
             # The learned value explains the room at least as well as the deterministic one.
@@ -186,7 +191,7 @@ class ValveTpiModel(RoomResponse):
             return
         if len(self.windows) < HOLD_MIN_WINDOWS:
             return
-        estimates = [(t, e) for t, e, _, _ in self.windows if e is not None]
+        estimates = [(t, e) for t, e, *_ in self.windows if e is not None]
         if len(estimates) < HOLD_MIN_WINDOWS:
             return
         if self.changed_at is None:
@@ -205,8 +210,11 @@ class ValveTpiModel(RoomResponse):
         self.trial = {"from": self.hold, "step": step,
                       # Temperature change this step causes in steady state.
                       "effect": abs(step) * self._delta / self._kp,
-                      "error": median([abs(e) for _, _, e, _ in self.windows]),
-                      "swing": median([s for _, _, _, s in self.windows])}
+                      "error": median([abs(w[2]) for w in self.windows]),
+                      "swing": median([w[3] for w in self.windows])}
+        duties = [w[4] for w in self.windows if w[4] is not None]
+        if duties:
+            self.trial["duty"] = median(duties)
         self.hold = clamp(self.hold + step, 0.0, HOLD_MAX)
         self.changed_at = ts
         self.windows = []
@@ -221,14 +229,22 @@ class ValveTpiModel(RoomResponse):
         t = self.trial
         if t["effect"] < HARM_MIN_EFFECT_K or _days(ts, self.changed_at) > HARM_WITHIN_D:
             return False
-        error = median([e for _, _, e, _ in latest])
-        swing = median([s for _, _, _, s in latest])
+        error = median([w[2] for w in latest])
+        swing = median([w[3] for w in latest])
         # A larger coefficient can only harm by overheating, a smaller one by underheating.
         # An error in the other direction is a changed situation, not a consequence.
         wrong_way = -math.copysign(1.0, t["step"]) * error
         if wrong_way <= max(HARM_MIN_K, t["error"] + HARM_MARGIN_K) \
                 and swing <= t["swing"] + HARM_SWING_K:
             return False
+        duties = [w[4] for w in latest if w[4] is not None]
+        if "duty" in t and len(duties) == len(latest) and swing <= t["swing"] + HARM_SWING_K:
+            # The step leaves the need unchanged and, while the room follows, moves the opening
+            # against the harm. Underheating while the room needs clearly more (or overheating
+            # while it needs clearly less) has another cause.
+            need = math.copysign(1.0, t["step"]) * (median(duties) - t["duty"])
+            if need < -HARM_NEED_SHIFT:
+                return False
         self.hold = self.good_hold = clamp(t["from"], 0.0, HOLD_MAX)
         self.trial = None
         self.changed_at = ts
@@ -242,7 +258,7 @@ class ValveTpiModel(RoomResponse):
         return {
             "version": VERSION, "hold": self.hold, "good_hold": self.good_hold,
             "hold_trust": self.hold_trust.to_dict(), **self._serialize_response(),
-            "windows": [[t.isoformat(), c, e, s] for t, c, e, s in self.windows],
+            "windows": [[t.isoformat(), c, e, s, d] for t, c, e, s, d in self.windows],
             "trial": dict(self.trial) if self.trial else None,
             "changed_at": self.changed_at.isoformat() if self.changed_at else None,
         }
@@ -261,11 +277,12 @@ class ValveTpiModel(RoomResponse):
         self.good_hold = HOLD_DEFAULT if good_hold is None else good_hold
         self.hold_trust = _Trust.from_dict(data.get("hold_trust"))
         for item in data.get("windows") if isinstance(data.get("windows"), list) else []:
-            if isinstance(item, (list, tuple)) and len(item) == 4 and _ts(item[0]) is not None:
+            if isinstance(item, (list, tuple)) and len(item) in (4, 5) and _ts(item[0]) is not None:
                 est = _num(item[1], 0.0, HOLD_MAX)
                 err, swing = _num(item[2], -50.0, 50.0), _num(item[3], 0.0, 50.0)
+                duty = _num(item[4], 0.0, 1.0) if len(item) == 5 else None
                 if err is not None and swing is not None:
-                    self.windows.append((_ts(item[0]), est, err, swing))
+                    self.windows.append((_ts(item[0]), est, err, swing, duty))
         self.windows = self.windows[-_LOG:]
         trial = data.get("trial")
         if isinstance(trial, Mapping):
@@ -275,6 +292,9 @@ class ValveTpiModel(RoomResponse):
                       "error": _num(trial.get("error"), 0.0, 50.0),
                       "swing": _num(trial.get("swing"), 0.0, 50.0)}
             self.trial = values if all(v is not None for v in values.values()) else None
+            duty = _num(trial.get("duty"), 0.0, 1.0)
+            if self.trial is not None and duty is not None:
+                self.trial["duty"] = duty
         self.changed_at = _ts(data.get("changed_at"))
         return True
 

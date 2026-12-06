@@ -265,16 +265,63 @@ def test_scattered_estimates_are_no_candidate():
 
 # ── Harm detection and rollback ──────────────────────────────────────────────
 
-def test_step_that_overheats_is_taken_back_and_learning_pauses():
-    f = mature(0.018, days=2)
-    f.hours(9, needs=0.018)                              # a further step may follow; keep the last
-    before, applied = f.m.trial["from"], f.m.hold
-    assert applied > before
-    f.hours(9, room=21.3)
+def _wrong_step(f, step):
+    """A step away from what the unchanged room needs, as a wrong estimate would make it."""
+    need = f.m.windows[-1][4]
+    before = f.m.hold
+    f.m.trial = {"from": before, "step": step, "effect": abs(step) * (f.target - f.out) / KP,
+                 "error": 0.02, "swing": 0.02, "duty": need}
+    f.m.hold, f.m.windows, f.m.changed_at = before + step, [], f.t
+    return before
+
+
+@pytest.mark.parametrize("step", [0.008, -0.008])
+def test_step_that_harms_is_taken_back_and_learning_pauses(step):
+    f = mature(0.018, days=8)
+    before = _wrong_step(f, step)
+    f.hours(9, needs=0.018)                              # the room follows the wrong step
     assert f.m.hold == before == f.m.good_hold and f.m.hold_trust.paused(f.t)
     assert len(f.m.hold_trust.failures) == 1 and f.m.trial is None
     f.hours(24, needs=0.018)
     assert f.m.hold == before, "no new step while paused"
+
+
+@pytest.mark.parametrize("step, needs", [(-0.004, 0.030), (0.004, 0.006)])
+def test_a_changed_need_after_a_step_is_not_blamed_on_it(step, needs):
+    # Less supply (or a colder day) after a step down: the room is cooler but needs clearly more
+    # opening; the step cannot have caused that. Likewise more supply after a step up.
+    f = mature(0.018, days=8)
+    _wrong_step(f, step)
+    f.hours(9, needs=needs)
+    assert not f.m.hold_trust.failures and f.m.trial is not None
+
+
+def test_a_learned_step_remembers_the_need_before_it():
+    f = mature(0.018, days=2)
+    f.hours(9, needs=0.018)
+    assert f.m.trial is not None
+    assert f.m.trial["duty"] == pytest.approx(0.018 * (f.target - f.out), abs=0.01)
+
+
+def test_a_step_without_a_known_need_is_judged_as_before():
+    f = mature(0.018, days=8)
+    _wrong_step(f, -0.004)
+    del f.m.trial["duty"]
+    f.hours(9, needs=0.030)
+    assert f.m.hold_trust.failures
+
+
+def test_state_of_the_previous_version_restores_and_keeps_the_need():
+    f = mature(0.018, days=8)
+    _wrong_step(f, -0.004)
+    f.hours(2, needs=0.018)
+    data = f.m.serialize()
+    m = ValveTpiModel(KP)
+    assert m.restore(data) and m.windows == f.m.windows and m.trial == f.m.trial
+    old = dict(data, windows=[w[:4] for w in data["windows"]],
+               trial={k: v for k, v in data["trial"].items() if k != "duty"})
+    assert m.restore(old) and m.hold == f.m.hold
+    assert all(w[4] is None for w in m.windows) and "duty" not in m.trial
 
 
 def test_error_in_the_other_direction_is_a_changed_room_not_harm():

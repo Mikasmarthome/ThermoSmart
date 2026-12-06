@@ -15,7 +15,7 @@ from homeassistant.components.climate import (
     HVACMode,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTemperature, ATTR_TEMPERATURE
+from homeassistant.const import ATTR_TEMPERATURE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er_helper
 from homeassistant.helpers.entity import DeviceInfo
@@ -29,6 +29,7 @@ from .const import (
     HEATING_MODE_AWAY, HEATING_MODE_VACATION, HEATING_MODE_ECO,
     TEMP_FROST_PROTECTION,
 )
+from .climate_compat import TemperatureApi
 from .coordinator import ThermoSmartCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -57,7 +58,7 @@ async def async_setup_entry(
     async_add_entities([ThermoSmartClimate(coordinator, entry)])
 
 
-class ThermoSmartClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
+class ThermoSmartClimate(TemperatureApi, CoordinatorEntity, ClimateEntity, RestoreEntity):
     """Virtuelle Climate-Entität für eine ThermoSmart-Zone.
 
     Zeigt: Ist-Temperatur, Zieltemperatur, Modus.
@@ -67,7 +68,6 @@ class ThermoSmartClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
     _attr_has_entity_name = True
     _attr_name = None  # Primärentität des Geräts → name = Gerätename
     _attr_translation_key = "zone"
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes = [HVACMode.HEAT, HVACMode.OFF]
     _attr_preset_modes = list(MODE_TO_PRESET.values())
     _attr_supported_features = (
@@ -119,8 +119,7 @@ class ThermoSmartClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
             return {}
         return self.coordinator.data.get("zone", {})
 
-    @property
-    def current_temperature(self) -> float | None:
+    def _current_temperature_value(self) -> float | None:
         live = self.coordinator._live_temp
         return live if live is not None else self._zone.get("current_temp")
 
@@ -129,8 +128,7 @@ class ThermoSmartClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         live = self.coordinator._live_humidity
         return live if live is not None else self._zone.get("indoor_humidity")
 
-    @property
-    def target_temperature(self) -> float | None:
+    def _target_temperature_value(self) -> float | None:
         return self._zone.get("adjusted_target")
 
     @property

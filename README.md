@@ -281,7 +281,8 @@ Yes. The proportional TPI gain is fixed. The weight of the outdoor difference is
 **How long until the learning algorithm is effective?**  
 It depends on the room, the devices and how often your heating runs; there is no fixed time. Learning builds from active heating while Active Control is on. The adaptive regulation of a room measures for at least three complete days how well the normal controller does, and only then tries a learned value; a learned value is applied only if the room confirms it, and is taken back if it does not help or costs too many commands. Until then ThermoSmart controls with its deterministic defaults.
 
-**How do I see what ThermoSmart learned?**  
+**How do I see what ThermoSmart learned?**
+
 `sensor.*_confidence` and the downloaded diagnostics (`learning_status`) show it, and they read the same data. The value is the share of the learnable areas that apply to this room and are mature; areas your devices cannot use (for example a direct valve in a room with only setpoint TRVs) are left out and say why. The `learning_state` says where the room stands:
 
 | Learning state | Meaning |
@@ -298,7 +299,8 @@ It depends on the room, the devices and how often your heating runs; there is no
 
 Per area the attributes show: pre-heating duration, onset delay, afterheat and heat loss (evidence), the correction of measured comfort starts, the holding opening and the anticipation of a direct valve, the smooth setpoint or heat-pulse regulation and its anticipation, the number of accepted observations, how old the newest one is, why something is not applied, and how many cycles since the last restart used each area. `command_efficiency` compares the commands per day and the temperature error of the adaptive regulation with the measured baseline. The value is not a percentage of energy saved or of comfort achieved, and a mature area does not prove that the room responded as hoped.
 
-**Which heating state can I trust?**  
+**Which heating state can I trust?**
+
 ThermoSmart keeps five things apart (attribute `heating_activity` of the thermostat and in the diagnostics): the *requested demand* (what the controller asks for), the *commanded* setpoint or valve position, the *reported* `hvac_action` and valve position of the devices (the device's own claim), the *configured* opening and closing limits some TRVs expose (they bound the valve, they are not its position), and an *inferred* heating state. `hvac_action` of the thermostat entity is the device's report; without one it is unknown rather than guessed. Delivered heat is not measured and is reported as such. A successful service call does not prove that a device acted.
 
 **A sensor goes offline — what happens?**  

@@ -24,11 +24,11 @@ ThermoSmart observes how your building heats and cools, then uses that data — 
 ## Why ThermoSmart?
 
 - **Learns your building** — heating rate, heat loss and thermal response derived from real observations in your home, not factory defaults
-- **Adapts to conditions** — outdoor temperature, wind, solar radiation and forecasts feed into heating control decisions
+- **Adapts to conditions** — the outdoor temperature (and, for pre-heating, the weather forecast) shapes the heating effort and the pre-heating time. Wind and solar sensors are optional: they are only recorded as context for what the learning models observe and do not change the target temperature or the heating effort
 - **Starts passively** — Observation mode collects data and sends no commands to your heating devices
 - **Fully local** — no cloud, no subscription
 
-**Features:** automatic pre-heating · TPI duty-cycle control · weather-aware heating effort · slope-based window detection · outcome scoring to improve learning quality
+**Features:** automatic pre-heating · TPI duty-cycle control · room-specific adaptive regulation (learned per room, applied only when it has proven itself) · slope-based window detection · safe fallback when a room sensor stops · diagnostics that show what was learned and what is applied
 
 ---
 
@@ -102,7 +102,7 @@ Add **ThermoSmart System** first (Summer mode select + Vacation switch), then ad
 | `switch.*_active_control` | Active Control on/off |
 | `switch.*_learning` | Learning algorithm on/off |
 | `sensor.*_status` | Zone status |
-| `sensor.*_confidence` | Learning progress 0–100 % |
+| `sensor.*_confidence` | Learning maturity: the share (0–100 %) of the learnable areas that apply to this room and are mature. The attributes say per area what is collected, ready or applied (see *How do I see what ThermoSmart learned?*) |
 | `sensor.*_adjusted_target` | Configured target temperature (schedule or mode) |
 | `sensor.*_preheat_minutes` | Calculated preheat lead time in minutes |
 
@@ -146,7 +146,7 @@ These devices have a named profile with device-specific handling applied automat
 | Eurotronic Spirit | Zigbee (Z2M / ZHA) | The normal HVAC mode is written before each setpoint where needed: `auto` if the integration offers it, otherwise `heat`. |
 | Eurotronic SPZB0001 | Zigbee (Z2M / ZHA) | Same workflow. In Zigbee2MQTT `heat` is the boost function of the device, so ThermoSmart uses `auto`. Direct valve control only while you have set `trv_mode` to `1` (see FAQ). |
 | Avatto ME167 | Zigbee (Z2M) | Calibration offset sign is inverted to match this device's firmware convention. |
-| Eve Thermo (HomeKit / SEA80x) | HomeKit | Valve position exposed as read-only sensor — ThermoSmart reads it for learning but does not write to it. External temperature, temperature source select, and calibration writes are disabled. |
+| Eve Thermo (HomeKit / SEA80x) | HomeKit | The valve position is exposed as a read-only sensor; ThermoSmart neither writes nor uses it. External temperature, temperature source select, and calibration writes are disabled. |
 | Beca BHT-002 | Zigbee (Z2M) | Calibration plausibility limit tightened to ±3 °C to account for known firmware offset behaviour on some revisions. |
 
 ### Prepared profiles — standard behavior
@@ -233,7 +233,9 @@ Sets all zones to the configured vacation temperature (default 12 °C). Takes pr
 | Status | Meaning |
 |---|---|
 | `observation_mode` | Active Control OFF, learning ON (paused) |
-| `heating` | Actively heating toward target |
+| `controlling_no_learning` | Active Control ON, learning OFF: deterministic control |
+| `heating_demand` | The room is below target and ThermoSmart asks for heat; no device has confirmed that it is heating |
+| `heating` | Below target and at least one TRV reports that it is heating (the device's own report, not a measurement of delivered heat) |
 | `idle` | Target reached, maintaining |
 | `preheating` | Heating before scheduled comfort time |
 | `window_open` | Window detected (sensor or slope), heating paused |
@@ -274,13 +276,33 @@ ThermoSmart combines two independent switches:
 
 **Does ThermoSmart still use the outdoor temperature?**
 
-Yes. The proportional TPI gain is fixed. The weight of the outdoor difference is learned within narrow limits where the adaptive valve or setpoint control is in use; everywhere else it is the default. Outdoor temperature still influences heating effort through TPI's built-in outdoor term and shortens or lengthens pre-heating, and the separate weather-forecast suppression still trims heating when a warm day is coming. If the outdoor temperature is missing, the last value is used for up to 6 hours and a mild winter day (10 °C) after that; regulation is less precise then. ThermoSmart no longer applies a hidden outdoor-dependent offset to your desired room temperature; the number written to a TRV can still be a temporary *boosted setpoint* (a control signal to drive the valve harder), which is distinct from the room temperature you asked for.
+Yes. The proportional TPI gain is fixed. The weight of the outdoor difference is learned within narrow limits where the adaptive valve or setpoint control is in use; everywhere else it is the default. Outdoor temperature still influences heating effort through TPI's built-in outdoor term and shortens or lengthens pre-heating, and the weather forecast influences when pre-heating starts. The forecast never lowers a comfort target; outside the comfort window it only moves the target between the night temperature and the scheduled value, so at the normal night temperature it changes nothing. Wind and solar sensors do not change the target or the effort. If the outdoor temperature is missing, the last value is used for up to 6 hours and a mild winter day (10 °C) after that; regulation is less precise then. ThermoSmart no longer applies a hidden outdoor-dependent offset to your desired room temperature; the number written to a TRV can still be a temporary *boosted setpoint* (a control signal to drive the valve harder), which is distinct from the room temperature you asked for.
 
 **How long until the learning algorithm is effective?**  
-Learning builds from active heating observations while Active Control is on. The `sensor.*_confidence` value (0–100%) is a calibrated combination of how much data has accumulated, how diverse and clean it is, and how well outcomes have been validated — not a simple observation count. It measures how mature and trustworthy the collected data is; it is **not** a percentage of energy saved, of optimization achieved, or of guaranteed comfort, and it does not mean every learned model is driving your heating (some models are observational or feed diagnostics only). Early on, built-in physical defaults carry more weight; as real heating cycles accumulate the learned pre-heating and setpoint control increasingly inform control. How quickly this happens depends on how often your heating runs.
+It depends on the room, the devices and how often your heating runs; there is no fixed time. Learning builds from active heating while Active Control is on. The adaptive regulation of a room measures for at least three complete days how well the normal controller does, and only then tries a learned value; a learned value is applied only if the room confirms it, and is taken back if it does not help or costs too many commands. Until then ThermoSmart controls with its deterministic defaults.
+
+**How do I see what ThermoSmart learned?**  
+`sensor.*_confidence` and the downloaded diagnostics (`learning_status`) show it, and they read the same data. The value is the share of the learnable areas that apply to this room and are mature; areas your devices cannot use (for example a direct valve in a room with only setpoint TRVs) are left out and say why. The `learning_state` says where the room stands:
+
+| Learning state | Meaning |
+|---|---|
+| `learning_disabled` | The Learning switch is off. Nothing learned is applied |
+| `active_control_disabled` | Active Control is off. ThermoSmart observes; nothing is applied |
+| `insufficient_evidence` / `learning_in_progress` | No or some accepted evidence yet; the deterministic controller is in charge |
+| `candidate_evaluation` | A learned value is being confirmed or tried, not yet fully applied |
+| `mature_not_applied` | Mature values exist; no cycle used them yet (for example no demand) |
+| `applying` | At least one learned value was used for the last command decisions |
+| `suspended` / `ineffective` / `rolled_back` | A trial was paused, showed no benefit, or made things worse (or cost too many commands) and was undone; deterministic control continues |
+| `stale_evidence` | The evidence is too old to be applied; new observations make it usable again |
+| `unsupported` | Nothing here can be learned and applied with these devices |
+
+Per area the attributes show: pre-heating duration, onset delay, afterheat and heat loss (evidence), the correction of measured comfort starts, the holding opening and the anticipation of a direct valve, the smooth setpoint or heat-pulse regulation and its anticipation, the number of accepted observations, how old the newest one is, why something is not applied, and how many cycles since the last restart used each area. `command_efficiency` compares the commands per day and the temperature error of the adaptive regulation with the measured baseline. The value is not a percentage of energy saved or of comfort achieved, and a mature area does not prove that the room responded as hoped.
+
+**Which heating state can I trust?**  
+ThermoSmart keeps five things apart (attribute `heating_activity` of the thermostat and in the diagnostics): the *requested demand* (what the controller asks for), the *commanded* setpoint or valve position, the *reported* `hvac_action` and valve position of the devices (the device's own claim), the *configured* opening and closing limits some TRVs expose (they bound the valve, they are not its position), and an *inferred* heating state. `hvac_action` of the thermostat entity is the device's report; without one it is unknown rather than guessed. Delivered heat is not measured and is reported as such. A successful service call does not prove that a device acted.
 
 **A sensor goes offline — what happens?**  
-ThermoSmart averages the remaining sensors. Temperature decisions pause only if all sensors in a zone are unavailable simultaneously.
+ThermoSmart averages the remaining sensors. If no room sensor delivers a usable value for 5 minutes (unavailable, rejected as implausible, or silent for more than 2 hours), ThermoSmart stops supplying a room temperature to the TRVs, writes nothing new, does not refresh the last value, and does not calibrate. A TRV that regulates on a room temperature supplied by ThermoSmart (for example the SONOFF TRVZB with its external sensor) would otherwise keep heating on the last value, so ThermoSmart gives it back to its own sensor, provided ThermoSmart demonstrably is the only supplier or selected the source itself. A source supplied by something else is never touched. When the room sensors have reported again without interruption for 10 minutes (longer after repeated outages) and the TRV has been on its own sensor for at least 15 minutes, ThermoSmart writes a current value and selects the external source again. Commands are limited to three attempts per episode; if the TRV does not confirm, ThermoSmart keeps what the device reports and says so in the diagnostics (`sensor_outage`). The fallback needs a TRV with a documented source selection (Zigbee2MQTT select, ZHA switch of the SONOFF TRVZB, Aqara select). On a TRV without one nothing can be done and the TRV keeps its last value. These timings are ThermoSmart's own, not device timeouts, and the behaviour follows the converter documentation; it has not been confirmed on real hardware yet.
 
 **Where is the learning data stored?**  
 Learning data is stored locally under Home Assistant's `/config/.storage/` directory. For debugging or support, download ThermoSmart's diagnostics (see below) instead of sharing raw storage files. Do not share or manually edit files under `/config/.storage` unless specifically asked by a maintainer.

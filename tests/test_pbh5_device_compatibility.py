@@ -380,7 +380,13 @@ async def test_a_silent_room_sensor_is_not_kept_alive(world):
     assert (await count(w, 1)) == [1]
     sent = await count(w, 60, report=False)
     assert sum(sent[:24]) >= 3 and sum(sent[25:]) == 0, "2 h after the last report it ends"
-    assert len(await w.cycle()) == 1, "and continues with the next report"
+    assert w.states[SEL][0] == "local_temperature", "the device is given back to its own sensor"
+    # The sensor reports again: the supplied source returns only after a validation period, with a
+    # current value written first (AL6-R2; tests/test_al6r_sensor_outage.py covers the details).
+    w.on_call = lambda domain, service, data: w.states.__setitem__(
+        data["entity_id"], [data["option"], dict(Z2M)]) if service == "select_option" else None
+    sent = await count(w, 5)
+    assert w.states[SEL][0] == "remote_temperature" and sum(sent) >= 1
 
 
 async def test_sensor_without_a_timestamp_is_not_fresh(world):
@@ -469,7 +475,9 @@ async def test_source_lifecycle_is_the_same_for_every_representation(world, rep)
     assert w.states[entity][0] == own
     w.states[T][0] = "20.0"
     await w.cycle()
-    await w.cycle()
+    assert w.states[entity][0] == own, "the supplied source returns only after a validation period"
+    for _ in range(5):
+        await w.cycle()
     assert w.states[entity][0] == ext
     w.c.set_active_control(False)
     await w.cycle(0)

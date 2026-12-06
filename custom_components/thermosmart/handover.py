@@ -505,6 +505,7 @@ class HandoverMixin:
                            "foreign": v["foreign"].isoformat() if v["foreign"] else None}
                        for k, v in self._external_supply.items()},
             "owned": dict(self._temp_source_owned),
+            "fallback": self.outage_persist(),
         }
 
     def handover_restore(self, data: Any) -> None:
@@ -545,6 +546,7 @@ class HandoverMixin:
         for entity, value in part("owned").items():
             if isinstance(value, str):
                 self._temp_source_owned.setdefault(entity, value)
+        self.outage_restore(data.get("fallback"))
         if self._active_control:
             return
         resumes = data.get("resumes")

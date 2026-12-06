@@ -3000,6 +3000,35 @@ class LearningShadowController:
             self._record_error("model_detail", err)
             return {"available": False, "models": {}}
 
+    def learning_status_inputs_safe(self, preheat_status: Any = None) -> dict:
+        """What the zone status (``learning_status.build_learning_status``) needs from the runtime.
+
+        Read-only; creates nothing. Missing pieces are simply absent."""
+        out: dict[str, Any] = {"models": {}, "gate": dict(self._freshness_gate), "valve": None,
+                               "setpoint": None, "preheat_factor": None, "preheat_events": {}}
+        if not self._enabled:
+            return out
+        try:
+            out["models"] = (self.learning_model_detail_safe() or {}).get("models", {})
+            zr = self._zone_ro()
+            if zr is None:
+                return out
+            now = datetime.fromisoformat(self._utcnow_iso())
+            for key, attr in (("valve", "valve_tpi"), ("setpoint", "setpoint_tpi")):
+                try:
+                    out[key] = getattr(zr, attr).diagnostics(now)
+                except Exception:
+                    out[key] = None
+            try:
+                timing = zr.preheat_timing
+                out["preheat_events"] = {k: len(v) for k, v in timing.events.items()}
+                out["preheat_factor"] = round(timing.factor(now, str(preheat_status or "")), 2)
+            except Exception:
+                pass
+        except Exception as err:
+            self._record_error("learning_status_inputs", err)
+        return out
+
     def builder_lifecycle_safe(self) -> dict:
         """Per-builder episode lifecycle tallies from the pipeline. Read-only;
         never creates a zone. All counts are SESSION-ONLY (reset on restart).

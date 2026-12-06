@@ -16,7 +16,10 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .activity import build_heating_activity
+from .learning_view import LearningStatusMixin
 from .handover import HandoverMixin
+from .sensor_outage import SensorOutageMixin
 from .temperature_source import read_source
 from .temperature_units import (
     finite_float,
@@ -158,6 +161,8 @@ class ThermoSmartCoordinator(
     SeasonMixin,
     WindowMixin,
     HandoverMixin,
+    SensorOutageMixin,
+    LearningStatusMixin,
 ):
     """Koordinator für eine einzelne Heizzone.
 
@@ -213,6 +218,8 @@ class ThermoSmartCoordinator(
         # Cleared as soon as the deterministic rule would have started it as well.
         self._preheat_latch_learned: bool = False
         self._init_handover()
+        self._init_sensor_outage()
+        self._init_learning_status()
         self._pre_vacation_mode: str | None = None
         self._summer_override: bool | None = None
 
@@ -278,6 +285,7 @@ class ThermoSmartCoordinator(
         self._auto_valve_map: dict[str, str] = {}
         self._auto_temp_source_map: dict[str, str] = {}
         self._auto_valve_mode_map: dict[str, str] = {}
+        self._auto_valve_limit_map: dict[str, dict[str, str]] = {}   # read-only diagnostics
         self._valve_manual: set[str] = set()         # TRVs last seen in manual valve mode
         self._calibration_check: dict[str, dict] = {}
         self._external_sent_at: dict[str, datetime] = {}
@@ -296,7 +304,6 @@ class ThermoSmartCoordinator(
 
         # Temperature source management (genutzt von TRVControlMixin)
         self._temp_source_owned: dict[str, str] = {}   # select_entity_id → "external"
-        self._sensor_unavail_since: datetime | None = None
         self._temp_source_warn_ts: datetime | None = None
 
         # Sommer (genutzt von SeasonMixin)
@@ -1485,6 +1492,9 @@ class ThermoSmartCoordinator(
             # Temperature source select management (external/internal)
             # Must run after effective_summer is resolved so recommendation["is_summer"] is set.
             await self._async_manage_temp_source(cfg, recommendation)
+            await self._async_sensor_outage(cfg, recommendation)
+            recommendation["heating_activity"] = build_heating_activity(self, cfg, recommendation)
+            self._note_learning_application(recommendation)
 
             if self.cycle_obsolete:
                 return self._obsolete_cycle_result(weather_data, recommendation, presence)
@@ -1719,6 +1729,7 @@ class ThermoSmartCoordinator(
                         # cools for a while, which already raises a suspicion.
                         or self._heating_failure_notified
                         or not recommendation.get("room_reference_available")
+                        or (recommendation.get("sensor_outage") or {}).get("reference_usable") is False
                         or recommendation.get("room_signal_discontinuity")
                         or _vv_stats.targets_failed)
                     self._learning_shadow.observe_preheat_timing_safe(

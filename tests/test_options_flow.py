@@ -593,3 +593,62 @@ class TestOptionsHubPresenceDelays:
         departure_key = _schema_field(schema, CONF_PRESENCE_DEPARTURE_DELAY)
         assert arrival_key.default() == 7
         assert departure_key.default() == 20
+
+
+# ── R7: an optional picker can be emptied ─────────────────────────────────────
+
+class TestOptionalPickersCanBeRemoved:
+    """The form leaves a cleared optional picker out. That must clear the stored value."""
+
+    async def test_cleared_weather_and_outdoor_pickers_are_removed(
+        self, hass, enable_custom_integrations
+    ):
+        hass.states.async_set("weather.home", "sunny")
+        entry = _zone_entry(**{CONF_WEATHER_ENTITY: "weather.home",
+                               CONF_OUTDOOR_TEMP_SENSOR: "sensor.out",
+                               CONF_OUTDOOR_WIND_SENSOR: "sensor.wind"})
+        entry.add_to_hass(hass)
+        hub = await _open_hub(hass, entry)
+        form = await _select_section(hass, hub, "weather")
+        suggested = {str(k): k.description.get("suggested_value") for k in form["data_schema"].schema
+                     if k.description}
+        assert suggested[CONF_WEATHER_ENTITY] == "weather.home"       # suggested, not defaulted
+        result = await _save_section(hass, form, {CONF_OUTDOOR_TEMP_SENSOR: "sensor.out"})
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert not result["data"].get(CONF_WEATHER_ENTITY)
+        assert not result["data"].get(CONF_OUTDOOR_WIND_SENSOR)
+        assert result["data"][CONF_OUTDOOR_TEMP_SENSOR] == "sensor.out"
+
+    async def test_cleared_sensor_lists_are_removed(self, hass, enable_custom_integrations):
+        entry = _zone_entry(temp_sensors=["sensor.a"], window_sensors=["binary_sensor.w"],
+                            humidity_sensors=["sensor.h"])
+        entry.add_to_hass(hass)
+        hub = await _open_hub(hass, entry)
+        form = await _select_section(hass, hub, "devices")
+        data = {k: v for k, v in _STEP_DEVICES.items()
+                if k not in ("temp_sensors", "window_sensors", "humidity_sensors")}
+        result = await _save_section(hass, form, data)
+        assert result["data"]["temp_sensors"] == []
+        assert result["data"]["window_sensors"] == []
+        assert result["data"]["humidity_sensors"] == []
+
+    async def test_cleared_persons_are_removed_and_other_fields_keep_their_value(
+        self, hass, enable_custom_integrations
+    ):
+        entry = _zone_entry(**{CONF_PRESENCE_PERSONS: ["person.a"], CONF_PRESENCE_ARRIVAL_DELAY: 7})
+        entry.add_to_hass(hass)
+        hub = await _open_hub(hass, entry)
+        form = await _select_section(hass, hub, "presence")
+        result = await _save_section(hass, form, {CONF_HOME_ZONE: "zone.home"})
+        assert result["data"][CONF_PRESENCE_PERSONS] == []
+        assert result["data"][CONF_PRESENCE_ARRIVAL_DELAY] == 7
+
+    async def test_other_sections_do_not_touch_the_weather_pickers(
+        self, hass, enable_custom_integrations
+    ):
+        entry = _zone_entry(**{CONF_OUTDOOR_TEMP_SENSOR: "sensor.out"})
+        entry.add_to_hass(hass)
+        hub = await _open_hub(hass, entry)
+        form = await _select_section(hass, hub, "presence")
+        result = await _save_section(hass, form, _STEP_PRESENCE)
+        assert result["data"][CONF_OUTDOOR_TEMP_SENSOR] == "sensor.out"

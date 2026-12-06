@@ -470,12 +470,33 @@ class TestZoneFlowWeatherDefaults:
 
         with patch(_PATCH, return_value=True):
             result = await _navigate_to_weather(hass)
-            # Submit empty dict → schema fills in defaults from existing entry
+            # The form suggests the values of the existing zone; the user keeps them (R7: they are
+            # suggestions, not defaults, so that a cleared field stays cleared)
+            suggested = {str(k): k.description["suggested_value"]
+                         for k in result["data_schema"].schema
+                         if k.description and "suggested_value" in k.description}
+            assert suggested[CONF_WEATHER_ENTITY] == "weather.home"
             result = await hass.config_entries.flow.async_configure(
-                result["flow_id"], {}
+                result["flow_id"], suggested
             )
             await hass.async_block_till_done()
 
         assert result["type"] == FlowResultType.CREATE_ENTRY
         assert result["data"][CONF_WEATHER_ENTITY] == "weather.home"
         assert result["data"].get(CONF_OUTDOOR_TEMP_SENSOR) == "sensor.outdoor_temp"
+
+    async def test_suggested_weather_can_be_cleared_in_the_new_zone(
+        self, hass, enable_custom_integrations
+    ):
+        MockConfigEntry(
+            domain=DOMAIN,
+            data={"entry_type": "zone", "name": "Schlafzimmer", CONF_WEATHER_ENTITY: "weather.home"},
+            options={},
+        ).add_to_hass(hass)
+        hass.states.async_set("weather.home", "sunny")
+        with patch(_PATCH, return_value=True):
+            result = await _navigate_to_weather(hass)
+            result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+            await hass.async_block_till_done()
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert not result["data"].get(CONF_WEATHER_ENTITY)

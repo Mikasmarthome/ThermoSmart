@@ -126,4 +126,13 @@ def make_mock_hass() -> MagicMock:
     hass.states.get = MagicMock(return_value=None)
     hass.services = MagicMock()
     hass.config.units.temperature_unit = UnitOfTemperature.CELSIUS
+    # A coroutine handed to the mock scheduler would never run; close it so the test run does not
+    # report it as an unawaited coroutine (PBH6 F8: the warning came from this test double only).
+    def _close_scheduled(coro, *args, **kwargs):
+        close = getattr(coro, "close", None)
+        if callable(close):
+            close()
+        return MagicMock()
+
+    hass.async_create_task = MagicMock(side_effect=_close_scheduled)
     return hass

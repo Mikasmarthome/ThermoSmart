@@ -40,7 +40,7 @@ Learning progress:
   Per-zone "learning_progress" block — the same calibrated scores/labels
   LearningShadowController.learning_progress_safe() already exposes to the
   confidence sensor (data volume/coverage/diversity/clean-episode/outcome/
-  confidence scores, confounder_penalty, regime_cap_pct, main_blocker,
+  confidence scores, rejection_share, regime_cap_pct, main_blocker,
   next_needed). No episode history, no timestamps, no IDs — just the
   existing numeric/label explanation of why a zone reads at its current
   progress percentage.
@@ -532,11 +532,21 @@ _LEARNING_PROGRESS_RESEARCH_KEYS = (
     "situation_diversity_score",
     "outcome_validation_score",
     "model_confidence_score",
-    "confounder_penalty",
+    "rejection_share",
     "regime_cap_pct",
     "main_blocker",
     "next_needed",
 )
+
+
+def _learning_status_export(coord) -> dict:
+    """The zone's learning status: state per learnable area and what was applied (no ids)."""
+    if coord is None:
+        return {"available": False, "reason": "no_coordinator"}
+    try:
+        return {"available": True, **coord.learning_status_snapshot()}
+    except Exception as err:
+        return {"available": False, "reason": "error", "error": type(err).__name__}
 
 
 def _learning_progress_export(coord) -> dict:

@@ -140,18 +140,20 @@ class ThermoSmartClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         return HVACMode.HEAT
 
     @property
-    def hvac_action(self) -> HVACAction:
+    def hvac_action(self) -> HVACAction | None:
+        """What the devices report. A demand the devices do not confirm is not shown as heating (R9).
+
+        Without any device report the action is unknown (None); the zone status sensor and the
+        ``heating_activity`` attributes carry the demand."""
         if not self.coordinator._active_control:
             return HVACAction.OFF
-        curr = self._zone.get("current_temp")
-        # Use effective_target (weather-adjusted) for heating/idle determination
-        target = self._zone.get("effective_target") or self._zone.get("adjusted_target")
-        if curr is None or target is None:
-            return HVACAction.IDLE
-        tolerance = self.coordinator.zone_cfg.get("temp_tolerance", 0.5)
-        if curr < target - tolerance:
+        activity = self._zone.get("heating_activity") or {}
+        reported = activity.get("reported_hvac_action")
+        if reported == "heating":
             return HVACAction.HEATING
-        return HVACAction.IDLE
+        if reported is not None:
+            return HVACAction.IDLE
+        return None
 
     @property
     def preset_mode(self) -> str:
@@ -219,7 +221,8 @@ class ThermoSmartClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
         return {
             "forecast_suppression": f"{z.get('forecast_suppression', 0)}%",
             "preheat_time":         f"{z.get('preheat_minutes', 0)} min",
-            "learning_confidence":  f"{round((z.get('learning_confidence', 0) * 100), 1)}%",
+            "learning_confidence":  f"{self.coordinator.learning_status_snapshot().get('maturity_pct', 0.0)}%",
+            "learning_state":       self.coordinator.learning_status_snapshot().get("overall"),
             "weather_correction":   z.get("weather_offset"),
             "outdoor_temperature":  z.get("outdoor_temp"),
             "trv_setpoint":         trv,
@@ -232,6 +235,7 @@ class ThermoSmartClimate(CoordinatorEntity, ClimateEntity, RestoreEntity):
             "override_temp":        z.get("override_temp"),
             "preheat_active":       bool(z.get("preheat_active", False)),
             "device_batteries":     self._get_device_batteries(),
+            "heating_activity":     z.get("heating_activity"),
         }
 
     # ── Steuerung ────────────────────────────────────────────────────

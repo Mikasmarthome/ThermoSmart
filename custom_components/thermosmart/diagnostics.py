@@ -44,6 +44,7 @@ from .export import (
     _learning_episode_history_export,
     _learning_health_data,
     _learning_progress_export,
+    _learning_status_export,
     _learning_research_daily_export,
     _learning_storage_context_export,
     _resolve_clock,
@@ -120,8 +121,7 @@ async def _zone_diagnostics(
             "handover": coord.handover_snapshot() or {"status": "none"},
             "current_mode": getattr(coord, "_mode", None),
             "confidence": round(
-                float(((coord.data or {}).get("learning_confidence") or 0.0)), 3
-            ),
+                float(coord.learning_status_snapshot().get("maturity_pct", 0.0)) / 100.0, 3),
         }
 
     return {
@@ -132,6 +132,11 @@ async def _zone_diagnostics(
         "config_flags": _zone_meta(cfg),
         "runtime_state": runtime_state,
         "runtime_health": _learning_health_data(coord),
+        "learning_status": _learning_status_export(coord),
+        "heating_activity": ((coord.data or {}).get("zone") or {}).get("heating_activity")
+        if coord is not None else None,
+        "sensor_outage": ((coord.data or {}).get("zone") or {}).get("sensor_outage")
+        if coord is not None else None,
         "learning_progress": _learning_progress_export(coord),
         "learning_effectiveness": _learning_effectiveness_export(coord),
         "learning_application": _learning_application_export(coord),

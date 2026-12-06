@@ -165,24 +165,32 @@ class ThermoSmartConfidenceSensor(_Base):
 
     @property
     def native_value(self):
-        shadow = getattr(self.coordinator, "_learning_shadow", None)
-        if shadow is None:
-            return 0.0
-        progress_pct, _ = shadow.learning_progress_safe()
-        return progress_pct
+        """Share (%) of the learnable areas that apply to this room and are mature.
+
+        Not a progress towards a fixed total: areas a room or its devices cannot use are left out
+        (their reason is in ``areas``), so the value is not capped by what cannot be learned."""
+        return self.coordinator.learning_status_snapshot().get("maturity_pct", 0.0)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
+        status = self.coordinator.learning_status_snapshot()
+        attrs: dict[str, Any] = {
+            "learning_state": status.get("overall"),
+            "learning_state_reason": status.get("overall_reason"),
+            "maturity_meaning": status.get("maturity_meaning"),
+            "areas": status.get("areas"),
+            "application": status.get("application"),
+            "command_efficiency": status.get("command_efficiency"),
+            "limits": status.get("limits"),
+        }
         shadow = getattr(self.coordinator, "_learning_shadow", None)
-        if shadow is None:
-            return {
-                "data_source": "current_learning_engine",
-                "progress_status": "cold_start",
-                "reason": "shadow_unavailable",
-                "bootstrap_excluded": True,
-                "historical_snapshot_used": False,
-            }
-        _, attrs = shadow.learning_progress_safe()
+        if shadow is not None:
+            # The evidence behind the per-model episode counts (legacy scores, unchanged).
+            _, legacy = shadow.learning_progress_safe()
+            attrs["evidence"] = {k: legacy.get(k) for k in (
+                "sample_count", "heating_episode_count", "afterheat_episode_count",
+                "cooling_episode_count", "outcome_episode_count", "rejection_share",
+                "main_blocker", "next_needed") if k in legacy}
         return attrs
 
 
@@ -222,6 +230,7 @@ class ThermoSmartStatusSensor(_Base):
             "vacation",
             "away",
             "heating",
+            "heating_demand",
             "idle",
             "active",
         ]
@@ -260,7 +269,9 @@ class ThermoSmartStatusSensor(_Base):
         target = z.get("effective_target") or z.get("adjusted_target")
         if curr is not None and target is not None:
             if curr < target - 0.5:
-                return "heating"
+                # "heating" only when a device says so; a demand nobody confirmed is a demand (R9)
+                reported = (z.get("heating_activity") or {}).get("reported_hvac_action")
+                return "heating" if reported == "heating" else "heating_demand"
             return "idle"
         return "active"
 

@@ -289,6 +289,7 @@
           "vacation": "Vakáció",
           "away": "Távol",
           "heating": "Fűtés",
+          "heating_demand": "Hőigény",
           "idle": "Hőmérséklet fenntartva",
           "active": "Aktív"
         }

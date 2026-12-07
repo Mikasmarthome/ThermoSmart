@@ -289,6 +289,7 @@
           "vacation": "Tatil",
           "away": "Uzakta",
           "heating": "Isıtılıyor",
+          "heating_demand": "Isı talebi",
           "idle": "Sıcaklık korunuyor",
           "active": "Aktif"
         }

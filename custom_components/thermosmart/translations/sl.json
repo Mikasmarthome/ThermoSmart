@@ -289,6 +289,7 @@
           "vacation": "Počitnice",
           "away": "Odsoten",
           "heating": "Ogrevanje",
+          "heating_demand": "Potreba po toploti",
           "idle": "Temperatura vzdrževana",
           "active": "Aktivno"
         }

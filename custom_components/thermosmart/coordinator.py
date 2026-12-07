@@ -1526,7 +1526,7 @@ class ThermoSmartCoordinator(
             _vv_stats = _DispatchStats()   # direct valve dispatch stats
             # In summer a valve stays with the device (see _async_summer_valves).
             if self._active_control and self._released_selects and not effective_summer:
-                await self._async_restore_released_selects()
+                await self._async_restore_released_selects(cfg, recommendation)
             if not effective_summer:
                 self._summer_attempts.clear()
             if self._active_control and not effective_summer:

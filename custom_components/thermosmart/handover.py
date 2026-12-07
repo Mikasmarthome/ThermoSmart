@@ -469,8 +469,11 @@ class HandoverMixin:
 
     # ── Active Control on again ──────────────────────────────────────
 
-    async def _async_restore_released_selects(self) -> None:
-        """Put back what a handover changed. Bounded; a change by the user wins."""
+    async def _async_restore_released_selects(self, cfg: dict, recommendation: dict) -> None:
+        """Put back what a handover changed. Bounded; a change by the user wins.
+
+        A temperature source goes back to ``external`` only like after a sensor outage: with a
+        usable room reference and a current value the device's input reports."""
         for select_entity, (released, original) in list(self._released_selects.items()):
             state = self.hass.states.get(select_entity)
             if state is None or state.state in ("unavailable", "unknown"):
@@ -482,7 +485,17 @@ class HandoverMixin:
             attempts = self._restore_attempts.get(select_entity, 0)
             if attempts >= HANDOVER_MAX_ATTEMPTS:
                 continue
+            climate_id = next((c for c, s in self._auto_temp_source_map.items()
+                               if s == select_entity), None)
+            if climate_id is not None \
+                    and not self._room_reference_trusted(cfg, recommendation):
+                continue                            # no usable reading: stay on the own sensor
             self._restore_attempts[select_entity] = attempts + 1
+            if climate_id is not None:
+                if not await self._outage_write_current(recommendation, climate_id):
+                    continue
+                if not self._active_control or self.cycle_obsolete or is_dispatch_revoked(self):
+                    return
             try:
                 await async_set_option(self, select_entity, original)
             except Exception as err:

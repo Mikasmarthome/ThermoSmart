@@ -1244,6 +1244,10 @@ class ThermoSmartCoordinator(
                 if not _adaptive_sp or not _pulse:
                     self._pulse_setpoint.reset()
                 recommendation["tpi_setpoint_adaptive"] = _adaptive_sp
+                # The recovery of a setpoint TRV ends by a learned lead (not by the fixed default).
+                recommendation["tpi_setpoint_lead_learned"] = bool(
+                    _setpoint_trvs and _setpoint_tpi.get("lead_learned")
+                    and "anticipation_c" in _setpoint_tpi)
                 recommendation["tpi_setpoint_offset_c"] = (
                     _setpoint_tpi["offset_c"] if _adaptive_sp and not _pulse else 0.0)
                 _coast_ant = 0.0

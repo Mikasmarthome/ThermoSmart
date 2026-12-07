@@ -219,7 +219,9 @@ class ThermoSmartClimate(TemperatureApi, CoordinatorEntity, ClimateEntity, Resto
         return {
             "forecast_suppression": f"{z.get('forecast_suppression', 0)}%",
             "preheat_time":         f"{z.get('preheat_minutes', 0)} min",
+            # "learning_confidence" is the old name of the maturity value, kept for automations.
             "learning_confidence":  f"{self.coordinator.learning_status_snapshot().get('maturity_pct', 0.0)}%",
+            "learning_maturity":    self.coordinator.learning_status_snapshot().get("maturity_pct", 0.0),
             "learning_state":       self.coordinator.learning_status_snapshot().get("overall"),
             "weather_correction":   z.get("weather_offset"),
             "outdoor_temperature":  z.get("outdoor_temp"),

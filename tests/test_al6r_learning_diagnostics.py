@@ -9,7 +9,7 @@ import pytest
 from custom_components.thermosmart import activity
 from custom_components.thermosmart.learning.runtime import learning_progress as lp
 from custom_components.thermosmart.learning.runtime.learning_status import (
-    AREA_STATES, OVERALL_STATES, build_learning_status)
+    AREA_STATES, OVERALL_STATES, applied_this_cycle, build_learning_status)
 
 MODELS = {name: {"accepted_updates": 12, "confidence": 0.8, "last_update_age_s": 3600.0}
           for name in ("heat_rate", "onset_delay", "afterheat", "heat_loss")}
@@ -19,6 +19,10 @@ SETPOINT_ACTIVE = {"applied": True, "reason": "adaptive", "phase": "active", "mo
                    "windows": 9, "recoveries": 5, "lead_min": 5.0, "last_end": "",
                    "commands_per_day": 40.0, "baseline_commands_per_day": 36.0,
                    "recent_error_k": 0.08, "baseline_error_k": 0.2}
+
+
+# What a cycle records when it used the learned values.
+CYCLE_VALVE = {"tpi_valve_adaptation": VALVE_ADAPTIVE, "tpi_anticipation_c": 0.4, "outdoor_temp": 3.0}
 
 
 def status(**kw):
@@ -55,7 +59,7 @@ def test_some_evidence_is_learning_in_progress_not_applied():
 def test_areas_that_do_not_apply_are_left_out_of_the_maturity():
     """A direct-valve room has no setpoint areas; they must not hold the value down."""
     s = status(has_direct_valve=True, has_setpoint_trv=False, models=MODELS, valve=VALVE_ADAPTIVE,
-               zone={"preheat_status": "valid", "preheat_minutes": 40, "tpi_anticipation_c": 0.4})
+               zone={**CYCLE_VALVE, "preheat_status": "valid", "preheat_minutes": 40})
     assert s["areas"]["setpoint_regulation"]["state"] == "not_applicable"
     assert s["areas"]["valve_holding"]["state"] == "applying"
     assert s["overall"] == "applying"
@@ -107,10 +111,48 @@ def test_a_learned_preheat_is_applying_and_a_missing_outdoor_temperature_is_a_li
 
 
 def test_preheat_correction_follows_the_factor():
-    s = status(preheat_events={"learned": 4}, preheat_factor=1.2)
+    planned = {"preheat_minutes": 30}
+    s = status(preheat_events={"learned": 4}, preheat_factor=1.2, zone=planned)
     assert s["areas"]["preheat_correction"]["state"] == "applying"
+    s = status(preheat_events={"learned": 4}, preheat_factor=1.2)
+    assert s["areas"]["preheat_correction"]["state"] == "ready", "a stored factor without a planned start"
     s = status(preheat_events={"learned": 4}, preheat_factor=1.0)
     assert s["areas"]["preheat_correction"]["state"] == "ready"
+
+
+def test_mature_stored_values_are_ready_not_applying_without_a_cycle_that_used_them():
+    s = status(has_direct_valve=True, models=MODELS, valve=VALVE_ADAPTIVE,
+               setpoint={**SETPOINT_ACTIVE, "lead_confirmed": True}, preheat_events={"learned": 4},
+               preheat_factor=1.3)
+    assert not [k for k, a in s["areas"].items() if a["state"] == "applying"]
+    assert s["overall"] == "mature_not_applied"
+    for key in ("valve_holding", "valve_anticipation", "setpoint_regulation", "setpoint_anticipation"):
+        assert s["areas"][key]["state"] == "ready", key
+        assert s["areas"][key]["reason"] == "not_used_in_the_last_cycle", key
+
+
+def test_the_deterministic_anticipation_is_not_a_learned_one():
+    """A setpoint TRV ends its recovery early by the fixed default: that is not learning."""
+    s = status(setpoint={**SETPOINT_ACTIVE, "applied": False, "reason": "learning", "recoveries": 0},
+               zone={"tpi_anticipation_c": 0.5, "tpi_setpoint_lead_learned": False})
+    assert s["areas"]["setpoint_anticipation"]["state"] == "collecting"
+    s = status(setpoint={**SETPOINT_ACTIVE, "lead_confirmed": True},
+               zone={"tpi_anticipation_c": 0.5, "tpi_setpoint_lead_learned": True})
+    assert s["areas"]["setpoint_anticipation"]["state"] == "applying"
+
+
+@pytest.mark.parametrize("override", ["is_summer", "window_open"])
+def test_nothing_counts_as_applied_while_summer_or_an_open_window_overrides(override):
+    zone = {**CYCLE_VALVE, override: True, "preheat_status": "valid", "preheat_minutes": 40,
+            "tpi_setpoint_adaptive": True, "tpi_setpoint_lead_learned": True}
+    s = status(has_direct_valve=True, models=MODELS, valve=VALVE_ADAPTIVE, setpoint=SETPOINT_ACTIVE,
+               zone=zone, preheat_events={"learned": 4}, preheat_factor=1.3)
+    assert not [k for k, a in s["areas"].items() if a["state"] == "applying"]
+    assert not any(applied_this_cycle(zone).values())
+
+
+def test_a_holding_value_without_outdoor_temperature_was_not_used():
+    assert not applied_this_cycle({**CYCLE_VALVE, "outdoor_temp": None})["valve_holding"]
 
 
 def test_application_coverage_comes_from_counted_cycles():

@@ -750,6 +750,7 @@ class SetpointTpiModel(RoomResponse):
             "mode": self.mode if self.phase == "active" else None,
             "hold_per_k": round(self.hold, 4),
             "trim_k_per_k": round(p.trim, 4), "lead_min": round(p.lead_min, 1),
+            "lead_confirmed": bool(p.lead_confirmed),
             "learned_trim_k_per_k": round(self.trim, 4), "learned_lead_min": round(self.lead, 1),
             "baseline_error_k": None if self.base.get("rms") is None else round(self.base["rms"], 3),
             "recent_error_k": round(median(recent), 3) if recent else None,

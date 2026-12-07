@@ -69,6 +69,7 @@ AUTO_TEMP_SOURCE_PATTERNS = ["temperature_sensor"]
 AUTO_TEMP_SOURCE_SWITCH_PATTERNS = ["external_temperature_sensor"]   # SONOFF TRVZB (ZHA)
 # The external temperature is only repeated while the room sensors reported this recently.
 EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS = 7200
+EXTERNAL_TEMP_CHANGE_C = 0.3   # an external input differing this much from the room is rewritten
 # Shortest pause between two values while the device reports that it has fallen back.
 EXTERNAL_TEMP_RETRY_SECONDS = 600
 # A changed calibration needs time to show in the reported temperature.

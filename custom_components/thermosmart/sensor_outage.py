@@ -38,6 +38,7 @@ from homeassistant.const import UnitOfTemperature
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
+    EXTERNAL_TEMP_CHANGE_C,
     SENSOR_OUTAGE_CONFIRM_SECONDS,
     SENSOR_OUTAGE_FLAP_COUNT,
     SENSOR_OUTAGE_FLAP_RECOVERY_SECONDS,
@@ -228,8 +229,17 @@ class SensorOutageMixin:
                               select: str, now: datetime) -> str:
         record = self._outage[select]
         if record["phase"] != "fallback":
-            self._outage.pop(select, None)           # never left the external source
-            return STATE_NORMAL
+            source = read_source(self.hass, select)
+            if is_command_running(self, select) or source is None or not source.known:
+                return STATE_RECOVERING              # the switch may still arrive: remember it
+            if not source.is_own:
+                last = record["last_attempt"]
+                if last is not None                         and (now - last).total_seconds() < SENSOR_OUTAGE_MIN_DWELL_SECONDS:
+                    return STATE_RECOVERING          # its report may still be on the way
+                self._outage.pop(select, None)       # never left the external source
+                return STATE_NORMAL
+            record["phase"], record["since"] = "fallback", now    # it did switch, late
+            self._outage_history.append(now)
         hold = SENSOR_OUTAGE_FLAP_RECOVERY_SECONDS \
             if len(self._outage_recent(now)) >= SENSOR_OUTAGE_FLAP_COUNT \
             else SENSOR_OUTAGE_RECOVERY_SECONDS
@@ -268,7 +278,8 @@ class SensorOutageMixin:
     async def _outage_write_current(self, recommendation: dict, climate_id: str) -> bool:
         """Write a current, independently measured value before the source is taken again.
 
-        True when the device's input holds it, or when it has no input ThermoSmart writes."""
+        True when the write completed and the device's input reports a current value, or when the
+        device has no input ThermoSmart writes. A completed service call alone proves nothing."""
         ext_entity = getattr(self, "_auto_ext_temp_map", {}).get(climate_id)
         if not ext_entity:
             return True                              # supplied by someone else (select only)
@@ -293,14 +304,35 @@ class SensorOutageMixin:
                           self.zone_name, climate_id, err)
             return False
         self._external_sent_at[climate_id] = self._clock.now_utc()
-        return True
+        return self._external_input_current(recommendation, climate_id)
+
+    def _external_input_current(self, recommendation: dict, climate_id: str) -> bool:
+        """Does the device's external input report the current room temperature?
+
+        The contract for selecting the external source, on every path that does so. The report is
+        what Home Assistant knows about the device (it may be optimistic); it is not proof of
+        physical delivery. The tolerance is the transmission threshold of the regular supply."""
+        ext_entity = getattr(self, "_auto_ext_temp_map", {}).get(climate_id)
+        profile = self._device_profiles.get(climate_id)
+        if not ext_entity or (profile is not None and not profile.allow_external_temp_input):
+            return True                              # supplied by someone else (select only)
+        room = finite_float(recommendation.get("fast_room_temp"))
+        if room is None:
+            room = finite_float(recommendation.get("current_temp"))
+        state = self.hass.states.get(ext_entity)
+        if room is None or state is None:
+            return False
+        reported = to_internal_temperature_c(
+            self.hass, state.state, unit=state.attributes.get("unit_of_measurement"))
+        return reported is not None \
+            and abs(reported - max(0.0, min(99.9, room))) < EXTERNAL_TEMP_CHANGE_C - 1e-9
 
     # ── Persistence (stored with the Active Control switch, see handover.py) ──
 
     def outage_persist(self) -> dict[str, Any]:
-        return {select: {"climate": r["climate"], "original": r["original"],
+        return {select: {"climate": r["climate"], "original": r["original"], "phase": r["phase"],
                          "since": r["since"].isoformat() if r.get("since") else None}
-                for select, r in self._outage.items() if r["phase"] == "fallback"}
+                for select, r in self._outage.items()}
 
     def outage_restore(self, data: Any) -> None:
         if not isinstance(data, dict):
@@ -317,6 +349,8 @@ class SensorOutageMixin:
                     since = None
             except (TypeError, ValueError):
                 since = None
+            phase = "entering" if value.get("phase") == "entering" else "fallback"
             self._outage[select] = {
-                "climate": climate, "original": original, "phase": "fallback", "since": since,
-                "attempts": 0, "last_attempt": None, "restore_attempts": 0}
+                "climate": climate, "original": original, "phase": phase, "since": since,
+                "attempts": 0, "restore_attempts": 0,
+                "last_attempt": self._clock.now_utc() if phase == "entering" else None}

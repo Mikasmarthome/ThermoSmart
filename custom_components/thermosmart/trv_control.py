@@ -38,6 +38,7 @@ from .const import (
     CONF_MANAGE_TEMP_SOURCE,
     CONF_QUIRK_ENTITIES,
     CONF_WINDOW_OPEN_TEMP,
+    EXTERNAL_TEMP_CHANGE_C,
     EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS,
     EXTERNAL_TEMP_RETRY_SECONDS,
     WINDOW_OPEN_SETPOINT,
@@ -1283,7 +1284,7 @@ class TRVControlMixin:
             # boundary robust against 0.1°C-quantized floating-point deltas (e.g. a
             # genuine 0.3°C change computing as 0.2999…) without rounding arbitrary
             # device-side differences. Still a skip condition.
-            changed = current_val is None or abs(current_val - room_temp) >= 0.3 - 1e-9
+            changed = current_val is None or abs(current_val - room_temp) >= EXTERNAL_TEMP_CHANGE_C - 1e-9
             if not changed and not self._external_refresh_due(cfg, recommendation, climate_id):
                 continue
 
@@ -1477,6 +1478,8 @@ class TRVControlMixin:
 
             # ── Active control ───────────────────────────────────────
             if sensors_available and not selected:
+                if not self._external_input_current(recommendation, climate_id):
+                    continue                # the regular supply writes it; select once it reports
                 self._temp_source_owned[select_entity] = source.external
                 await self._set_temp_source(select_entity, source.external, climate_id)
 

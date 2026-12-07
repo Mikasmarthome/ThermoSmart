@@ -86,6 +86,15 @@ def _stale(trv, temperature=15.0):
     trv.async_write_ha_state()
 
 
+def _new_target(coordinator):
+    """Make a write due in the next explicit refresh without starting a cycle.
+
+    A device state change (``_stale``) starts the manual-change correction, which
+    on some Home Assistant versions runs as its own cycle before that refresh.
+    """
+    coordinator.set_mode("night")
+
+
 def _window_zone(hass, **overrides):
     hass.states.async_set(WINDOW, "off")
     values = {"window_sensors": [WINDOW], "window_open_delay": 0,
@@ -169,8 +178,10 @@ async def test_handler_ignoring_cancellation_cannot_block(hass, short_timeout):
     await setup_entry(hass, entry)
     coordinator = await _activate(hass, entry)
     release = asyncio.Event()
+    entered = []
 
     async def stubborn(**kwargs):
+        entered.append(kwargs)
         while not release.is_set():
             try:
                 await release.wait()
@@ -178,10 +189,13 @@ async def test_handler_ignoring_cancellation_cannot_block(hass, short_timeout):
                 pass
 
     trv.async_set_temperature = stubborn
-    _stale(trv)
-    await asyncio.wait_for(coordinator.async_refresh(), 5)
-    assert coordinator._dispatch_consecutive_failures["climate.trv_a"] == 1
-    release.set()
+    _new_target(coordinator)
+    try:
+        await asyncio.wait_for(coordinator.async_refresh(), 5)
+        assert len(entered) == 1
+        assert coordinator._dispatch_consecutive_failures["climate.trv_a"] == 1
+    finally:
+        release.set()  # a failed assertion must not hang the teardown
     await _unload_all(hass, trv)
 
 
@@ -191,7 +205,7 @@ async def test_task_cancellation_is_not_swallowed(hass):
     await setup_entry(hass, entry)
     coordinator = await _activate(hass, entry)
     trv.hang = True
-    _stale(trv)
+    _new_target(coordinator)
     task = hass.async_create_task(coordinator.async_refresh())
     await spin()
     assert not task.done()
@@ -242,7 +256,8 @@ async def test_hvac_first_sequence_is_bounded_per_step(hass, short_timeout):
     trv.async_set_hvac_mode = hang_mode
     trv._attr_hvac_mode = HVACMode.OFF
     trv.hang = True
-    _stale(trv)
+    _new_target(coordinator)
+    trv.async_write_ha_state()  # report "off"; the unchanged setpoint starts no correction
     writes = len(trv.calls)
     await asyncio.wait_for(coordinator.async_refresh(), 5)
     assert modes == ["heat"] and len(trv.calls) == writes + 1

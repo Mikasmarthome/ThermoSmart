@@ -100,6 +100,8 @@ async def test_keys_do_not_block_each_other():
     assert fast.ended == [{"x": 1}] and not write_in_flight(hass, other)
     assert await guarded_save(hass, other, fast, {"x": 2}, wait=1) is SaveStatus.COMPLETED
     assert write_in_flight(hass, KEY)  # the slow key is untouched by all of this
+    slow.release.set()                 # leave no task behind (older test harness checks it)
+    await _turns()
 
 
 async def test_completed_write_reports_completed_and_releases_the_slot():

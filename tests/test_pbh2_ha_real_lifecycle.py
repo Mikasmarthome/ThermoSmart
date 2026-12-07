@@ -103,7 +103,7 @@ class _SlowCycle:
         self.running = 0
         self.max_running = 0
         self._block = True
-        real_update = coordinator._async_update_data
+        real_update = coordinator._async_run_cycle   # runs under the cycle lock
 
         async def slow_maintenance(cfg, recommendation):
             if self._block:
@@ -122,7 +122,7 @@ class _SlowCycle:
 
         real_maintenance = coordinator._async_valve_maintenance
         coordinator._async_valve_maintenance = slow_maintenance
-        coordinator._async_update_data = counted
+        coordinator._async_run_cycle = counted
 
 
 # ── C3: bounded device commands ─────────────────────────────────────

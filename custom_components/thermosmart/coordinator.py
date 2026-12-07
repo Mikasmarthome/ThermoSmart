@@ -199,6 +199,7 @@ class ThermoSmartCoordinator(
         self._cycle_generation: int | None = None
         self._shutting_down: bool = False
         self._cycle_running: bool = False
+        self._cycle_lock = asyncio.Lock()
         self._followup_pending: bool = False
         # TRVs whose setpoint changed while a cycle was running.
         self._trv_changes_in_cycle: set[str] = set()
@@ -575,8 +576,7 @@ class ThermoSmartCoordinator(
             self._followup_pending = True
         if self._followup_pending and not self._shutting_down:
             self._followup_pending = False
-            # async_refresh waits for the running cycle to release the
-            # coordinator lock, so cycles never overlap.
+            # The new cycle waits for this one to release _cycle_lock: cycles never overlap.
             self.hass.async_create_task(self.async_refresh())
 
     def set_mode(self, mode: str) -> None:
@@ -1038,6 +1038,14 @@ class ThermoSmartCoordinator(
     # ── Hauptschleife ────────────────────────────────────────────────
 
     async def _async_update_data(self) -> dict:
+        """One control cycle at a time.
+
+        Newer Home Assistant serialises refreshes itself; the supported minimum (2024.12) does not,
+        so two cycles could otherwise run at once and command the same devices."""
+        async with self._cycle_lock:
+            return await self._async_run_cycle()
+
+    async def _async_run_cycle(self) -> dict:
         if self._shutting_down:
             return self.data
         self._cycle_running = True

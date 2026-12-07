@@ -143,7 +143,11 @@ def _restored_learning_switch_state(hass: HomeAssistant, entry: ConfigEntry) -> 
     )
     if entity_id is None:
         return None
-    stored = restore_state.async_get(hass).last_states.get(entity_id)
+    data = restore_state.async_get(hass)
+    # Home Assistant 2026.12 indexes stored states by registry entry and offers
+    # an accessor; earlier versions only have the mapping by entity_id.
+    lookup = getattr(data, "async_get_stored_state", None)
+    stored = lookup(entity_id) if lookup is not None else data.last_states.get(entity_id)
     if stored is None:
         return None
     return stored.state.state == "on"

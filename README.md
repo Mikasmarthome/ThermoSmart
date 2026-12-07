@@ -94,28 +94,30 @@ Add **ThermoSmart System** first (Summer mode select + Vacation switch), then ad
 
 ## Entities
 
+The IDs below are what a new installation with English names gets. Home Assistant builds an ID from the names at the time the entity is first created, so installations in another language or set up with an earlier version can have different IDs; those are kept.
+
 ### Per Zone
 | Entity | Description |
 |---|---|
 | `climate.thermosmart_*` | Virtual thermostat — target/current temp, HVAC mode, presets |
-| `select.*_mode` | Heating mode: Auto / Comfort / Eco / Night / Away / Vacation |
+| `select.*_heating_mode` | Heating mode: Auto / Comfort / Eco / Night / Away / Vacation |
 | `switch.*_active_control` | Active Control on/off |
-| `switch.*_learning` | Learning algorithm on/off |
+| `switch.*_learning_mode` | Learning algorithm on/off |
 | `sensor.*_status` | Zone status |
-| `sensor.*_confidence` | Learning maturity: the share (0–100 %) of the learnable areas that apply to this room and are mature. The attributes say per area what is collected, ready or applied (see *How do I see what ThermoSmart learned?*) |
-| `sensor.*_adjusted_target` | Configured target temperature (schedule or mode) |
-| `sensor.*_preheat_minutes` | Calculated preheat lead time in minutes |
+| `sensor.*_learning_progress` | Learning maturity: the share (0–100 %) of the learnable areas that apply to this room and are mature. The attributes say per area what is collected, ready or applied (see *How do I see what ThermoSmart learned?*) |
+| `sensor.*_target_temperature` | Configured target temperature (schedule or mode) |
+| `sensor.*_preheat_time` | Calculated preheat lead time in minutes |
 
 Additional diagnostic sensors (disabled by default): TRV setpoint · TPI duty-cycle · Weather offset · Temperature slope · Heat loss · Heating power · Outcome score · Solar gain · TRV observations · Window cooling rate · EMA temperature
 
-> **Note:** `sensor.*_confidence` and the Heat Loss, Heating Power, Outcome Score, TRV Observations, and Window Cooling Rate diagnostic sensors are backed by the Learning Engine — their values and extra attributes reflect the Learning Engine's model state.
+> **Note:** The learning progress sensor and the Heat Loss, Heating Power, Outcome Score, TRV Observations, and Window Cooling Rate diagnostic sensors are backed by the Learning Engine — their values and extra attributes reflect the Learning Engine's model state.
 
 ### Global (ThermoSmart System)
 | Entity | Description |
 |---|---|
-| `select.thermosmart_summer_mode` | Summer mode — `automatic` / `on` / `off` |
-| `switch.thermosmart_vacation_mode` | Vacation mode — all zones → vacation temperature |
-| `switch.thermosmart_global_debug` | Debug Log — enables `DEBUG` logging for the integration at runtime |
+| `select.thermosmart_system_summer_mode` | Summer mode — `automatic` / `on` / `off` |
+| `switch.thermosmart_system_vacation_mode` | Vacation mode — all zones → vacation temperature |
+| `switch.thermosmart_system_debug_log` | Debug Log — enables `DEBUG` logging for the integration at runtime |
 
 ---
 
@@ -212,7 +214,7 @@ Any `climate` entity supporting `set_temperature` that does not match a named pr
 
 ## Summer & Vacation Mode
 
-### Summer Mode (`select.thermosmart_summer_mode`)
+### Summer Mode (`select.thermosmart_system_summer_mode`)
 
 | Option | Behaviour |
 |---|---|
@@ -222,7 +224,7 @@ Any `climate` entity supporting `set_temperature` that does not match a named pr
 
 In summer mode all normal heating is suspended. TRVs are held at 12 °C to keep valves exercised. A directly controlled valve (see *Which TRVs use direct valve control?*) ignores that setpoint, so ThermoSmart closes it and returns it to the TRV's automatic mode, which then keeps the 12 °C itself; when summer mode ends, it takes the valve back. If the TRV refuses the mode change three times, the valve stays closed and under ThermoSmart's control.
 
-### Vacation Mode (`switch.thermosmart_vacation_mode`)
+### Vacation Mode (`switch.thermosmart_system_vacation_mode`)
 
 Sets all zones to the configured vacation temperature (default 12 °C). Takes priority over schedule and presence detection. Independent of summer mode.
 
@@ -283,7 +285,7 @@ It depends on the room, the devices and how often your heating runs; there is no
 
 **How do I see what ThermoSmart learned?**
 
-`sensor.*_confidence` and the downloaded diagnostics (`learning_status`) show it, and they read the same data. The value is the share of the learnable areas that apply to this room and are mature; areas your devices cannot use (for example a direct valve in a room with only setpoint TRVs) are left out and say why. The `learning_state` says where the room stands:
+The learning progress sensor (`sensor.*_learning_progress`) and the downloaded diagnostics (`learning_status`) show it, and they read the same data. The value is the share of the learnable areas that apply to this room and are mature; areas your devices cannot use (for example a direct valve in a room with only setpoint TRVs) are left out and say why. The `learning_state` says where the room stands:
 
 | Learning state | Meaning |
 |---|---|

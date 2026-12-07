@@ -94,6 +94,8 @@ def _adaptive_area(diag: Optional[Mapping[str, Any]], *, applied: bool, reason: 
                    last_end: str = "", trial: bool = False, **info: Any) -> dict[str, Any]:
     """An area backed by one of the adaptive controllers (valve or setpoint)."""
     info.update(windows=windows)
+    if reason == "adaptive" or (not reason and not applied and windows > 0):
+        reason = "" if applied else "not_used_in_the_last_cycle"
     if diag is None:
         return _area("collecting", "no_data", **info)
     if applied:
@@ -116,6 +118,28 @@ def _adaptive_area(diag: Optional[Mapping[str, Any]], *, applied: bool, reason: 
     return _area("collecting" if windows <= 0 else "ready", reason, **info)
 
 
+def applied_this_cycle(zone: Mapping[str, Any]) -> dict[str, bool]:
+    """Which learned parameters the last cycle's decision really used (callers check the switches).
+
+    Read from the cycle's own recommendation only. A stored mature value, or a model that would be
+    applicable, is not an application; neither is the deterministic anticipation. While summer mode
+    or an open window overrides the devices, nothing learned reaches them."""
+    nothing = dict.fromkeys(("valve_holding", "valve_anticipation", "setpoint_regulation",
+                             "setpoint_anticipation", "preheat"), False)
+    if zone.get("is_summer") or zone.get("window_open"):
+        return nothing
+    valve = zone.get("tpi_valve_adaptation") or {}
+    anticipating = _f(zone.get("tpi_anticipation_c")) > 0.0
+    return {
+        "valve_holding": valve.get("hold_source") == "adaptive" and zone.get("outdoor_temp") is not None,
+        "valve_anticipation": valve.get("lead_source") == "adaptive" and anticipating,
+        "setpoint_regulation": bool(zone.get("tpi_setpoint_adaptive")),
+        "setpoint_anticipation": bool(zone.get("tpi_setpoint_lead_learned")) and anticipating,
+        "preheat": str(zone.get("preheat_status") or "") in ("valid", "valid_hl_prior")
+        and bool(zone.get("preheat_minutes")),
+    }
+
+
 def build_learning_status(*, learning_on: bool, active_control: bool, summer: bool,
                           has_direct_valve: bool, has_setpoint_trv: bool, outdoor_available: bool,
                           zone: Mapping[str, Any], models: Mapping[str, Any],
@@ -125,13 +149,11 @@ def build_learning_status(*, learning_on: bool, active_control: bool, summer: bo
                           ) -> dict[str, Any]:
     """The status block (see module docstring). Pure; malformed pieces read as no data."""
     effective = learning_on and active_control
+    used = {k: effective and v for k, v in applied_this_cycle(zone).items()}
     areas: dict[str, dict[str, Any]] = {}
-    status = str(zone.get("preheat_status") or "")
-    learned_preheat = status in ("valid", "valid_hl_prior")
 
     areas["heat_rate"] = _evidence_area(
-        "heat_rate", models, gate, effective and learned_preheat and bool(zone.get("preheat_minutes")),
-        "duration of the pre-heating")
+        "heat_rate", models, gate, used["preheat"], "duration of the pre-heating")
     areas["onset_delay"] = _evidence_area(
         "onset_delay", models, gate, None, "delay until the room reacts (pre-heating)")
     areas["afterheat"] = _evidence_area(
@@ -144,8 +166,10 @@ def build_learning_status(*, learning_on: bool, active_control: bool, summer: bo
         areas["preheat_correction"] = _area("collecting", "no_comfort_start_measured", events=0)
     else:
         factor = preheat_factor if preheat_factor is not None else 1.0
+        planned = effective and bool(zone.get("preheat_minutes")) \
+            and not (zone.get("is_summer") or zone.get("window_open"))
         areas["preheat_correction"] = _area(
-            "applying" if effective and abs(factor - 1.0) > 0.01 else "ready",
+            "applying" if planned and abs(factor - 1.0) > 0.01 else "ready",
             "" if abs(factor - 1.0) > 0.01 else "no_correction_needed", events=events,
             factor=round(factor, 2))
 
@@ -157,11 +181,11 @@ def build_learning_status(*, learning_on: bool, active_control: bool, summer: bo
         recov = _i((diag or {}).get("recoveries"))
         trial = bool((diag or {}).get("trial_open"))
         areas["valve_holding"] = _adaptive_area(
-            diag, applied=effective and hold_src == "adaptive",
+            diag, applied=used["valve_holding"],
             reason=hold_src.partition(":")[2], windows=windows, trial=trial,
             hold_per_k=(diag or {}).get("hold_per_k"))
         areas["valve_anticipation"] = _adaptive_area(
-            diag, applied=effective and lead_src == "adaptive",
+            diag, applied=used["valve_anticipation"],
             reason=lead_src.partition(":")[2], windows=recov,
             lead_min=(diag or {}).get("lead_min"))
         if hold_src == "deterministic:unchanged":
@@ -175,15 +199,16 @@ def build_learning_status(*, learning_on: bool, active_control: bool, summer: bo
         reason = str((diag or {}).get("reason", ""))
         mode = (diag or {}).get("mode")
         areas["setpoint_regulation"] = _adaptive_area(
-            diag, applied=effective and bool((diag or {}).get("applied")), reason=reason,
+            diag, applied=used["setpoint_regulation"], reason=reason,
             windows=_i((diag or {}).get("windows")), last_end=str((diag or {}).get("last_end") or ""),
-            trial=(diag or {}).get("phase") == "active" and not (diag or {}).get("applied"),
+            trial=(diag or {}).get("phase") == "active" and not (diag or {}).get("applied")
+            and not used["setpoint_regulation"],
             regulation=mode if mode in ("smooth", "pulse") else None,
             phase=(diag or {}).get("phase"))
         areas["setpoint_anticipation"] = _adaptive_area(
-            diag, applied=effective and bool(zone.get("tpi_anticipation_c")) and not has_direct_valve
-            and _f(zone.get("tpi_anticipation_c")) > 0.0,
-            reason="" if (diag or {}).get("lead_min") else "learning",
+            diag, applied=used["setpoint_anticipation"],
+            reason="" if (diag or {}).get("lead_confirmed")
+            else "unconfirmed" if _i((diag or {}).get("recoveries")) else "learning",
             windows=_i((diag or {}).get("recoveries")), lead_min=(diag or {}).get("lead_min"))
     else:
         areas["setpoint_regulation"] = _area("not_applicable", "no_setpoint_trv")

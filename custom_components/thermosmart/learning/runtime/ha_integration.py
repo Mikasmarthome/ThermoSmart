@@ -1296,7 +1296,8 @@ class LearningShadowController:
                 anticipation = model.anticipation(now, float(fast), p.lead_min) if recovering else 0.0
                 if not math.isfinite(anticipation):
                     return {}
-                return {"adaptive": False, "diag": diag, "anticipation_c": anticipation}
+                return {"adaptive": False, "diag": diag, "anticipation_c": anticipation,
+                        "lead_learned": bool(p.lead_confirmed)}
             pulse = p.mode == PULSE
             if pulse:
                 offset = p.hold * (float(target) - float(outdoor))
@@ -1307,6 +1308,7 @@ class LearningShadowController:
             if not (math.isfinite(offset) and math.isfinite(anticipation)):
                 return {}
             return {"adaptive": True, "offset_c": offset, "anticipation_c": anticipation,
+                    "lead_learned": bool(p.lead_confirmed),
                     "valve_hold": model.valve_hold(p.trim), "diag": diag,
                     "pulse": pulse, "hold": p.hold, "pulse_min": model.pulse_minutes(offset) if pulse else None}
         except Exception as err:

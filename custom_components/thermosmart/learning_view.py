@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .learning.runtime.learning_status import build_learning_status
+from .learning.runtime.learning_status import applied_this_cycle, build_learning_status
 
 
 class LearningStatusMixin:
@@ -24,19 +24,7 @@ class LearningStatusMixin:
             return
         counts = self._learning_application
         counts["eligible_cycles"] = counts.get("eligible_cycles", 0) + 1
-        valve = recommendation.get("tpi_valve_adaptation") or {}
-        setpoint = recommendation.get("tpi_setpoint_adaptation") or {}
-        used = {
-            "valve_holding": valve.get("hold_source") == "adaptive",
-            "valve_anticipation": valve.get("lead_source") == "adaptive"
-            and bool(recommendation.get("tpi_anticipation_c")),
-            "setpoint_regulation": bool(recommendation.get("tpi_setpoint_adaptive")),
-            "setpoint_anticipation": bool(setpoint) and bool(recommendation.get("tpi_anticipation_c"))
-            and not recommendation.get("tpi_valve_direct"),
-            "preheat": recommendation.get("preheat_status") in ("valid", "valid_hl_prior")
-            and bool(recommendation.get("preheat_minutes")),
-        }
-        for key, flag in used.items():
+        for key, flag in applied_this_cycle(recommendation).items():
             if flag:
                 counts[key] = counts.get(key, 0) + 1
 

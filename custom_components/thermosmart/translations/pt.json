@@ -289,6 +289,7 @@
           "vacation": "Férias",
           "away": "Ausente",
           "heating": "A aquecer",
+          "heating_demand": "Pedido de calor",
           "idle": "Temperatura mantida",
           "active": "Ativo"
         }

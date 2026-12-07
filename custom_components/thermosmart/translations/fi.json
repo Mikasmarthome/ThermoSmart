@@ -289,6 +289,7 @@
           "vacation": "Loma",
           "away": "Poissa",
           "heating": "Lämmitetään",
+          "heating_demand": "Lämmöntarve",
           "idle": "Lämpötila ylläpidetään",
           "active": "Aktiivinen"
         }

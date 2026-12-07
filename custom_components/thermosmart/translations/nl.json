@@ -289,6 +289,7 @@
           "vacation": "Vakantie",
           "away": "Afwezig",
           "heating": "Verwarming actief",
+          "heating_demand": "Warmtevraag",
           "idle": "Temperatuur gehandhaafd",
           "active": "Actief"
         }

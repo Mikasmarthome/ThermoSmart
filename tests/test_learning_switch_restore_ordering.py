@@ -186,6 +186,17 @@ class TestRestoredStateHelper:
                           return_value=SimpleNamespace(last_states={})):
             assert ts_init._restored_learning_switch_state(hass, _entry()) is None
 
+    @pytest.mark.parametrize(("stored", "expected"), [("on", True), ("off", False), (None, None)])
+    def test_the_accessor_of_newer_home_assistant_is_used(self, stored, expected):
+        """2026.12 has no ``last_states`` mapping any more, only the accessor."""
+        registry, _ = _restore_data(stored_state="on")
+        found = None if stored is None else SimpleNamespace(state=SimpleNamespace(state=stored))
+        data = SimpleNamespace(
+            async_get_stored_state={"switch.zone_learning": found}.get)
+        with patch.object(ts_init.er, "async_get", return_value=registry), \
+             patch.object(ts_init.restore_state, "async_get", return_value=data):
+            assert ts_init._restored_learning_switch_state(make_mock_hass(), _entry()) is expected
+
     def test_lookup_uses_the_switch_unique_id(self):
         registry, restore = _restore_data(stored_state="on")
         hass = make_mock_hass()

@@ -1,9 +1,9 @@
 /**
- * ThermoSmart Lovelace Card v1.1.0
- * https://github.com/Mikasmarthome/thermosmart-card
+ * ThermoSmart Lovelace Card v1.1.1
+ * https://github.com/Mikasmarthome/ThermoSmart
  */
 
-const CARD_VERSION = '1.1.0'; //Note: also update CARD_ASSET_VERSION in custom_components/thermosmart/const.py whenever the bundled card changes
+const CARD_VERSION = '1.1.1'; //Note: also update CARD_ASSET_VERSION in custom_components/thermosmart/const.py whenever the bundled card changes
 
 // ── i18n ─────────────────────────────────────────────────────────────────────
 
@@ -2107,7 +2107,7 @@ if (!window.customCards.some(c => c.type === 'thermosmart-card')) {
     name: 'ThermoSmart Card',
     description: 'Visual companion for ThermoSmart — displays self-learning heating control, forecasts and thermal behaviour in Home Assistant.',
     preview: true,
-    documentationURL: 'https://github.com/Mikasmarthome/thermosmart-card',
+    documentationURL: 'https://github.com/Mikasmarthome/ThermoSmart',
   });
 }
 

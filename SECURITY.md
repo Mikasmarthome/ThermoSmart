@@ -77,9 +77,9 @@ Out of scope:
 
 ### ThermoSmart Card
 
-Repository: [Mikasmarthome/thermosmart-card](https://github.com/Mikasmarthome/thermosmart-card)
+The card is bundled with the integration (`custom_components/thermosmart/www/`).
 
-The card is a Lovelace frontend component with no backend logic. Security reports for the card follow the same process via the card repository's Security Advisories.
+It is a Lovelace frontend component with no backend logic. Security reports for the card follow the same process via the [ThermoSmart repository](https://github.com/Mikasmarthome/ThermoSmart)'s Security Advisories.
 
 ---
 

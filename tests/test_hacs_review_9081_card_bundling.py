@@ -204,6 +204,18 @@ class TestCardAssetVersionConsistency:
         assert f"{CARD_URL_PATH}?v={CARD_ASSET_VERSION}".endswith(f"?v={CARD_ASSET_VERSION}")
 
 
+class TestCardDocumentationLinks:
+    """The standalone card repository is archived; the bundled card documents
+    itself in the integration repository."""
+
+    def test_card_links_point_to_the_integration_repository(self):
+        import re
+        content = open(_CARD_PATH, encoding="utf-8").read()
+        links = re.findall(r"https://github\.com/Mikasmarthome/[A-Za-z0-9_.-]+", content)
+        assert links == ["https://github.com/Mikasmarthome/ThermoSmart"] * 2
+        assert "documentationURL: 'https://github.com/Mikasmarthome/ThermoSmart'," in content
+
+
 class TestCardFileEncoding:
     """Guards the shipped card against encoding damage. UTF-8 double encoding
     (text decoded as Latin-1/CP1252 and encoded again) leaves byte sequences

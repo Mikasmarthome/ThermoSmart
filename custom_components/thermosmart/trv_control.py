@@ -539,7 +539,7 @@ class TRVControlMixin:
             )
             return
         # AL6-R2: a reading no room sensor has refreshed for hours is not a reference either.
-        if (recommendation.get("sensor_outage") or {}).get("reference_usable") is False:
+        if self._room_reference_silent(recommendation):
             _LOGGER.debug(
                 "ThermoSmart '%s': calibration skipped – the room sensors are silent",
                 self.zone_name,
@@ -1330,6 +1330,14 @@ class TRVControlMixin:
             interval = min(interval, EXTERNAL_TEMP_RETRY_SECONDS)
         sent = self._external_sent_at.get(climate_id)
         return sent is None or (self._clock.now_utc() - sent).total_seconds() >= interval
+
+    @staticmethod
+    def _room_reference_silent(recommendation: dict) -> bool:
+        """The room sensors are available but silent (A05-01/02), for every zone with room sensors.
+
+        Judged from the zone's own report-age state, so it also holds for devices without a source
+        selector; the outage state (selector devices) is a second witness."""
+        return recommendation.get("room_reference_state") == "stale"             or (recommendation.get("sensor_outage") or {}).get("reference_usable") is False
 
     def _room_sensors_fresh(self, cfg: dict, any_sensor: bool = False) -> bool:
         """True when every room sensor in use has reported recently (``any_sensor``: one is enough).

@@ -2700,7 +2700,7 @@ class ThermoSmartCoordinator(
                 continue
             seen.add(sid)
             state = self.hass.states.get(sid)
-            if state and state.state not in ("unknown", "unavailable", "None"):
+            if state and state.state not in ("unknown", "unavailable", "None")                     and not self._report_is_stale(state):     # a silent sensor is not today's temperature
                 c = to_internal_temperature_c(
                     self.hass, state.state, unit=state.attributes.get("unit_of_measurement"))
                 if c is not None:

@@ -41,12 +41,16 @@ def _devices(hass, *, accept_select=True):
         hass.states.async_set(NUM, str(call_.data["value"]),
                               {"min": 0, "max": 99.9, "step": 0.1, "unit_of_measurement": "°C"})
 
-    hass.services.async_register("persistent_notification", "create", create)
-    hass.services.async_register("persistent_notification", "dismiss", dismiss)
-    hass.services.async_register("select", "select_option", select_option)
-    hass.services.async_register("number", "set_value", set_value)
+    def register():                                    # after setup: the select/number components re-register their own
+        hass.services.async_register("persistent_notification", "create", create)
+        hass.services.async_register("persistent_notification", "dismiss", dismiss)
+        hass.services.async_register("select", "select_option", select_option)
+        hass.services.async_register("number", "set_value", set_value)
+
+    register()
     hass.states.async_set(SEL, EXTERNAL, dict(Z2M))
     hass.states.async_set(NUM, "20.0", {"min": 0, "max": 99.9, "step": 0.1, "unit_of_measurement": "°C"})
+    hass.data["_a05r_register"] = register
     return created, selects, writes
 
 
@@ -55,6 +59,7 @@ async def _zone(hass, **cfg):
     entry = zone_entry(hass, "a", comfort_temp=21.0, schedule_enabled=False,
                        **{CONF_MANAGE_TEMP_SOURCE: True}, **cfg)
     await setup_entry(hass, entry)
+    hass.data["_a05r_register"]()
     set_sensor(hass, "temp_a", 20.5)
     await call(hass, "switch", "turn_on", entity_id(hass, "switch", f"{entry.entry_id}_active_control"))
     c = coordinator_of(hass, entry)

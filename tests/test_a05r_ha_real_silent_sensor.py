@@ -185,3 +185,70 @@ async def test_no_calibration_write_and_no_learning_input_from_a_silent_sensor(h
     assert inp.indoor_temp.quality.value == "unavailable"
     assert inp.fast_indoor_temp.quality.value == "unavailable"
     await _unload_all(hass, trv)
+
+
+async def test_learning_observation_is_disturbed_while_the_reference_is_silent_on_its_own(hass, freezer):
+    """The Learning guard stands on the report-age state itself (A05-13, mutant M04): even if the
+    room-reference flag claimed a usable reference, a silent one must disturb the pre-heat observation."""
+    _record(hass)
+    trv, entry, c = await _zone(hass)
+    shadow = c._learning_shadow
+    assert shadow is not None, "precondition: the zone has a Learning runtime"
+    seen = []
+    original = shadow.observe_preheat_timing_safe
+
+    def spy(**kwargs):
+        seen.append((c._room_reference_state, kwargs.get("disturbed")))
+        return original(**kwargs)
+
+    shadow.observe_preheat_timing_safe = spy
+    compute = c._compute_recommendation
+
+    async def claims_a_reference(*args, **kwargs):
+        rec = await compute(*args, **kwargs)
+        rec["room_reference_available"] = True      # as if another path still vouched for the value
+        return rec
+
+    c._compute_recommendation = claims_a_reference
+
+    def reports(minute):
+        hass.states.async_set("sensor.temp_a", "19.0", ATTRS)
+
+    await _run(hass, freezer, c, 30, report=reports)
+    healthy = [d for state, d in seen if state == "fresh"]
+    assert healthy and not any(healthy), "a reporting sensor does not disturb the observation"
+    seen.clear()
+    await _run(hass, freezer, c, 4 * 60)
+    silent = [d for state, d in seen if state == "stale"]
+    assert silent and all(silent), "a silent reference disturbs the observation"
+    await _unload_all(hass, trv)
+
+
+async def test_open_window_still_wins_while_the_reference_goes_silent(hass, freezer):
+    _record(hass)
+    hass.states.async_set("binary_sensor.win", "off")
+    trv, entry, c = await _zone(hass, window_sensors=["binary_sensor.win"], window_open_delay=0,
+                                window_close_delay=0)
+    hass.states.async_set("binary_sensor.win", "on")
+    await _run(hass, freezer, c, 20)
+    assert c.data["zone"]["window_open"] is True
+    window_setpoint = trv._attr_target_temperature
+    assert window_setpoint < 21.0
+    await _run(hass, freezer, c, 4 * 60)
+    assert c.data["zone"]["room_reference_state"] == "stale"
+    assert trv._attr_target_temperature == window_setpoint, "an open window is not overridden by the fallback"
+    await _unload_all(hass, trv)
+
+
+async def test_summer_mode_still_wins_while_the_reference_goes_silent(hass, freezer):
+    _record(hass)
+    trv, entry, c = await _zone(hass)
+    c.set_summer_override(True)
+    await _run(hass, freezer, c, 20)
+    assert c.data["zone"]["is_summer"] is True
+    summer_setpoint = trv._attr_target_temperature
+    assert summer_setpoint < 21.0
+    await _run(hass, freezer, c, 4 * 60)
+    assert c.data["zone"]["room_reference_state"] == "stale"
+    assert trv._attr_target_temperature == summer_setpoint
+    await _unload_all(hass, trv)

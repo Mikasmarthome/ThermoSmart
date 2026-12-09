@@ -139,3 +139,12 @@ class TestCalibrationGate:
         assert c._room_reference_silent({"sensor_outage": {"reference_usable": False}}) is True
         assert c._room_reference_silent({"room_reference_state": "fresh"}) is False
         assert c._room_reference_silent({}) is False
+
+
+class TestDisplayCache:
+    def test_the_displayed_temperature_does_not_show_a_silent_sensor(self):
+        c = _coord()
+        c.hass.states.get = _lookup(c, {T: _sensor("19.0", reported_ago=LIMIT + 60)})
+        assert c._read_raw_avg_sensor([T]) is None
+        c.hass.states.get = _lookup(c, {T: _sensor("19.0", reported_ago=60)})
+        assert c._read_raw_avg_sensor([T]) == 19.0

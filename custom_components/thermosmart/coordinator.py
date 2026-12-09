@@ -660,9 +660,12 @@ class ThermoSmartCoordinator(
             else ("AUS (erzwungen)" if value is False else "Automatik – 72h-Erkennung aktiv"),
         )
 
-    def set_override(self, value: float) -> None:
+    def set_override(self, value: float, period: str | None = None) -> None:
+        """Set the manual override. ``period`` is the schedule period it was set in (a restored one
+        keeps its original period, so a boundary passed while Home Assistant was down ends it)."""
         self._override = value if value >= 5.0 else None
-        self._override_schedule_period = self._current_schedule_period() if self._override else None
+        self._override_schedule_period = (
+            period or self._current_schedule_period()) if self._override else None
 
     def get_override(self) -> float | None:
         return self._override

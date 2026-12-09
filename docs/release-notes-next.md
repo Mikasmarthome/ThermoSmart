@@ -35,7 +35,9 @@ heat figures in the project are proxies, not energy measurements.
   `hvac_action`. It shows reported heating, idle and off as before, "heat demand" while ThermoSmart asks
   for heat and no device confirms it, and "unknown" when there is no information. Demand is never drawn
   as confirmed heating. The card's documentation links and the security-reporting address now point to
-  the ThermoSmart repository. The card has not been exercised in a browser in this review.
+  the ThermoSmart repository. The card was checked with 64 runtime checks in a Node harness with a minimal DOM stand-in (syntax, element
+  registration, every activity state, switches, links, version, translations); it has not been validated in a real
+  browser.
 
 ## Active Control, Learning and Observation Mode
 
@@ -113,15 +115,30 @@ Both switches are needed for anything that learns or applies learned values:
   failure instead of a success. Home Assistant stopping releases directly driven valves; raised setpoints stay
   until the next start (documented).
 * **Calibration** no longer runs against the thermostat's own sensor or a silent reference.
+* **Removing or disabling a zone** returns a temperature source that ThermoSmart supplies to the device's own
+  sensor when the user declared that ThermoSmart manages the source, the device is on the external source and
+  the reading on it demonstrably is ThermoSmart's (the same rule as the Active Control handover); a source
+  ThermoSmart selected itself is returned as before. A source someone else supplies is never touched, and a
+  plain reload changes nothing. Success is the device's own report within a short bounded wait. If the device
+  does not report its own sensor, ThermoSmart logs a warning and shows one notification naming the device: it
+  may keep regulating on the last temperature ThermoSmart sent. No temperature is written and no valve position
+  is commanded. A removed zone cannot repeat the attempt.
 
 ## Presets, presence and schedule
 
 * The comfort, night and away temperatures are independent: the old rule night <= comfort and away <= night
   is gone (existing values are unchanged). Pre-heating happens only when the setback is below the next comfort
   temperature.
-* **Presence arrival and departure delay** (0-60 minutes each). Unknown or unavailable presence is read as
-  absent and is debounced by the departure delay; with a delay of zero it is immediate, so a failed tracker can
-  lower heating.
+* **Presence arrival and departure delay** (0-60 minutes each). Confirmed presence and absence keep the delays.
+* **Unknown or unavailable presence is not absence.** A person without a usable state (unknown, unavailable or
+  missing) is neither home nor confirmed away. If somebody is home the zone is present. If nobody is home but
+  somebody is unknown, the last confirmed decision is kept for 2 hours, counted from the first moment without a
+  usable state (repeated unknown events do not extend it); after that, and whenever no confirmed decision
+  exists (for example right after a restart), the regular schedule applies, not the away temperature. 2 hours
+  exceed the largest configurable delay (60 minutes) and the usual causes of a tracker gap (Home Assistant or
+  router restart, a companion app that stops reporting for a while). A pending arrival or departure is dropped
+  when the state becomes unusable. Manual overrides, vacation mode and the schedule are not affected. The
+  diagnostics show `presence_reliability` (`known`, `retained`, `unknown`).
 * Schedule fixes with changed behaviour: stable schedule identity, pre-heat lifecycle. A manual override
   remembers the schedule period it was set in, also across a restart, so an override set before a schedule
   boundary ends at that boundary.

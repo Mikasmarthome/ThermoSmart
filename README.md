@@ -19,12 +19,12 @@
 
 ---
 
-ThermoSmart observes how your building heats and cools, then uses that data — together with weather forecasts and presence detection — to control your TRVs. **One config entry = one heating zone.**
+ThermoSmart observes how your building heats and cools, then uses that data — together with the outdoor temperature and presence detection — to control your TRVs. **One config entry = one heating zone.**
 
 ## Why ThermoSmart?
 
 - **Learns your building** — heating rate, heat loss and thermal response derived from real observations in your home, not factory defaults
-- **Adapts to conditions** — the outdoor temperature (and, for pre-heating, the weather forecast) shapes the heating effort and the pre-heating time. Wind and solar sensors are optional: they are only recorded as context for what the learning models observe and do not change the target temperature or the heating effort
+- **Adapts to conditions** — the current outdoor temperature shapes the heating effort and the pre-heating time. Weather forecasts are not used for control. Wind and solar sensors are optional: they are only recorded as context for what the learning models observe and do not change the target temperature or the heating effort
 - **Starts passively** — Observation mode collects data and sends no commands to your heating devices
 - **Fully local** — no cloud, no subscription
 
@@ -278,7 +278,7 @@ ThermoSmart combines two independent switches:
 
 **Does ThermoSmart still use the outdoor temperature?**
 
-Yes. The proportional TPI gain is fixed. The weight of the outdoor difference is learned within narrow limits where the adaptive valve or setpoint control is in use; everywhere else it is the default. Outdoor temperature still influences heating effort through TPI's built-in outdoor term and shortens or lengthens pre-heating, and the weather forecast influences when pre-heating starts. The forecast never lowers a comfort target; outside the comfort window it only moves the target between the night temperature and the scheduled value, so at the normal night temperature it changes nothing. Wind and solar sensors do not change the target or the effort. If the outdoor temperature is missing, the last value is used for up to 6 hours and a mild winter day (10 °C) after that; regulation is less precise then. ThermoSmart no longer applies a hidden outdoor-dependent offset to your desired room temperature; the number written to a TRV can still be a temporary *boosted setpoint* (a control signal to drive the valve harder), which is distinct from the room temperature you asked for.
+Yes. The proportional TPI gain is fixed. The weight of the outdoor difference is learned within narrow limits where the adaptive valve or setpoint control is in use; everywhere else it is the default. Outdoor temperature still influences heating effort through TPI's built-in outdoor term and shortens or lengthens pre-heating, and the weather forecast is not used: ThermoSmart reacts to the outdoor temperature as it is now, it does not anticipate the weather. (A forecast model exists in the code but is not fed and has no effect on control.) Wind and solar sensors do not change the target or the effort. If the outdoor temperature is missing, the last value is used for up to 6 hours and a mild winter day (10 °C) after that; regulation is less precise then. ThermoSmart no longer applies a hidden outdoor-dependent offset to your desired room temperature; the number written to a TRV can still be a temporary *boosted setpoint* (a control signal to drive the valve harder), which is distinct from the room temperature you asked for.
 
 **How long until the learning algorithm is effective?**  
 It depends on the room, the devices and how often your heating runs; there is no fixed time. Learning builds from active heating while Active Control is on. The adaptive regulation of a room measures for at least three complete days how well the normal controller does, and only then tries a learned value; a learned value is applied only if the room confirms it, and is taken back if it does not help or costs too many commands. Until then ThermoSmart controls with its deterministic defaults.

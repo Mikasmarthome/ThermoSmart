@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "降水量"
         },
         "data_description": {
-          "weather_entity": "用于预测和抑制预测。如果仅使用自有传感器，请留空。",
+          "weather_entity": "提供当前室外温度。天气预报不用于控制。如果仅使用自有传感器，请留空。",
           "outdoor_temp_sensor": "自有传感器比天气实体更精确，优先使用。"
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "降水量"
         },
         "data_description": {
-          "weather_entity": "用于预测和抑制预测。如果仅使用自有传感器，请留空。",
+          "weather_entity": "提供当前室外温度。天气预报不用于控制。如果仅使用自有传感器，请留空。",
           "outdoor_temp_sensor": "自有传感器比天气实体更精确，优先使用。"
         }
       }

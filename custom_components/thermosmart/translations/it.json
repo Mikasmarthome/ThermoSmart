@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Precipitazioni"
         },
         "data_description": {
-          "weather_entity": "Utilizzato per le previsioni meteo e la soppressione delle previsioni. Lasciare vuoto se si utilizzano solo sensori propri.",
+          "weather_entity": "Fornisce la temperatura esterna attuale. Le previsioni meteo non sono usate per la regolazione. Lasciare vuoto se si utilizzano solo sensori propri.",
           "outdoor_temp_sensor": "I sensori propri sono più accurati dell'entità meteo e vengono preferiti."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Precipitazioni"
         },
         "data_description": {
-          "weather_entity": "Utilizzato per le previsioni meteo e la soppressione delle previsioni. Lasciare vuoto se si utilizzano solo sensori propri.",
+          "weather_entity": "Fornisce la temperatura esterna attuale. Le previsioni meteo non sono usate per la regolazione. Lasciare vuoto se si utilizzano solo sensori propri.",
           "outdoor_temp_sensor": "I sensori propri sono più accurati dell'entità meteo e vengono preferiti."
         }
       }

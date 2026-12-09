@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Neerslag"
         },
         "data_description": {
-          "weather_entity": "Gebruikt voor weersvoorspellingen en prognose-onderdrukking. Leeg laten als u alleen eigen sensoren gebruikt.",
+          "weather_entity": "Levert de actuele buitentemperatuur. Weersvoorspellingen worden niet voor de regeling gebruikt. Leeg laten als u alleen eigen sensoren gebruikt.",
           "outdoor_temp_sensor": "Eigen sensoren zijn nauwkeuriger dan de weer-entiteit en krijgen voorrang."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Neerslag"
         },
         "data_description": {
-          "weather_entity": "Gebruikt voor weersvoorspellingen en prognose-onderdrukking. Leeg laten als u alleen eigen sensoren gebruikt.",
+          "weather_entity": "Levert de actuele buitentemperatuur. Weersvoorspellingen worden niet voor de regeling gebruikt. Leeg laten als u alleen eigen sensoren gebruikt.",
           "outdoor_temp_sensor": "Eigen sensoren zijn nauwkeuriger dan de weer-entiteit en krijgen voorrang."
         }
       }

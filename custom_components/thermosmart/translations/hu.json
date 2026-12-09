@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Csapadék"
         },
         "data_description": {
-          "weather_entity": "Előrejelzésekhez és előrejelzés-elnyomáshoz használatos. Hagyja üresen, ha csak saját érzékelőket használ.",
+          "weather_entity": "A jelenlegi kültéri hőmérsékletet adja. Az időjárás-előrejelzést a szabályozás nem használja. Hagyja üresen, ha csak saját érzékelőket használ.",
           "outdoor_temp_sensor": "A saját érzékelők pontosabbak az időjárás entitásnál, és előnyt élveznek."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Csapadék"
         },
         "data_description": {
-          "weather_entity": "Előrejelzésekhez és előrejelzés-elnyomáshoz használatos. Hagyja üresen, ha csak saját érzékelőket használ.",
+          "weather_entity": "A jelenlegi kültéri hőmérsékletet adja. Az időjárás-előrejelzést a szabályozás nem használja. Hagyja üresen, ha csak saját érzékelőket használ.",
           "outdoor_temp_sensor": "A saját érzékelők pontosabbak az időjárás entitásnál, és előnyt élveznek."
         }
       }

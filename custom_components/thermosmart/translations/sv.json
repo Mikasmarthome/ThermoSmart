@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Nederbörd"
         },
         "data_description": {
-          "weather_entity": "Används för väderprognoser och prognossuppression. Lämna tomt om du endast använder egna sensorer.",
+          "weather_entity": "Ger den aktuella utetemperaturen. Väderprognoser används inte för regleringen. Lämna tomt om du endast använder egna sensorer.",
           "outdoor_temp_sensor": "Egna sensorer är mer exakta än väderentiteten och prioriteras."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Nederbörd"
         },
         "data_description": {
-          "weather_entity": "Används för väderprognoser och prognossuppression. Lämna tomt om du endast använder egna sensorer.",
+          "weather_entity": "Ger den aktuella utetemperaturen. Väderprognoser används inte för regleringen. Lämna tomt om du endast använder egna sensorer.",
           "outdoor_temp_sensor": "Egna sensorer är mer exakta än väderentiteten och prioriteras."
         }
       }

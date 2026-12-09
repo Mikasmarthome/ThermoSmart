@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Niederschlag"
         },
         "data_description": {
-          "weather_entity": "Für Wettervorhersagen und Prognose-Unterdrückung. Leer lassen wenn nur eigene Sensoren genutzt werden.",
+          "weather_entity": "Liefert die aktuelle Außentemperatur. Wettervorhersagen werden für die Regelung nicht verwendet. Leer lassen, wenn nur eigene Sensoren genutzt werden.",
           "outdoor_temp_sensor": "Eigene Sensoren sind genauer als die Wetter-Entity und werden bevorzugt."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Niederschlag"
         },
         "data_description": {
-          "weather_entity": "Für Wettervorhersagen und Prognose-Unterdrückung. Leer lassen wenn nur eigene Sensoren genutzt werden.",
+          "weather_entity": "Liefert die aktuelle Außentemperatur. Wettervorhersagen werden für die Regelung nicht verwendet. Leer lassen, wenn nur eigene Sensoren genutzt werden.",
           "outdoor_temp_sensor": "Eigene Sensoren sind genauer als die Wetter-Entity und werden bevorzugt."
         }
       }

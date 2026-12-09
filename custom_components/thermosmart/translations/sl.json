@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Padavine"
         },
         "data_description": {
-          "weather_entity": "Uporablja se za napovedi in zatiranje napovedi. Pustite prazno, če uporabljate samo lastne senzorje.",
+          "weather_entity": "Zagotavlja trenutno zunanjo temperaturo. Vremenske napovedi se za regulacijo ne uporabljajo. Pustite prazno, če uporabljate samo lastne senzorje.",
           "outdoor_temp_sensor": "Lastni senzorji so natančnejši od vremenske entitete in imajo prednost."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Padavine"
         },
         "data_description": {
-          "weather_entity": "Uporablja se za napovedi in zatiranje napovedi. Pustite prazno, če uporabljate samo lastne senzorje.",
+          "weather_entity": "Zagotavlja trenutno zunanjo temperaturo. Vremenske napovedi se za regulacijo ne uporabljajo. Pustite prazno, če uporabljate samo lastne senzorje.",
           "outdoor_temp_sensor": "Lastni senzorji so natančnejši od vremenske entitete in imajo prednost."
         }
       }

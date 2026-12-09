@@ -1,9 +1,9 @@
 /**
- * ThermoSmart Lovelace Card v1.1.1
+ * ThermoSmart Lovelace Card v1.2.0
  * https://github.com/Mikasmarthome/ThermoSmart
  */
 
-const CARD_VERSION = '1.1.1'; //Note: also update CARD_ASSET_VERSION in custom_components/thermosmart/const.py whenever the bundled card changes
+const CARD_VERSION = '1.2.0'; //Note: also update CARD_ASSET_VERSION in custom_components/thermosmart/const.py whenever the bundled card changes
 
 // ── i18n ─────────────────────────────────────────────────────────────────────
 

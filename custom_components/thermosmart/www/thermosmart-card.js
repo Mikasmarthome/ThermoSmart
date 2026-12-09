@@ -10,6 +10,7 @@ const CARD_VERSION = '1.1.0'; //Note: also update CARD_ASSET_VERSION in custom_c
 const I18N = {
   de: {
     heating: 'Heizt', idle: 'Hält Temp', off: 'Aus',
+    demand: 'Wärmebedarf', unknown: 'Unbekannt',
     obs: 'Beobachtung',
     confident: 'Zuverlässig', learning: 'Lernend', collecting: 'Lernstatus',
     battery_low: 'Batterie schwach',
@@ -51,6 +52,7 @@ const I18N = {
   },
   en: {
     heating: 'Heating', idle: 'Idle', off: 'Off',
+    demand: 'Heat demand', unknown: 'Unknown',
     obs: 'Observation',
     confident: 'Reliable', learning: 'Learning', collecting: 'Learning status',
     battery_low: 'Low battery',
@@ -92,6 +94,7 @@ const I18N = {
   },
   fr: {
     heating: 'Chauffe', idle: 'Temp atteinte', off: 'Éteint',
+    demand: 'Demande de chaleur', unknown: 'Inconnu',
     obs: 'Observation',
     confident: 'Fiable', learning: 'Apprentissage', collecting: 'Statut d\'apprentissage',
     battery_low: 'Batterie faible',
@@ -133,6 +136,7 @@ const I18N = {
   },
   nl: {
     heating: 'Verwarmt', idle: 'Temp bereikt', off: 'Uit',
+    demand: 'Warmtevraag', unknown: 'Onbekend',
     obs: 'Observatie',
     confident: 'Betrouwbaar', learning: 'Lerend', collecting: 'Leerstatus',
     battery_low: 'Batterij bijna leeg',
@@ -174,6 +178,7 @@ const I18N = {
   },
   it: {
     heating: 'Riscaldamento', idle: 'Temp raggiunta', off: 'Spento',
+    demand: 'Richiesta calore', unknown: 'Sconosciuto',
     obs: 'Osservazione',
     confident: 'Affidabile', learning: 'Apprendimento', collecting: 'Stato di apprendimento',
     battery_low: 'Batteria scarica',
@@ -215,6 +220,7 @@ const I18N = {
   },
   pl: {
     heating: 'Grzeje', idle: 'Temp osiągnięta', off: 'Wyłączony',
+    demand: 'Zapotrzebowanie', unknown: 'Nieznany',
     obs: 'Obserwacja',
     confident: 'Niezawodny', learning: 'Uczenie się', collecting: 'Status uczenia',
     battery_low: 'Niski poziom baterii',
@@ -256,6 +262,7 @@ const I18N = {
   },
   sv: {
     heating: 'Värmer', idle: 'Temp nådd', off: 'Av',
+    demand: 'Värmebehov', unknown: 'Okänd',
     obs: 'Observation',
     confident: 'Tillförlitlig', learning: 'Lärande', collecting: 'Inlärningsstatus',
     battery_low: 'Lågt batteri',
@@ -297,6 +304,7 @@ const I18N = {
   },
   es: {
     heating: 'Calentando', idle: 'Temp. alcanzada', off: 'Apagado',
+    demand: 'Demanda de calor', unknown: 'Desconocido',
     obs: 'Observación',
     confident: 'Fiable', learning: 'Aprendiendo', collecting: 'Estado de aprendizaje',
     battery_low: 'Batería baja',
@@ -338,6 +346,7 @@ const I18N = {
   },
   pt: {
     heating: 'Aquecendo', idle: 'Temp. atingida', off: 'Desligado',
+    demand: 'Pedido de calor', unknown: 'Desconhecido',
     obs: 'Observação',
     confident: 'Confiável', learning: 'Aprendendo', collecting: 'Estado de aprendizagem',
     battery_low: 'Bateria fraca',
@@ -379,6 +388,7 @@ const I18N = {
   },
   cs: {
     heating: 'Topí', idle: 'Teplota dosažena', off: 'Vypnuto',
+    demand: 'Požadavek tepla', unknown: 'Neznámý',
     obs: 'Sledování',
     confident: 'Spolehlivý', learning: 'Učení', collecting: 'Stav učení',
     battery_low: 'Slabá baterie',
@@ -420,6 +430,7 @@ const I18N = {
   },
   da: {
     heating: 'Varmer', idle: 'Temp. nået', off: 'Fra',
+    demand: 'Varmebehov', unknown: 'Ukendt',
     obs: 'Observation',
     confident: 'Pålidelig', learning: 'Lærer', collecting: 'Læringsstatus',
     battery_low: 'Lavt batteri',
@@ -461,6 +472,7 @@ const I18N = {
   },
   fi: {
     heating: 'Lämmittää', idle: 'Lämpötila saavutettu', off: 'Pois päältä',
+    demand: 'Lämmöntarve', unknown: 'Tuntematon',
     obs: 'Tarkkailu',
     confident: 'Luotettava', learning: 'Oppii', collecting: 'Oppimisstatus',
     battery_low: 'Akku heikko',
@@ -502,6 +514,7 @@ const I18N = {
   },
   nb: {
     heating: 'Varmer', idle: 'Temp. nådd', off: 'Av',
+    demand: 'Varmebehov', unknown: 'Ukjent',
     obs: 'Observasjon',
     confident: 'Pålitelig', learning: 'Lærer', collecting: 'Læringsstatus',
     battery_low: 'Lavt batteri',
@@ -543,6 +556,7 @@ const I18N = {
   },
   bg: {
     heating: 'Отоплява', idle: 'Темп. достигната', off: 'Изключено',
+    demand: 'Нужда от топлина', unknown: 'Неизвестно',
     obs: 'Наблюдение',
     confident: 'Надежден', learning: 'Учи', collecting: 'Статус на обучение',
     battery_low: 'Слаба батерия',
@@ -584,6 +598,7 @@ const I18N = {
   },
   ca: {
     heating: 'Escalfant', idle: 'Temp. assolida', off: 'Apagat',
+    demand: 'Demanda de calor', unknown: 'Desconegut',
     obs: 'Observació',
     confident: 'Fiable', learning: 'Aprenent', collecting: 'Estat d\'aprenentatge',
     battery_low: 'Bateria baixa',
@@ -625,6 +640,7 @@ const I18N = {
   },
   el: {
     heating: 'Θερμαίνει', idle: 'Θερμ. επιτεύχθηκε', off: 'Απενεργ.',
+    demand: 'Ζήτηση θέρμανσης', unknown: 'Άγνωστο',
     obs: 'Παρακολούθηση',
     confident: 'Αξιόπιστο', learning: 'Μάθηση', collecting: 'Κατάσταση μάθησης',
     battery_low: 'Χαμηλή μπαταρία',
@@ -666,6 +682,7 @@ const I18N = {
   },
   hu: {
     heating: 'Fűt', idle: 'Hőm. elérve', off: 'Kikapcsolt',
+    demand: 'Hőigény', unknown: 'Ismeretlen',
     obs: 'Megfigyelés',
     confident: 'Megbízható', learning: 'Tanulás', collecting: 'Tanulási állapot',
     battery_low: 'Gyenge akkumulátor',
@@ -707,6 +724,7 @@ const I18N = {
   },
   ro: {
     heating: 'Încălzește', idle: 'Temp. atinsă', off: 'Oprit',
+    demand: 'Cerere de căldură', unknown: 'Necunoscut',
     obs: 'Observare',
     confident: 'Fiabil', learning: 'Învățare', collecting: 'Status de învățare',
     battery_low: 'Baterie slabă',
@@ -748,6 +766,7 @@ const I18N = {
   },
   ru: {
     heating: 'Нагрев', idle: 'Темп. достигнута', off: 'Выключено',
+    demand: 'Запрос тепла', unknown: 'Неизвестно',
     obs: 'Наблюдение',
     confident: 'Надёжный', learning: 'Обучение', collecting: 'Статус обучения',
     battery_low: 'Слабая батарея',
@@ -789,6 +808,7 @@ const I18N = {
   },
   sk: {
     heating: 'Kúri', idle: 'Teplota dosiahnutá', off: 'Vypnuté',
+    demand: 'Požiadavka tepla', unknown: 'Neznámy',
     obs: 'Pozorovanie',
     confident: 'Spoľahlivý', learning: 'Učenie', collecting: 'Stav učenia',
     battery_low: 'Slabá batéria',
@@ -830,6 +850,7 @@ const I18N = {
   },
   sl: {
     heating: 'Ogrevanje', idle: 'Temp. dosežena', off: 'Izklopljeno',
+    demand: 'Potreba po toploti', unknown: 'Neznano',
     obs: 'Opazovanje',
     confident: 'Zanesljiv', learning: 'Učenje', collecting: 'Status učenja',
     battery_low: 'Slaba baterija',
@@ -871,6 +892,7 @@ const I18N = {
   },
   tr: {
     heating: 'Isıtıyor', idle: 'Sıcaklık sağlandı', off: 'Kapalı',
+    demand: 'Isı talebi', unknown: 'Bilinmiyor',
     obs: 'Gözlem',
     confident: 'Güvenilir', learning: 'Öğreniyor', collecting: 'Öğrenme durumu',
     battery_low: 'Düşük pil',
@@ -912,6 +934,7 @@ const I18N = {
   },
   uk: {
     heating: 'Нагріває', idle: 'Темп. досягнута', off: 'Вимкнено',
+    demand: 'Запит тепла', unknown: 'Невідомо',
     obs: 'Спостереження',
     confident: 'Надійний', learning: 'Навчання', collecting: 'Статус навчання',
     battery_low: 'Слабка батарея',
@@ -953,6 +976,7 @@ const I18N = {
   },
   zh: {
     heating: '加热中', idle: '已达温度', off: '关闭',
+    demand: '供暖需求', unknown: '未知',
     obs: '观测',
     confident: '可靠', learning: '学习中', collecting: '学习状态',
     battery_low: '电池电量低',
@@ -1043,7 +1067,9 @@ const MODES = [
 
 const STATE_COLORS = {
   heating: { main: '#e8573f', glow: 0.24, text: '#ff8a70' },
+  demand:  { main: '#ffa040', glow: 0.18, text: '#ffb870' },   // asked to heat, no device confirms it
   idle:    { main: '#4caf50', glow: 0.20, text: '#81c784' },
+  unknown: { main: '#8d99a6', glow: 0.10, text: '#aab4bf' },   // no usable report and no demand information
   obs:     { main: '#ff9800', glow: 0.16, text: '#ffb74d' },
   off:     { main: '#555555', glow: 0.06, text: '#888888' },
 };
@@ -1336,13 +1362,23 @@ class ThermosmartCard extends HTMLElement {
     };
 
     const isObs      = a.observation_mode === true;
-    const hvacAction = a.hvac_action || 'off';
+    // What the devices REPORT. A missing, 'unknown' or 'unavailable' hvac_action is not "off": many
+    // TRVs report none. Heating is only ever shown as heating when a device says so; a demand without
+    // such a report is its own state (A05-04).
+    const reported = ['heating', 'idle', 'off'].includes(a.hvac_action) ? a.hvac_action : null;
+    const activity = (a.heating_activity && typeof a.heating_activity === 'object') ? a.heating_activity : {};
+    const demandActive = activity.requested_demand ? activity.requested_demand.active : null;   // true | false | null
+    const hvacAction = reported;
 
-    let stateKey = 'off';
+    let stateKey;
     if (isObs)                         stateKey = 'obs';
-    else if (hvacAction === 'heating') stateKey = 'heating';
-    else if (hvacAction === 'idle')    stateKey = 'idle';
-    else if (st.state !== 'off')       stateKey = 'idle';
+    else if (reported === 'heating')   stateKey = 'heating';
+    else if (reported === 'idle')      stateKey = 'idle';
+    else if (reported === 'off')       stateKey = 'off';
+    else if (st.state === 'off')       stateKey = 'off';
+    else if (demandActive === true)    stateKey = 'demand';
+    else if (demandActive === false)   stateKey = 'idle';
+    else                               stateKey = 'unknown';
 
     const raw  = this._config.name || a.friendly_name || this._config.entity;
     const name = raw.replace(/^ThermoSmart\s*[–\-]\s*/i, '');
@@ -1401,8 +1437,10 @@ class ThermosmartCard extends HTMLElement {
     if (d.windowOpen)                     return tr(this._hass, 'window_open');
     if (d.preset === 'vacation')          return tr(this._hass, 'mode_vacation');
     if (d.isObs)                          return tr(this._hass, 'obs');
-    if (d.hvacAction === 'heating')       return tr(this._hass, 'heating');
-    if (d.hvacAction === 'idle')          return tr(this._hass, 'idle');
+    if (d.stateKey === 'heating')         return tr(this._hass, 'heating');
+    if (d.stateKey === 'demand')          return tr(this._hass, 'demand');
+    if (d.stateKey === 'idle')            return tr(this._hass, 'idle');
+    if (d.stateKey === 'unknown')         return tr(this._hass, 'unknown');
     return tr(this._hass, 'off');
   }
 

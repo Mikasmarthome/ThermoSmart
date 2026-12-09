@@ -74,6 +74,13 @@ EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS = 7200
 # usual maximum reporting interval of battery sensors (about 1 h) with margin, and capping at the
 # target on expiry is safe for sensors that legitimately report less often.
 ROOM_SENSOR_MAX_REPORT_AGE_SECONDS = EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS
+
+# How long the last confirmed presence decision is kept while no configured person has a usable state
+# (unknown, unavailable or missing). Longer than the largest configurable arrival/departure delay (60 min),
+# so the delay setting cannot be circumvented, and long enough for the usual causes (Home Assistant or
+# router restart, a companion app that stops reporting for a while); short enough that a lost tracker does
+# not freeze the heating in "home" or "away" for a whole day. After it, the regular schedule applies.
+PRESENCE_UNKNOWN_RETENTION_SECONDS = 7200
 EXTERNAL_TEMP_CHANGE_C = 0.3   # an external input differing this much from the room is rewritten
 # Shortest pause between two values while the device reports that it has fallen back.
 EXTERNAL_TEMP_RETRY_SECONDS = 600

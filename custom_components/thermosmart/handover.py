@@ -106,6 +106,63 @@ async def async_lower_setpoints(hass: Any, setpoints: dict[str, float]) -> None:
                             entity, result)
 
 
+# A removed or disabled zone: how long the device's report is awaited after a source change.
+SOURCE_HANDBACK_WAIT_SECONDS = 5
+
+
+async def async_hand_back_temperature_sources(
+    hass: Any, release: dict[str, dict], check: dict[str, dict],
+) -> list[str]:
+    """Return the temperature source of devices a removed or disabled zone leaves, and say what is open.
+
+    ``release``: sources ThermoSmart did not select but demonstrably supplies (the user declared
+    ``manage_temp_source``): one command each. ``check``: sources ThermoSmart returned during the unload:
+    one more command if the device does not report its own sensor yet. Success is only the device's own
+    report of the source (Home Assistant's state, not proof of what the radiator valve does). Bounded:
+    one command and ``SOURCE_HANDBACK_WAIT_SECONDS`` of waiting per source. Returns the selects that are
+    not confirmed on the device's own sensor; nothing is invented and no value is written.
+    """
+    owner = SimpleNamespace(hass=hass)
+    todo = {**check, **release}
+    for select, info in todo.items():
+        state = hass.states.get(select)
+        if state is not None and state.state == info["own"]:
+            continue
+        if state is None or state.state in ("unavailable", "unknown"):
+            continue                                    # nothing to command; reported below
+        try:
+            await async_set_option(owner, select, info["own"])
+        except Exception as err:                        # refused, timed out, device unreachable
+            _LOGGER.warning("ThermoSmart: %s could not be set to its own sensor: %s", select, err)
+    unconfirmed: list[str] = []
+    for waited in range(SOURCE_HANDBACK_WAIT_SECONDS + 1):
+        unconfirmed = [s for s, info in todo.items()
+                       if getattr(hass.states.get(s), "state", None) != info["own"]]
+        if not unconfirmed or waited == SOURCE_HANDBACK_WAIT_SECONDS:
+            break
+        await asyncio.sleep(1)
+    return unconfirmed
+
+
+def notify_sources_unconfirmed(hass: Any, entry_id: str, zone_name: str, selects: list[str]) -> None:
+    """Persistent notification and warning: the device may keep regulating on our last value."""
+    _LOGGER.warning(
+        "ThermoSmart: zone '%s' left, but %s did not report its own temperature sensor; the device may "
+        "keep regulating on the last temperature ThermoSmart supplied", zone_name, ", ".join(selects))
+    hass.async_create_task(hass.services.async_call(
+        "persistent_notification", "create", {
+            "title": "ThermoSmart: please check the temperature source",
+            "message": (
+                f"Zone **{zone_name}** was removed or disabled, but these devices did not report that they "
+                f"use their own temperature sensor again: {', '.join(selects)}.\n\n"
+                "A thermostat that still uses the external temperature input keeps regulating on the last "
+                "temperature ThermoSmart sent. Please switch its temperature source to the internal sensor "
+                "yourself. A reported state is what Home Assistant knows about the device, not proof of "
+                "what the valve does."),
+            "notification_id": f"thermosmart_source_handback_{entry_id}",
+        }, blocking=False))
+
+
 class HandoverMixin:
     """Handover part of the zone coordinator."""
 
@@ -453,6 +510,31 @@ class HandoverMixin:
         self._external_supply[entity_id] = {
             "value": value, "before": before[:3], "seen": None,
             "foreign": last["foreign"] if last is not None else None}
+
+    def temperature_sources_to_hand_back(self) -> dict[str, dict]:
+        """Sources the user selected that ThermoSmart supplies and should leave when the zone goes.
+
+        Same rule as the handover with Active Control off: the user declared that ThermoSmart manages
+        the source, the device is on the external source, the reading on it demonstrably is ThermoSmart's
+        and the device offers a documented source selection. A source selected by ThermoSmart itself is
+        returned by the unload; a source someone else supplies is never touched.
+        """
+        if not self._active_control or not self.zone_cfg.get(CONF_MANAGE_TEMP_SOURCE, False):
+            return {}
+        out: dict[str, dict] = {}
+        for climate_id, select in self._auto_temp_source_map.items():
+            profile = self._device_profiles.get(climate_id)
+            if profile is not None and not (profile.allow_external_temp_input
+                                            and profile.allow_temp_source_select):
+                continue
+            if not select or self._temp_source_owned.get(select) or select in out:
+                continue
+            source = read_source(self.hass, select)
+            if source is None or not source.is_external:
+                continue
+            if self._supplies_external_temperature(climate_id):
+                out[select] = {"climate": climate_id, "own": source.own}
+        return out
 
     def _supplies_external_temperature(self, entity_id: str) -> bool:
         """True only when the reading on the device demonstrably is ThermoSmart's."""

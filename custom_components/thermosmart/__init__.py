@@ -42,7 +42,9 @@ from .const import (
     CARD_ASSET_VERSION,
 )
 from .coordinator import ThermoSmartCoordinator
-from .handover import async_lower_setpoints
+from .handover import (
+    async_hand_back_temperature_sources, async_lower_setpoints, notify_sources_unconfirmed,
+)
 from .weather_engine import WeatherEngine
 
 _LOGGER = logging.getLogger(__name__)
@@ -197,6 +199,7 @@ def _validate_sensors(hass: HomeAssistant, cfg: dict) -> None:
 LEARNING_UNLOAD_TIMEOUT_SECONDS: float = 30
 _UNFINISHED_UNLOADS = "unfinished_learning_unloads"
 _LEFT_ELEVATED = "left_elevated_setpoints"      # entry id -> {climate entity: ordinary setpoint}
+_LEFT_SOURCES = "left_temperature_sources"      # entry id -> {"release": {...}, "check": {...}} (A05-11)
 
 
 def _listen_stop(hass: HomeAssistant, handler):
@@ -311,6 +314,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.setup_event_listeners()
     entry.async_on_unload(coordinator.cleanup_event_listeners)
     hass.data[DOMAIN].get(_LEFT_ELEVATED, {}).pop(entry.entry_id, None)
+    hass.data[DOMAIN].get(_LEFT_SOURCES, {}).pop(entry.entry_id, None)
 
     async def _release_valves_on_stop(_event) -> None:
         # Without Home Assistant a directly controlled valve would keep its opening.
@@ -404,15 +408,23 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if coordinator := entry_data.get("coordinator"):
             # From here on only what gives control back may reach devices.
             elevated = coordinator.elevated_setpoints()
+            # A source the user selected but ThermoSmart supplies is left only when the zone goes for
+            # good (disabled or removed), never on a reload (A05-11).
+            release = coordinator.temperature_sources_to_hand_back()
             coordinator.async_begin_shutdown()
-            await coordinator._async_restore_temp_source()
+            check = await coordinator._async_restore_temp_source()
             await coordinator.async_release_valves()
             # A reload takes over again at once. A zone that is disabled or removed does not
             # come back, so its boosted setpoints are taken back (see async_remove_entry).
             if entry.disabled_by is not None:
                 await async_lower_setpoints(hass, elevated)
+                unconfirmed = await async_hand_back_temperature_sources(hass, release, check)
+                if unconfirmed:
+                    notify_sources_unconfirmed(hass, entry.entry_id, coordinator.zone_name, unconfirmed)
             else:
                 hass.data[DOMAIN].setdefault(_LEFT_ELEVATED, {})[entry.entry_id] = elevated
+                hass.data[DOMAIN].setdefault(_LEFT_SOURCES, {})[entry.entry_id] = {
+                    "release": release, "check": check, "zone": coordinator.zone_name}
             # cancel any in-flight valve-maintenance task (guarded — must never
             # block unload, and a maintenance cycle must never outlive its entry)
             try:
@@ -496,6 +508,11 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     elevated = hass.data.get(DOMAIN, {}).get(_LEFT_ELEVATED, {}).pop(entry.entry_id, None)
     if elevated:
         await async_lower_setpoints(hass, elevated)
+    sources = hass.data.get(DOMAIN, {}).get(_LEFT_SOURCES, {}).pop(entry.entry_id, None)
+    if sources and (sources["release"] or sources["check"]):
+        unconfirmed = await async_hand_back_temperature_sources(hass, sources["release"], sources["check"])
+        if unconfirmed:
+            notify_sources_unconfirmed(hass, entry.entry_id, sources["zone"], unconfirmed)
 
     active_zone_ids = {
         e.entry_id

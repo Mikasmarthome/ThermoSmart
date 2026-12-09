@@ -69,6 +69,11 @@ AUTO_TEMP_SOURCE_PATTERNS = ["temperature_sensor"]
 AUTO_TEMP_SOURCE_SWITCH_PATTERNS = ["external_temperature_sensor"]   # SONOFF TRVZB (ZHA)
 # The external temperature is only repeated while the room sensors reported this recently.
 EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS = 7200
+# A room sensor that stays available but has not reported for this long is no longer a measurement
+# (A05-01). One limit for every path (control, calibration, learning, external supply). 2 h exceeds the
+# usual maximum reporting interval of battery sensors (about 1 h) with margin, and capping at the
+# target on expiry is safe for sensors that legitimately report less often.
+ROOM_SENSOR_MAX_REPORT_AGE_SECONDS = EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS
 EXTERNAL_TEMP_CHANGE_C = 0.3   # an external input differing this much from the room is rewritten
 # Shortest pause between two values while the device reports that it has fallen back.
 EXTERNAL_TEMP_RETRY_SECONDS = 600

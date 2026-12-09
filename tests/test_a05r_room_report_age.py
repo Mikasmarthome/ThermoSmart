@@ -99,6 +99,14 @@ class TestReportAge:
         assert (ema, fast) == (22.0, 22.0)
         assert c._room_reference_state == "fresh" and c._room_stale_count == 1
 
+    def test_a_silent_and_an_unavailable_sensor_are_not_a_silent_reference(self):
+        """Only when every configured sensor is silent is the reference 'stale' (kills mutant Mu4)."""
+        c = _coord()
+        ema, fast = _read(c, _sensor("19.0", reported_ago=3 * LIMIT), _sensor("unavailable"))
+        assert (ema, fast) == (None, None)
+        assert c._room_reference_state == "unavailable" and c._room_stale_count == 1
+        assert c._room_reference_silent({"room_reference_state": c._room_reference_state}) is False
+
     def test_recovery_reseeds_after_a_long_silence(self):
         c = _coord()
         _read(c, _sensor("19.0", reported_ago=10))

@@ -106,7 +106,9 @@ class ThermoSmartClimate(TemperatureApi, CoordinatorEntity, ClimateEntity, Resto
                 if last.attributes.get("override_active") is True:
                     override_temp = last.attributes.get("override_temp")
                     if override_temp is not None:
-                        self.coordinator.set_override(float(override_temp))
+                        period = last.attributes.get("override_schedule_period")
+                        self.coordinator.set_override(
+                            float(override_temp), period if isinstance(period, str) and period else None)
                         await self.coordinator.async_request_refresh()
             except (TypeError, ValueError):
                 pass
@@ -233,6 +235,7 @@ class ThermoSmartClimate(TemperatureApi, CoordinatorEntity, ClimateEntity, Resto
             "heating_failure":      self.coordinator._heating_failure_notified,
             "override_active":      bool(z.get("override_active", False)),
             "override_temp":        z.get("override_temp"),
+            "override_schedule_period": self.coordinator._override_schedule_period,
             "preheat_active":       bool(z.get("preheat_active", False)),
             "device_batteries":     self._get_device_batteries(),
             "heating_activity":     z.get("heating_activity"),

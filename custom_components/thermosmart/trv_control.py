@@ -1510,12 +1510,14 @@ class TRVControlMixin:
             _LOGGER.warning("ThermoSmart '%s': temperature source %s → '%s' failed: %s",
                             self.zone_name, select_entity, option, err)
 
-    async def _async_restore_temp_source(self) -> None:
+    async def _async_restore_temp_source(self) -> dict[str, dict]:
         """Return every TRV whose source ThermoSmart selected to its own sensor on cleanup.
 
         Called at entry unload / zone remove.  Best-effort: logs and skips any
-        entity that is unavailable or was already changed by the user.
+        entity that is unavailable or was already changed by the user. Returns the selects it
+        commanded (``{select: {"own": option}}``) so that a removed or disabled zone can verify them.
         """
+        commanded: dict[str, dict] = {}
         for select_entity in dict.fromkeys(self._auto_temp_source_map.values()):
             if not self._temp_source_owned.get(select_entity):
                 continue
@@ -1530,6 +1532,7 @@ class TRVControlMixin:
                 "ThermoSmart '%s': Restoring %s → %s (cleanup/unload)",
                 self.zone_name, select_entity, source.own,
             )
+            commanded[select_entity] = {"own": source.own}
             try:
                 await async_set_option(
                     self, select_entity, source.own, allow_during_shutdown=True)
@@ -1540,3 +1543,4 @@ class TRVControlMixin:
                 )
 
         self._temp_source_owned.clear()
+        return commanded

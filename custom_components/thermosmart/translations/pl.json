@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Opady"
         },
         "data_description": {
-          "weather_entity": "Używane do prognoz pogody i tłumienia prognoz. Pozostaw puste jeśli używasz tylko własnych czujników.",
+          "weather_entity": "Dostarcza aktualną temperaturę zewnętrzną. Prognozy pogody nie są używane do sterowania. Pozostaw puste jeśli używasz tylko własnych czujników.",
           "outdoor_temp_sensor": "Własne czujniki są dokładniejsze niż jednostka pogodowa i są preferowane."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Opady"
         },
         "data_description": {
-          "weather_entity": "Używane do prognoz pogody i tłumienia prognoz. Pozostaw puste jeśli używasz tylko własnych czujników.",
+          "weather_entity": "Dostarcza aktualną temperaturę zewnętrzną. Prognozy pogody nie są używane do sterowania. Pozostaw puste jeśli używasz tylko własnych czujników.",
           "outdoor_temp_sensor": "Własne czujniki są dokładniejsze niż jednostka pogodowa i są preferowane."
         }
       }

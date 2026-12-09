@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Yağış"
         },
         "data_description": {
-          "weather_entity": "Tahminler ve tahmin bastırma için kullanılır. Yalnızca kendi sensörlerinizi kullanıyorsanız boş bırakın.",
+          "weather_entity": "Mevcut dış sıcaklığı sağlar. Hava durumu tahminleri kontrol için kullanılmaz. Yalnızca kendi sensörlerinizi kullanıyorsanız boş bırakın.",
           "outdoor_temp_sensor": "Kendi sensörleriniz hava durumu varlığından daha hassastır ve tercih edilir."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Yağış"
         },
         "data_description": {
-          "weather_entity": "Tahminler ve tahmin bastırma için kullanılır. Yalnızca kendi sensörlerinizi kullanıyorsanız boş bırakın.",
+          "weather_entity": "Mevcut dış sıcaklığı sağlar. Hava durumu tahminleri kontrol için kullanılmaz. Yalnızca kendi sensörlerinizi kullanıyorsanız boş bırakın.",
           "outdoor_temp_sensor": "Kendi sensörleriniz hava durumu varlığından daha hassastır ve tercih edilir."
         }
       }

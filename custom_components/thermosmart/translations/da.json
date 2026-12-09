@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Nedbør"
         },
         "data_description": {
-          "weather_entity": "Bruges til vejrudsigter og prognosesuppression. Lad feltet stå tomt, hvis du kun bruger egne sensorer.",
+          "weather_entity": "Leverer den aktuelle udetemperatur. Vejrudsigter bruges ikke til styringen. Lad feltet stå tomt, hvis du kun bruger egne sensorer.",
           "outdoor_temp_sensor": "Egne sensorer er mere præcise end vejrenheden og foretrækkes."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Nedbør"
         },
         "data_description": {
-          "weather_entity": "Bruges til vejrudsigter og prognosesuppression. Lad feltet stå tomt, hvis du kun bruger egne sensorer.",
+          "weather_entity": "Leverer den aktuelle udetemperatur. Vejrudsigter bruges ikke til styringen. Lad feltet stå tomt, hvis du kun bruger egne sensorer.",
           "outdoor_temp_sensor": "Egne sensorer er mere præcise end vejrenheden og foretrækkes."
         }
       }

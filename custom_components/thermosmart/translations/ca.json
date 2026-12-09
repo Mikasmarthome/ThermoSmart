@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Precipitació"
         },
         "data_description": {
-          "weather_entity": "Utilitzat per a prediccions i supressió de prediccions. Deixeu-lo buit si useu només sensors propis.",
+          "weather_entity": "Proporciona la temperatura exterior actual. Les previsions meteorològiques no s'utilitzen per al control. Deixeu-lo buit si useu només sensors propis.",
           "outdoor_temp_sensor": "Els sensors propis són més precisos que l'entitat meteorològica i es prefereixen."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Precipitació"
         },
         "data_description": {
-          "weather_entity": "Utilitzat per a prediccions i supressió de prediccions. Deixeu-lo buit si useu només sensors propis.",
+          "weather_entity": "Proporciona la temperatura exterior actual. Les previsions meteorològiques no s'utilitzen per al control. Deixeu-lo buit si useu només sensors propis.",
           "outdoor_temp_sensor": "Els sensors propis són més precisos que l'entitat meteorològica i es prefereixen."
         }
       }

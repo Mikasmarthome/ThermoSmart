@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Precipitații"
         },
         "data_description": {
-          "weather_entity": "Folosit pentru prognoze și suprimarea prognozelor. Lăsați gol dacă folosiți doar senzori proprii.",
+          "weather_entity": "Furnizează temperatura exterioară curentă. Prognozele meteo nu sunt folosite pentru reglare. Lăsați gol dacă folosiți doar senzori proprii.",
           "outdoor_temp_sensor": "Senzorii proprii sunt mai precisi decât entitatea meteo și sunt preferați."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Precipitații"
         },
         "data_description": {
-          "weather_entity": "Folosit pentru prognoze și suprimarea prognozelor. Lăsați gol dacă folosiți doar senzori proprii.",
+          "weather_entity": "Furnizează temperatura exterioară curentă. Prognozele meteo nu sunt folosite pentru reglare. Lăsați gol dacă folosiți doar senzori proprii.",
           "outdoor_temp_sensor": "Senzorii proprii sunt mai precisi decât entitatea meteo și sunt preferați."
         }
       }

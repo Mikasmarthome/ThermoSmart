@@ -2544,7 +2544,11 @@ class ThermoSmartCoordinator(
                     # Learning: read FORECAST_TRUST and FORECAST_BIAS separately via Read Gate.
                     # Trust gates suppression strength; Bias corrects the °C target independently.
                     # Only bias reads when trust is "valid" (real evidence, not cold-start/stale).
-                    # Learning OFF → static trust=1.0 / bias=0.0 (no Learning values in control).
+                    # A05-03: DORMANT. No production code feeds the forecast model, so trust is
+                    # 0.0 (cold start) with Learning on AND off, 1-(1-raw)*0 = 1.0, i.e. no
+                    # suppression, and the bias is never applied. The weather forecast has no
+                    # effect on control; user-facing text says so. Removal is deferred (persisted
+                    # model data, no safety impact: the result errs towards heating).
                     if _learning_mode_on and self._learning_shadow is not None:
                         learning_forecast_trust, learning_forecast_trust_status = (
                             self._learning_shadow.read_forecast_trust_safe())

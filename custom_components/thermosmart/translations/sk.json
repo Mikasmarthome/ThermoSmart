@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Zrážky"
         },
         "data_description": {
-          "weather_entity": "Používa sa na predpovede a potlačenie predpovedí. Nechajte prázdne, ak používate iba vlastné senzory.",
+          "weather_entity": "Poskytuje aktuálnu vonkajšiu teplotu. Predpoveď počasia sa na reguláciu nepoužíva. Nechajte prázdne, ak používate iba vlastné senzory.",
           "outdoor_temp_sensor": "Vlastné senzory sú presnejšie ako entita počasia a majú prednosť."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Zrážky"
         },
         "data_description": {
-          "weather_entity": "Používa sa na predpovede a potlačenie predpovedí. Nechajte prázdne, ak používate iba vlastné senzory.",
+          "weather_entity": "Poskytuje aktuálnu vonkajšiu teplotu. Predpoveď počasia sa na reguláciu nepoužíva. Nechajte prázdne, ak používate iba vlastné senzory.",
           "outdoor_temp_sensor": "Vlastné senzory sú presnejšie ako entita počasia a majú prednosť."
         }
       }

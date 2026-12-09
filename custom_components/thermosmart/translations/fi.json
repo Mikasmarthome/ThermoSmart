@@ -89,7 +89,7 @@
           "outdoor_rain_sensor": "Sademäärä"
         },
         "data_description": {
-          "weather_entity": "Käytetään ennusteisiin ja ennusteiden tukahduttamiseen. Jätä tyhjäksi, jos käytät vain omia antureita.",
+          "weather_entity": "Antaa nykyisen ulkolämpötilan. Sääennusteita ei käytetä säätöön. Jätä tyhjäksi, jos käytät vain omia antureita.",
           "outdoor_temp_sensor": "Omat anturit ovat tarkempia kuin sääentiteetti ja niitä suositaan."
         }
       }
@@ -193,7 +193,7 @@
           "outdoor_rain_sensor": "Sademäärä"
         },
         "data_description": {
-          "weather_entity": "Käytetään ennusteisiin ja ennusteiden tukahduttamiseen. Jätä tyhjäksi, jos käytät vain omia antureita.",
+          "weather_entity": "Antaa nykyisen ulkolämpötilan. Sääennusteita ei käytetä säätöön. Jätä tyhjäksi, jos käytät vain omia antureita.",
           "outdoor_temp_sensor": "Omat anturit ovat tarkempia kuin sääentiteetti ja niitä suositaan."
         }
       }

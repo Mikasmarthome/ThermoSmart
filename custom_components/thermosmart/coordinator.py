@@ -18,6 +18,7 @@ from .temperature_units import to_internal_temperature_c, is_plausible_temperatu
 from .tpi import compute_tpi, duty_to_setpoint
 from .const import (
     DOMAIN,
+    ROOM_SENSOR_MAX_REPORT_AGE_SECONDS,
     DEFAULT_SCAN_INTERVAL,
     CONF_PRESENCE_PERSONS,
     CONF_HOME_ZONE,
@@ -237,6 +238,11 @@ class ThermoSmartCoordinator(
 
         # Sensor-Filterung
         self._sensor_ema: dict[str, float] = {}
+        # Report-age state of the room reference (fresh / stale / unavailable / none), the number of silent
+        # sensors, and whether the one notification of the current silent episode was sent.
+        self._room_reference_state: str = "none"
+        self._room_stale_count: int = 0
+        self._room_stale_notified: bool = False
         self._sensor_noise_count: dict[str, int] = {}
 
         # Live-Cache für sofortige Card-Aktualisierung (unabhängig vom 5-min-Zyklus)
@@ -1309,7 +1315,10 @@ class ThermoSmartCoordinator(
             # Only when Learning Mode is ON — Learning OFF → no shadow observation.
             # Purely passive (diagnostics only); doubly guarded so a learning
             # failure can never become a heating failure or an UpdateFailed.
-            if _learning_mode_on and self._learning_shadow is not None:
+            # Not while the room reference is unusable (unavailable or silent): the temperature then is the
+            # thermostat's own, radiator-biased reading, which must not become learning evidence.
+            if _learning_mode_on and self._learning_shadow is not None \
+                    and recommendation.get("room_reference_available", True):
                 try:
                     _sched_time = _sched_temp = None
                     _comfort_min = self._minutes_until_next_comfort(cfg)
@@ -1892,6 +1901,10 @@ class ThermoSmartCoordinator(
         current_temp = _primary_room_temp
         if current_temp is None:
             current_temp = self._read_trv_avg_temp(cfg.get("climate_entities", []))
+        # A configured room reference that is unavailable or silent is not usable: what is left is the
+        # thermostat's own temperature, which must not be fed back to a device or calibrated against.
+        _room_reference_available = _primary_room_temp is not None or not any(cfg.get("temp_sensors", []))
+        self._room_stale_notice(self._room_reference_state)
         # Learning Support Critical Events: observe the room-sensor/fallback
         # outcome already decided above — pure observation, no influence on
         # sensor selection or the fallback itself. See
@@ -2276,6 +2289,8 @@ class ThermoSmartCoordinator(
             "zone_name": self.zone_name,
             "mode": mode,
             "current_temp": current_temp,
+            "room_reference_available": _room_reference_available,
+            "room_reference_state": self._room_reference_state,
             "window_open": window_open,
             "base_target": base_target,
             "weather_offset": weather_offset,
@@ -2330,7 +2345,8 @@ class ThermoSmartCoordinator(
                 continue
             seen.add(sid)
             state = self.hass.states.get(sid)
-            if state and state.state not in ("unknown", "unavailable", "None"):
+            if state and state.state not in ("unknown", "unavailable", "None") \
+                    and not self._report_is_stale(state):     # a silent sensor is not today's temperature
                 c = to_internal_temperature_c(
                     self.hass, state.state, unit=state.attributes.get("unit_of_measurement"))
                 if c is not None:
@@ -2378,12 +2394,20 @@ class ThermoSmartCoordinator(
         """
         values = []
         seen: set[str] = set()
+        stale = 0
         for sid in sensor_ids:
             if not sid or sid in seen:
                 continue
             seen.add(sid)
             state = self.hass.states.get(sid)
             if state and state.state not in ("unknown", "unavailable", "None"):
+                if is_temperature and self._report_is_stale(state):
+                    # Available, but silent for longer than a sensor may stay: history, not a measurement.
+                    # Counts like an unavailable sensor; its baseline is dropped so that the first fresh
+                    # report after the silence is not rejected as a spike against an old value.
+                    stale += 1
+                    self._sensor_ema.pop(sid, None)
+                    continue
                 try:
                     if is_temperature:
                         raw = to_internal_temperature_c(
@@ -2398,7 +2422,72 @@ class ThermoSmartCoordinator(
                         values.append(filtered)
                 except ValueError:
                     pass
-        return round(sum(values) / len(values), 1) if values else None
+        result = round(sum(values) / len(values), 1) if values else None
+        if is_temperature:
+            self._room_stale_count = stale
+            if result is not None:
+                self._room_reference_state = "fresh"
+            elif stale and stale >= len(seen):
+                self._room_reference_state = "stale"
+            else:
+                self._room_reference_state = "unavailable" if any(sensor_ids) else "none"
+        return result
+
+    @staticmethod
+    def _report_token(state: Any):
+        """Identity of one sensor REPORT: HA's last_reported (changes on every report, even when the value
+        is unchanged), else last_updated. None when unknown."""
+        if state is None:
+            return None
+        for attr in ("last_reported", "last_updated"):
+            token = getattr(state, attr, None)
+            if isinstance(token, datetime):
+                return token
+        return None
+
+    def _report_is_stale(self, state: Any) -> bool:
+        """True when a room sensor's last report is older than ``ROOM_SENSOR_MAX_REPORT_AGE_SECONDS``.
+
+        Uses ``last_reported`` (it moves on every report, also an unchanged value, so a steady
+        temperature is not mistaken for a dead sensor) and falls back to ``last_updated``;
+        ``last_changed`` is never used. No usable timestamp, or one in the future, is not proof of
+        silence: the value is then trusted as before. After a Home Assistant restart a restored
+        state counts as reported at start-up, so a sensor that died earlier is detected after the
+        limit has passed again.
+        """
+        token = self._report_token(state)
+        if token is None:
+            return False
+        try:
+            age = (self._clock.now_utc() - token).total_seconds()
+        except TypeError:
+            return False
+        return age > ROOM_SENSOR_MAX_REPORT_AGE_SECONDS
+
+    def _room_stale_notice(self, state: str) -> None:
+        """One persistent notification per episode of a room reference that has gone silent."""
+        notification_id = f"thermosmart_room_sensor_silent_{self.zone_id}"
+        if state == "stale" and not self._room_stale_notified:
+            self._room_stale_notified = True
+            _LOGGER.warning(
+                "ThermoSmart '%s': the room temperature sensor is available but has not reported for "
+                "over %d minutes. Its last value is not used; the zone regulates on the thermostat's "
+                "own temperature until it reports again.",
+                self.zone_name, ROOM_SENSOR_MAX_REPORT_AGE_SECONDS // 60)
+            self.hass.async_create_task(self.hass.services.async_call(
+                "persistent_notification", "create",
+                {"title": f"ThermoSmart: room sensor not reporting - {self.zone_name}",
+                 "message": (f"**{self.zone_name}**: the room temperature sensor is still available "
+                             f"but has not reported for more than "
+                             f"{ROOM_SENSOR_MAX_REPORT_AGE_SECONDS // 60} minutes (empty battery or lost "
+                             f"connection?). ThermoSmart no longer uses its last value and regulates on the "
+                             f"thermostat's own temperature until the sensor reports again."),
+                 "notification_id": notification_id}, blocking=False))
+        elif state == "fresh" and self._room_stale_notified:
+            self._room_stale_notified = False
+            self.hass.async_create_task(self.hass.services.async_call(
+                "persistent_notification", "dismiss", {"notification_id": notification_id},
+                blocking=False))
 
     def _filter_sensor_value(
         self, sensor_id: str, raw: float, *, is_temperature: bool = True,

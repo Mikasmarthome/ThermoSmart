@@ -383,8 +383,8 @@ class TRVControlMixin:
         Überspringt wenn Heizkörper gerade heizt (Sensor verfälscht durch Radiatorkontakt).
         """
         room_temp = recommendation.get("current_temp")
-        if room_temp is None:
-            return
+        if room_temp is None or not recommendation.get("room_reference_available", True):
+            return                       # no independent room reference: nothing to calibrate against
 
         climate_entities = cfg.get("climate_entities", [])
         manual_cal = cfg.get(CONF_CALIBRATION_ENTITIES, [])
@@ -957,8 +957,8 @@ class TRVControlMixin:
             return
 
         room_temp = recommendation.get("current_temp")
-        if room_temp is None:
-            return
+        if room_temp is None or not recommendation.get("room_reference_available", True):
+            return                       # never refresh a stale value or feed the thermostat its own reading
 
         ext_map = getattr(self, "_auto_ext_temp_map", {})
         if not ext_map:
@@ -1040,6 +1040,7 @@ class TRVControlMixin:
         sensors_available = any(
             (st := self.hass.states.get(sid)) is not None
             and st.state not in ("unavailable", "unknown", "None")
+            and not self._report_is_stale(st)       # available but silent: not a usable reference
             for sid in temp_sensors
         )
 

@@ -1,7 +1,7 @@
 """Constants for the ThermoSmart integration."""
 
 DOMAIN = "thermosmart"
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 CARD_ASSET_VERSION = "1.1.1" # Keep CARD_VERSION in the card's .js synchronized with this value
 
 # Bundled Lovelace card (custom_components/thermosmart/www/thermosmart-card.js).
@@ -197,6 +197,13 @@ STORAGE_KEY = f"{DOMAIN}_learning_data"
 
 # Platforms
 PLATFORMS = ["climate", "sensor", "switch", "select"]
+
+# A room temperature sensor that stays "available" but has not reported for longer than this is not a
+# measurement any more (empty battery, lost link, an integration that keeps the last state). Its last
+# value is then no longer used: it counts like an unavailable sensor. 2 hours exceeds the usual maximum
+# reporting interval of battery sensors (about 1 h) so a healthy, slowly reporting sensor is not
+# mistaken for a dead one; the fallback is the thermostat's own temperature.
+ROOM_SENSOR_MAX_REPORT_AGE_SECONDS = 7200
 
 # Icons
 ICON_ZONE = "mdi:home-thermometer"

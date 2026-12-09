@@ -83,8 +83,8 @@ def _evidence_area(name: str, models: Mapping[str, Any], gate: Mapping[str, str]
     if reason == "unconfirmed":
         return _area("candidate", "awaiting_confirmation", **info)
     mature = confidence is not None and confidence >= 0.4
-    if applied:
-        return _area("applying", "", **info)
+    if applied and (mature or name == "onset_delay"):
+        return _area("applying", "", **info)       # onset is always added; afterheat needs confidence
     if applied is None:
         return _area("ready" if mature else "collecting", "evidence_only" if mature else "low_confidence", **info)
     return _area("ready" if mature else "collecting", "" if mature else "low_confidence", **info)
@@ -155,9 +155,10 @@ def build_learning_status(*, learning_on: bool, active_control: bool, summer: bo
     areas["heat_rate"] = _evidence_area(
         "heat_rate", models, gate, used["preheat"], "duration of the pre-heating")
     areas["onset_delay"] = _evidence_area(
-        "onset_delay", models, gate, None, "delay until the room reacts (pre-heating)")
+        "onset_delay", models, gate, used["preheat"], "delay until the room reacts (added to the pre-heating)")
     areas["afterheat"] = _evidence_area(
-        "afterheat", models, gate, None, "heat that follows after the demand ends (evidence only)")
+        "afterheat", models, gate, used["preheat"],
+        "heat that follows after the demand ends (shortens the pre-heating)")
     areas["heat_loss"] = _evidence_area(
         "heat_loss", models, gate, None, "cooling rate of the room (evidence only)")
 

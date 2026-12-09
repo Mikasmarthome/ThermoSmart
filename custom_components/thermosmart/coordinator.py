@@ -33,6 +33,7 @@ from .tpi import (
 from .const import (
     DOMAIN,
     ROOM_SENSOR_MAX_REPORT_AGE_SECONDS,
+    PRESENCE_UNKNOWN_RETENTION_SECONDS,
     DEFAULT_SCAN_INTERVAL,
     CONF_PRESENCE_PERSONS,
     CONF_HOME_ZONE,
@@ -250,6 +251,11 @@ class ThermoSmartCoordinator(
         self._presence_pending_target: bool | None = None
         self._presence_pending_since: datetime | None = None
         self._presence_delay_cancel: Callable[[], None] | None = None
+        # Start of the current period without a usable person state (None = states usable) and the wake-up
+        # that ends the retention of the last confirmed decision. The start is set once per period, so
+        # repeated unknown events cannot extend the retention.
+        self._presence_unknown_since: datetime | None = None
+        self._presence_unknown_cancel: Callable[[], None] | None = None
 
         self._last_written_setpoints: dict[str, float] = {}
         # Boost tracking per zone (keyed by zone_id; used by TRVControlMixin._apply_temperature).
@@ -878,12 +884,52 @@ class ThermoSmartCoordinator(
             cancel()
         self._window_delay_cancel.clear()
         self._cancel_presence_delay_timer()
+        self._cancel_presence_unknown_timer()
         self._cancel_handover_retry()
 
     def _cancel_presence_delay_timer(self) -> None:
         if self._presence_delay_cancel is not None:
             self._presence_delay_cancel()
             self._presence_delay_cancel = None
+
+    def _cancel_presence_unknown_timer(self) -> None:
+        if self._presence_unknown_cancel is not None:
+            self._presence_unknown_cancel()
+            self._presence_unknown_cancel = None
+
+    @callback
+    def _presence_unknown_expired(self, _now) -> None:
+        self._presence_unknown_cancel = None
+        self._request_event_refresh()
+
+    def _presence_without_usable_state(self) -> bool:
+        """Decision while no configured person has a usable state (A05-12).
+
+        Unknown or unavailable presence is not confirmed absence. The last confirmed decision is kept for
+        ``PRESENCE_UNKNOWN_RETENTION_SECONDS`` counted from the first cycle without usable state; without a
+        confirmed decision, or after the retention, the regular schedule applies (not away). A pending
+        arrival or departure is dropped: it was not confirmed by a usable state.
+        """
+        now = self._now_local()
+        if self._presence_pending_target is not None:
+            self._cancel_presence_delay_timer()
+            self._presence_pending_target = None
+            self._presence_pending_since = None
+        if self._presence_unknown_since is None:
+            self._presence_unknown_since = now
+        if self._presence_all_away_confirmed is None:
+            return False
+        remaining = PRESENCE_UNKNOWN_RETENTION_SECONDS - (now - self._presence_unknown_since).total_seconds()
+        if remaining > 0:
+            if self._presence_unknown_cancel is None:
+                self._presence_unknown_cancel = async_call_later(
+                    self.hass, remaining + 1, self._presence_unknown_expired)
+            return self._presence_all_away_confirmed
+        # Retention over: the old decision is not evidence any more. A later usable state is adopted like
+        # at start-up.
+        self._presence_all_away_confirmed = None
+        self._cancel_presence_unknown_timer()
+        return False
 
     @callback
     def _presence_delay_expired(self, _now) -> None:
@@ -926,7 +972,7 @@ class ThermoSmartCoordinator(
 
         if self._presence_all_away_confirmed is None:
             if not states_known:
-                return raw_all_away
+                return False
             self._presence_all_away_confirmed = raw_all_away
             self._presence_pending_target = None
             self._presence_pending_since = None
@@ -1888,14 +1934,13 @@ class ThermoSmartCoordinator(
     def _get_presence_state(self) -> dict:
         cfg = self.zone_cfg
         home_zone = cfg.get(CONF_HOME_ZONE, "zone.home") or "zone.home"
-        persons_home, persons_away = [], []
-        states_known = False
+        persons_home, persons_away, persons_unknown = [], [], []
 
         for person in cfg.get(CONF_PRESENCE_PERSONS, []):
             state = self.hass.states.get(person)
-            if state and state.state not in ("unknown", "unavailable"):
-                states_known = True
-            if state and self._is_person_home(state.state, home_zone):
+            if state is None or state.state in ("unknown", "unavailable"):
+                persons_unknown.append(person)          # no usable state: neither home nor confirmed away
+            elif self._is_person_home(state.state, home_zone):
                 persons_home.append(person)
             else:
                 persons_away.append(person)
@@ -1909,13 +1954,22 @@ class ThermoSmartCoordinator(
             if vs and vs.state == "on":
                 vacation = True
 
-        raw_all_away = len(persons_home) == 0 and bool(cfg.get(CONF_PRESENCE_PERSONS))
+        # Someone home -> present. Everybody known and away -> absent. Nobody home but at least one person
+        # without a usable state -> undetermined (that person may be home).
+        if not cfg.get(CONF_PRESENCE_PERSONS) or persons_home or not persons_unknown:
+            self._presence_unknown_since = None
+            self._cancel_presence_unknown_timer()
+            all_away = self._resolve_presence_all_away(
+                len(persons_home) == 0 and bool(cfg.get(CONF_PRESENCE_PERSONS)))
+            reliability = "known"
+        else:
+            all_away = self._presence_without_usable_state()
+            reliability = "retained" if self._presence_all_away_confirmed is not None else "unknown"
 
         return {
             "persons_home": persons_home,
-            "all_away": self._resolve_presence_all_away(
-                raw_all_away, states_known=states_known
-            ),
+            "all_away": all_away,
+            "presence_reliability": reliability,
             "vacation": vacation,
         }
 

@@ -264,10 +264,10 @@ class TestReloadUnloadAndRestart:
         coord, clock, timers, patcher = _rig(arrival=5, states={})
         try:
             set_hass_states(coord, {})                                # entity not there yet
-            assert coord._get_presence_state()["all_away"] is True    # raw value, nothing latched
+            assert coord._get_presence_state()["all_away"] is False   # A05-12: regular schedule, not "away"
             assert coord._presence_all_away_confirmed is None
             _state(coord, a="unavailable")
-            assert coord._get_presence_state()["all_away"] is True
+            assert coord._get_presence_state()["all_away"] is False
             assert coord._presence_all_away_confirmed is None
 
             _state(coord, a="home")                                   # real state arrives

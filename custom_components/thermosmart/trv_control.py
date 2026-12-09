@@ -677,11 +677,13 @@ class TRVControlMixin:
             )
             if is_dispatch_revoked(self):
                 return
-            self.hass.async_create_task(self.hass.services.async_call(
-                "number", "set_value",
-                {"entity_id": cal_entity, "value": clamped},
-                blocking=False,
-            ))
+            try:
+                await async_device_command(
+                    self, "number", "set_value", {"entity_id": cal_entity, "value": clamped})
+            except Exception as err:             # A05-07: a failing write is seen, the next cycle retries
+                _LOGGER.warning(
+                    "ThermoSmart '%s': calibration of %s was not accepted: %s",
+                    self.zone_name, cal_entity, err)
 
     def _calibration_is_relative(self, cal_entity: str, offset: float, difference: float,
                                  sign: float) -> bool | None:
@@ -1101,8 +1103,8 @@ class TRVControlMixin:
         auf Zielwert setzen – verhindert steckende Motoren bei kleinen Schließbewegungen.
 
         Returns _DispatchStats with per-valve write counts.
-        Individual valve writes use blocking=False (fire-and-forget at device level)
-        but the service call itself is awaited so exceptions are captured in stats.
+        The valve write is a bounded blocking device command: a rejected or unanswered write is
+        recorded as a failure in the returned stats (A05-07).
         """
         stats = _DispatchStats()
         valve_map = getattr(self, "_auto_valve_map", {})
@@ -1148,6 +1150,7 @@ class TRVControlMixin:
                 continue
 
             _profile = self._device_profiles.get(climate_id)
+            _bumped = False
             # Valve-Bump: beim Schließen kurz öffnen dann schließen
             # Verhindert TRVZB-Motor-Sticking bei kleinen Schließbewegungen
             if (
@@ -1170,6 +1173,7 @@ class TRVControlMixin:
                     )
                 except Exception:
                     pass  # bump is a transient motor-unstick; not tracked in stats
+                _bumped = True
                 await asyncio.sleep(TPI_VALVE_BUMP_DELAY)
                 # A switch change does not end the move here: it would leave the valve
                 # wider open than before. The closing half of a started move is sent.
@@ -1186,16 +1190,14 @@ class TRVControlMixin:
                 "ThermoSmart '%s': Ventil %s → %d%%",
                 self.zone_name, valve_entity, target_pct,
             )
-            # Await the service call so exceptions are captured in stats.
-            # blocking=False means HA does not wait for device acknowledgement (fire-and-forget
-            # at device level), but the Python coroutine returns quickly after queuing the call.
+            # A05-07: a blocking, time-bounded call, so a device that rejects or never answers
+            # the write is a failure in the statistics (learning and diagnostics) instead of a
+            # successful dispatch. The next cycle compares the reported position and retries.
             _valve_exc = None
             try:
-                await self.hass.services.async_call(
-                    "number", "set_value",
-                    {"entity_id": valve_entity, "value": write_val},
-                    blocking=False,
-                )
+                await async_device_command(
+                    self, "number", "set_value", {"entity_id": valve_entity, "value": write_val},
+                    allow_during_shutdown=_bumped)   # the closing half of a started move is sent
             except Exception as err:
                 _LOGGER.debug(
                     "ThermoSmart '%s': valve write failed for %s: %s",

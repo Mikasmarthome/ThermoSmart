@@ -127,14 +127,14 @@ ThermoSmart includes a Device Profile system that enables correct behaviour acro
 
 For devices without a specific profile, ThermoSmart falls back to a generic profile that works with any `climate` entity supporting `set_temperature`.
 
-### Confirmed working
+### Reported working
 
-Real-world tested with active ThermoSmart control:
+Reported working with ThermoSmart 1.3.x. Not yet re-confirmed with the control laws, source handling and fallbacks of this release; nothing in this list is hardware-verified for the current version:
 
 | Device | Protocol | Notes |
 |---|---|---|
 | SONOFF TRVZB | Zigbee (Z2M) | Setpoint control and external room temperature |
-| Eve Thermo (SEA80x) | HomeKit | Fully tested — observation mode, read-only valve sensor |
+| Eve Thermo (SEA80x) | HomeKit | Observation mode only (read-only valve sensor); active control is not part of this report |
 
 **Using a different TRV?** Open a [GitHub Discussion](https://github.com/Mikasmarthome/ThermoSmart/discussions) with your device model and protocol — real-world feedback is the fastest path to a dedicated profile.
 
@@ -311,6 +311,9 @@ Without Learning, ThermoSmart ends a heat-up a fixed 12 minutes of temperature r
 
 **A sensor goes offline — what happens?**  
 ThermoSmart averages the remaining sensors. If no room sensor delivers a usable value for 5 minutes (unavailable, rejected as implausible, or silent for more than 2 hours), ThermoSmart stops supplying a room temperature to the TRVs, writes nothing new, does not refresh the last value, and does not calibrate. A TRV that regulates on a room temperature supplied by ThermoSmart (for example the SONOFF TRVZB with its external sensor) would otherwise keep heating on the last value, so ThermoSmart gives it back to its own sensor, provided ThermoSmart demonstrably is the only supplier or selected the source itself. A source supplied by something else is never touched. When the room sensors have reported again without interruption for 10 minutes (longer after repeated outages) and the TRV has been on its own sensor for at least 15 minutes, ThermoSmart writes a current value and selects the external source again, but only once the TRV's external input reports that value (within 0.3 °C). A successful service call alone is not enough, and the report is what Home Assistant knows about the device, not proof that the radiator valve received it. The same rule applies when Active Control is switched on again and when ThermoSmart selects the source itself. Commands are limited; after three unconfirmed attempts the TRV stays on its own sensor (diagnostics: `sensor_outage: restore_failed`) until the integration is reloaded, Home Assistant restarts, or you select the source yourself. The fallback needs a TRV with a documented source selection (Zigbee2MQTT select, ZHA switch of the SONOFF TRVZB, Aqara select). On a TRV without one nothing can be done and the TRV keeps its last value. These timings are ThermoSmart's own, not device timeouts, and the behaviour follows the converter documentation; it has not been confirmed on real hardware yet.
+
+**A room sensor stays available but stops reporting — what happens?**  
+A sensor that keeps its last value without reporting (empty battery, lost link, an integration that keeps the last state) is not a measurement any more. Once its last report is more than 2 hours old, ThermoSmart treats it like an unavailable sensor in every part: control, calibration, the temperature supplied to the TRV, the outage fallback and all learning. The zone then regulates on the thermostat's own temperature instead of the old value, calibration pauses, learning episodes are marked as disturbed, and a notification appears once per episode (it is dismissed when the sensor reports again). A repeated, unchanged value counts as a report (Home Assistant's `last_reported`), so a steady temperature is not mistaken for a dead sensor. Limits: the last value is trusted for up to 2 hours; after a Home Assistant restart a restored sensor counts as reported at start-up, so a sensor that died earlier is detected 2 hours after the restart; a sensor that legitimately reports less often than every 2 hours is treated as silent between its reports. A thermostat that keeps heating on a value ThermoSmart supplied earlier is returned to its own sensor by the fallback described above. This behaviour is verified with simulated devices only, not on real hardware.
 
 **Where is the learning data stored?**  
 Learning data is stored locally under Home Assistant's `/config/.storage/` directory. For debugging or support, download ThermoSmart's diagnostics (see below) instead of sharing raw storage files. Do not share or manually edit files under `/config/.storage` unless specifically asked by a maintainer.

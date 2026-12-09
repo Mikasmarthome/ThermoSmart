@@ -21,6 +21,11 @@ def _custom(enable_custom_integrations):
 
 
 async def _zone(hass, person_state, **cfg):
+    async def _ignore(call):
+        return None
+
+    hass.services.async_register("persistent_notification", "create", _ignore)
+    hass.services.async_register("persistent_notification", "dismiss", _ignore)
     hass.states.async_set("person.p", person_state)
     (trv,) = await add_trvs(hass, "trv_a")
     entry = zone_entry(hass, "a", comfort_temp=21.0, night_temp=21.0, away_temp=15.0, schedule_enabled=False,
@@ -38,6 +43,7 @@ async def _zone(hass, person_state, **cfg):
 async def _cycle(hass, freezer, c, minutes, person=None):
     freezer.tick(timedelta(minutes=minutes))
     async_fire_time_changed(hass)
+    set_sensor(hass, "temp_a", 20.5)                 # the room sensor keeps reporting
     if person is not None:
         hass.states.async_set("person.p", person)
     await c.async_refresh()

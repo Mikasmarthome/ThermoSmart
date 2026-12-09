@@ -215,3 +215,22 @@ class TestNotification:
         assert [x[0] for x in calls] == ["create", "dismiss"]
         c._room_stale_notice("stale")
         assert [x[0] for x in calls] == ["create", "dismiss", "create"], "a new episode warns again"
+
+
+class TestNotificationAdvice:
+    def _message(self, c):
+        calls = []
+        c.hass.async_create_task = lambda coro: coro.close() if hasattr(coro, "close") else None
+        c.hass.services.async_call = lambda *a, **k: calls.append(a[2])
+        c._room_stale_notice("stale")
+        return calls[0]["message"]
+
+    def test_device_with_external_input_gets_the_actionable_hint(self):
+        c = _coord()
+        c._auto_ext_temp_map = {TRV: EXT}
+        assert "set its temperature source to internal" in self._message(c)
+
+    def test_zone_without_external_input_gets_no_hint(self):
+        c = _coord()
+        c._auto_ext_temp_map = {}
+        assert "temperature source" not in self._message(c)

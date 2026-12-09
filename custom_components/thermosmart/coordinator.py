@@ -2481,7 +2481,11 @@ class ThermoSmartCoordinator(
                              f"but has not reported for more than "
                              f"{ROOM_SENSOR_MAX_REPORT_AGE_SECONDS // 60} minutes (empty battery or lost "
                              f"connection?). ThermoSmart no longer uses its last value and regulates on the "
-                             f"thermostat's own temperature until the sensor reports again."),
+                             f"thermostat's own temperature until the sensor reports again."
+                             + (" A thermostat that is set to use an external temperature source keeps "
+                                "the last temperature it received and ThermoSmart cannot change that for "
+                                "you: set its temperature source to internal until the sensor reports "
+                                "again." if getattr(self, "_auto_ext_temp_map", None) else "")),
                  "notification_id": notification_id}, blocking=False))
         elif state == "fresh" and self._room_stale_notified:
             self._room_stale_notified = False

@@ -450,4 +450,7 @@ class TestR6StartupWindow:
             _WIN: _win_state("off", _T0 - timedelta(seconds=10)),
             "binary_sensor.w2": _win_state("off", _T0),
         })
+        # W2: the confirmed-open w2 closed -> its configured close delay runs (poll path).
+        assert coord._check_window_open(coord.zone_cfg) is True
+        clock.advance(2 * 60 + 1)
         assert coord._check_window_open(coord.zone_cfg) is False

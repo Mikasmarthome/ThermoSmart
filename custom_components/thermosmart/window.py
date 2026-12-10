@@ -64,11 +64,26 @@ class WindowMixin:
                 last_changed = None
 
             if ws.state == "on":
-                if ws_id not in self._window_open_at:
-                    self._window_open_at[ws_id] = last_changed if last_changed is not None else (now - open_delay)
+                self._window_mark_open(
+                    ws_id, last_changed if last_changed is not None else (now - open_delay))
                 if now - self._window_open_at[ws_id] >= open_delay:
                     sensor_detected = True
+            elif ws.state != "off":
+                # unknown/unavailable: no transition. A confirmed open window stays open (last
+                # reliable state) and a running close delay keeps running; nothing new starts.
+                if ws_id in self._window_open_at and now - self._window_open_at[ws_id] >= open_delay:
+                    sensor_detected = True
+                if ws_id in self._window_close_at:
+                    if now - self._window_close_at[ws_id] < close_delay:
+                        sensor_detected = True
+                    else:
+                        self._window_close_at.pop(ws_id, None)
             else:
+                # W2: the poll can see a genuine close before the event listener runs. Both use the
+                # same idempotent transition, so the close delay starts exactly once.
+                if ws_id in self._window_open_at:
+                    self._window_mark_closed(
+                        ws_id, last_changed if last_changed is not None else now, open_delay)
                 # Reconstruct an in-progress close delay from HA's last_changed
                 # only for a sensor this coordinator has not observed closing
                 # itself. For observed sensors the event listener is
@@ -90,7 +105,6 @@ class WindowMixin:
                         sensor_detected = True
                     else:
                         self._window_close_at.pop(ws_id, None)
-                self._window_open_at.pop(ws_id, None)
 
         # Slope-basierte Erkennung nur wenn kein Sensor konfiguriert
         if not has_sensors:
@@ -98,6 +112,24 @@ class WindowMixin:
             return slope_detected
 
         return sensor_detected
+
+    def _window_mark_open(self, ws_id: str, at: datetime) -> None:
+        """Shared, idempotent open transition (event listener and poll). A reopening cancels a
+        running close delay; a second observation of the same opening keeps the first time."""
+        self._window_close_at.pop(ws_id, None)
+        self._window_open_at.setdefault(ws_id, at)
+
+    def _window_mark_closed(self, ws_id: str, at: datetime, open_delay: timedelta) -> bool:
+        """Shared, idempotent close transition. Starts the close delay only for a window that was
+        open for at least the open delay, and only once: the first observer consumes the open
+        timer, so a later observation of the same close neither restarts nor extends it."""
+        opened = self._window_open_at.pop(ws_id, None)
+        if opened is None or ws_id in self._window_close_at:
+            return False
+        if at - opened < open_delay:
+            return False                       # short airing: never confirmed open
+        self._window_close_at[ws_id] = at
+        return True
 
     def _check_window_slope(self, current_temp: float | None) -> bool:
         """Slope-basierte Fenstererkennung ohne Sensor.

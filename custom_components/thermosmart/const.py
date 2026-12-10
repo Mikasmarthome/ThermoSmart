@@ -78,13 +78,19 @@ ROOM_SENSOR_MAX_REPORT_AGE_SECONDS = EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS
 # target (elevated demand). Within it the zone is holding, and a change-only sensor
 # (MQTT/Zigbee2MQTT, ZHA) legitimately stays silent at a steady temperature.
 ROOM_SENSOR_DEMAND_MARGIN_C = 0.3
-# Within that margin control still heats on any deficit. A reading that stays below the target
-# while heat is requested is therefore silent-checked too, with a longer limit (Audit 06 D1b: a
-# value frozen 0.2 K below target drove the room to 26 C). Reaching it only switches the zone to
-# the bounded fallback (thermostat's own temperature); a healthy sensor then reports the moving
-# room and the suspicion ends on its own, so the notice for this tier waits a little longer.
-ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS = 3 * 3600
-ROOM_SENSOR_HOLD_NOTICE_DELAY_SECONDS = 3600
+# Within that margin control still heats on any deficit (Audit 06 D1b: a value frozen 0.2 K below
+# target drove a directly controlled valve open until the room reached 26 C). Under direct valve
+# control any deficit therefore uses the 2 h limit. A setpoint thermostat regulates on its own
+# sensor and caps that overheating itself; a healthy sensor sitting just below target is common
+# there, so a deficit inside the margin uses this longer limit.
+ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS = 4 * 3600
+# Expected cooling (Audit 06 D1a: a value frozen at or above target withheld heat all night). When
+# ThermoSmart's own heat demand stays below ROOM_SENSOR_IDLE_DUTY_PCT and it is at least
+# ROOM_SENSOR_COOLING_MIN_GAP_C colder outside than the reading, a real room cools and a healthy
+# sensor reports; silence for ROOM_SENSOR_COOLING_MAX_SILENCE_SECONDS is then suspicious.
+ROOM_SENSOR_COOLING_MAX_SILENCE_SECONDS = 3 * 3600
+ROOM_SENSOR_COOLING_MIN_GAP_C = 5.0
+ROOM_SENSOR_IDLE_DUTY_PCT = 5.0
 
 # How long the last confirmed presence decision is kept while no configured person has a usable state
 # (unknown, unavailable or missing). Longer than the largest configurable arrival/departure delay (60 min),

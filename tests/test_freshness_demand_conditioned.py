@@ -20,8 +20,8 @@ import pytest
 from custom_components.thermosmart.const import (
     HEATING_MODE_COMFORT,
     ROOM_SENSOR_DEMAND_MARGIN_C,
+    ROOM_SENSOR_COOLING_MAX_SILENCE_SECONDS,
     ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS,
-    ROOM_SENSOR_HOLD_NOTICE_DELAY_SECONDS,
     ROOM_SENSOR_MAX_REPORT_AGE_SECONDS,
 )
 from custom_components.thermosmart.learning.clock import FakeClock
@@ -40,7 +40,7 @@ T, T2, TRV, VALVE = "sensor.room", "sensor.room2", "climate.trv", "number.trv_va
 STEP = 300
 LIMIT_H = ROOM_SENSOR_MAX_REPORT_AGE_SECONDS / 3600
 HOLD_H = ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS / 3600
-NOTICE_H = ROOM_SENSOR_HOLD_NOTICE_DELAY_SECONDS / 3600
+COOL_H = ROOM_SENSOR_COOLING_MAX_SILENCE_SECONDS / 3600
 
 
 class Sensor:
@@ -101,7 +101,7 @@ async def _noop():
 
 
 def run(hours, room, target, *, sensor=None, coord=None, start_h=0.0, full_cycle=False,
-        dead_at=None, unavailable_at=None, trv_temp=lambda h, room: room + 2.0):
+        dead_at=None, unavailable_at=None, trv_temp=lambda h, room: room + 2.0, weather=None):
     c = coord or _coord()
     s = sensor or Sensor(room(start_h))
     log = []
@@ -119,7 +119,7 @@ def run(hours, room, target, *, sensor=None, coord=None, start_h=0.0, full_cycle
                  "climate.trv2": _trv_state(trv_temp(h, room(h)), tgt)}
         c.hass.states.get = lambda eid, _t=table: _t.get(eid)
         c._resolve_base_target = lambda mode, cfg, _v=tgt: _v
-        wd = make_weather_data(outdoor_temp=5.0)
+        wd = make_weather_data(outdoor_temp=5.0 if weather is None else weather)
         if full_cycle:
             c.weather_engine.async_get_data = AsyncMock(return_value=wd)
             rec = _arun(c._async_update_data())["zone"]
@@ -296,13 +296,14 @@ class TestRestartReplay:
         run(2.0, lambda h: 20.8, lambda h: 21.0, sensor=s, coord=c, dead_at=0.0)
         s.ts = T0 + timedelta(hours=2)               # restart replays the frozen value
         c2 = self._boot()
-        c2, log2 = run(4.0, lambda h: 20.8, lambda h: 21.0, sensor=s, coord=c2, start_h=2.0)
+        c2, log2 = run(HOLD_H + 0.5, lambda h: 20.8, lambda h: 21.0, sensor=s, coord=c2, start_h=2.0)
         fs = first_suspect(log2)
         assert fs is not None and fs <= HOLD_H + 2 / 12, "hold clock carried over"
         rec = c2._sensor_silence[T]
         assert rec["tier"] == "hold" and rec["suspect_at"] is not None
         c3 = self._boot()                             # suspicion itself is restored, tier included
-        c3, log3 = run(4.5, lambda h: 20.8, lambda h: 21.0, sensor=s, coord=c3, start_h=4.0)
+        c3, log3 = run(HOLD_H + 1.0, lambda h: 20.8, lambda h: 21.0, sensor=s, coord=c3,
+                       start_h=HOLD_H + 0.5)
         assert all(e["state"] == "stale" for e in log3) and c3._sensor_silence[T]["tier"] == "hold"
 
     @pytest.mark.parametrize("payload", [None, "garbage", {"sensors": "x"},
@@ -416,7 +417,7 @@ class TestMarginBoundary:
     """Pins the 0.3 degC margin with literal values (strict: exactly 0.3 below is holding)."""
 
     def test_exactly_margin_below_uses_the_longer_hold_limit(self):
-        c, log = run(4, lambda h: 20.2, lambda h: 20.5)
+        c, log = run(HOLD_H + 1, lambda h: 20.2, lambda h: 20.5)
         assert first_suspect(log) == pytest.approx(HOLD_H + 1 / 12, abs=1 / 12 + 1e-9)
 
     def test_beyond_margin_is_demand(self):
@@ -428,64 +429,88 @@ class TestMarginBoundary:
 
 
 class TestHoldTier:
-    """Audit 06 D1: a reading inside the 0.3 degC margin still makes control heat. Silence there is
-    checked with the longer hold limit; the bounded fallback follows, the notice waits."""
+    """Audit 06 D1b: inside the 0.3 degC margin control still heats. Under direct valve control any
+    deficit uses the 2 h limit; a setpoint thermostat, which caps overheating on its own sensor,
+    uses the longer hold limit."""
 
     def test_limits(self):
-        assert HOLD_H == 3.0 and NOTICE_H == 1.0 and HOLD_H > LIMIT_H
+        assert LIMIT_H == 2.0 and HOLD_H == 4.0 and COOL_H == 3.0
 
-    def test_flat_inside_margin_is_trusted_until_the_hold_limit(self):
-        c, log = run(5, lambda h: 20.8, lambda h: 21.0)
+    def test_setpoint_mode_flat_inside_margin_is_trusted_until_the_hold_limit(self):
+        c, log = run(HOLD_H + 1, lambda h: 20.8, lambda h: 21.0)
         fs = first_suspect(log)
         assert fs == pytest.approx(HOLD_H + 1 / 12, abs=1 / 12 + 1e-9)
-        before = [e for e in log if e["h"] < fs]
-        assert all(e["available"] and e["current"] == 20.8 and e["supply"] for e in before)
+        assert all(e["available"] and e["current"] == 20.8 for e in log if e["h"] < fs)
+        assert all(not e["available"] and e["current"] != 20.8 for e in log if e["h"] >= fs)
+        assert notified(c)                               # notice together with the fallback
 
-    def test_suspicion_switches_to_the_bounded_fallback_at_once(self):
-        c, log = run(5, lambda h: 20.8, lambda h: 21.0)
-        after = [e for e in log if e["h"] >= first_suspect(log)]
-        assert all(not e["available"] and not e["supply"] and e["current"] != 20.8 for e in after)
-
-    def test_notice_waits_for_the_notice_delay(self):
-        c, log = run(HOLD_H + NOTICE_H - 0.25, lambda h: 20.8, lambda h: 21.0)
-        assert first_suspect(log) is not None and not notified(c)
-        c, log = run(HOLD_H + NOTICE_H + 0.25, lambda h: 20.8, lambda h: 21.0)
-        assert notified(c)
-
-    def test_healthy_sensor_reports_the_moving_room_and_clears_quietly(self):
-        # Fallback moves the room 0.1 K within half an hour: the change-only sensor reports.
-        room = lambda h: 20.8 if h < HOLD_H + 0.5 else 20.7
-        c, log = run(HOLD_H + 2.0, room, lambda h: 21.0)
+    def test_valve_mode_uses_the_two_hour_limit(self):
+        c, log = run(3, lambda h: 20.8, lambda h: 21.0, coord=_coord(valve=True), full_cycle=True)
         fs = first_suspect(log)
-        assert fs is not None and not notified(c)
-        late = [e for e in log if e["h"] >= HOLD_H + 0.6]
-        assert all(e["available"] and e["state"] == "fresh" for e in late)
+        assert fs is not None and fs <= LIMIT_H + 2 / 12 and notified(c)
 
     def test_dead_inside_margin_overheating_case_is_bounded(self):
-        # D1b: frozen 20.8 at target 21 while the real room keeps rising.
-        c, log = run(10, lambda h: 20.8 + 0.4 * h, lambda h: 21.0, dead_at=0.0)
+        c, log = run(HOLD_H + 2, lambda h: 20.8 + 0.4 * h, lambda h: 21.0, dead_at=0.0)
         fs = first_suspect(log)
-        assert fs == pytest.approx(HOLD_H + 1 / 12, abs=1 / 12 + 1e-9) and notified(c)
+        assert fs == pytest.approx(HOLD_H + 1 / 12, abs=1 / 12 + 1e-9)
         assert all(not e["available"] for e in log if e["h"] >= fs)
 
-    def test_material_deficit_still_uses_the_two_hour_limit_and_notifies_at_once(self):
+    def test_material_deficit_keeps_two_hours(self):
         c, log = run(2.5, lambda h: 20.0, lambda h: 21.0)
         assert first_suspect(log) == pytest.approx(LIMIT_H + 1 / 12, abs=1 / 12 + 1e-9) and notified(c)
 
-    def test_at_or_above_target_never_counts(self):
+    def test_at_or_above_target_without_cooling_evidence_never_counts(self):
         for room in (21.0, 21.2):
             c, log = run(24, lambda h, r=room: r, lambda h: 21.0)
             assert first_suspect(log) is None and not notified(c)
 
     def test_hold_clock_resets_when_the_deficit_ends(self):
-        tgt = lambda h: 21.0 if (h % 4) < 2.5 else 20.5      # 2.5 h deficit, then none
-        c, log = run(24, lambda h: 20.8, tgt)
+        c, log = run(24, lambda h: 20.8, lambda h: 21.0 if (h % 5) < 3.5 else 20.5)
+        assert first_suspect(log) is None
+        c, log = run(12, lambda h: 20.8, lambda h: 21.0 if (h % 3) < 1.5 else 20.5,
+                     coord=_coord(valve=True), full_cycle=True)
         assert first_suspect(log) is None
 
     @pytest.mark.parametrize("learning", [True, False])
     def test_learning_state_does_not_change_the_rule(self, learning):
-        c, log = run(5, lambda h: 20.8, lambda h: 21.0, coord=_coord(learning=learning))
+        c, log = run(HOLD_H + 1, lambda h: 20.8, lambda h: 21.0, coord=_coord(learning=learning))
         assert first_suspect(log) == pytest.approx(HOLD_H + 1 / 12, abs=1 / 12 + 1e-9)
+
+
+class TestExpectedCooling:
+    """Audit 06 D1a: a value frozen at or above target withholds heat while the real room cools.
+    Own demand idle and clearly colder outside: a healthy sensor reports the cooling room."""
+
+    def test_frozen_above_night_target_is_suspected(self):
+        c, log = run(COOL_H + 1, lambda h: 21.0, lambda h: 18.0, full_cycle=True)
+        fs = first_suspect(log)
+        assert fs is not None and COOL_H <= fs <= COOL_H + 3 / 12 and notified(c)
+        assert all(not e["available"] for e in log if e["h"] >= fs)
+
+    def test_frozen_slightly_above_comfort_target_is_suspected(self):
+        c, log = run(COOL_H + 1, lambda h: 21.2, lambda h: 21.0, full_cycle=True)
+        fs = first_suspect(log)
+        assert fs is not None and fs <= COOL_H + 3 / 12
+
+    @pytest.mark.parametrize("learning", [True, False])
+    def test_healthy_cooling_room_is_never_suspected(self, learning):
+        c, log = run(8, lambda h: 21.5 - 0.3 * h, lambda h: 18.0, full_cycle=True,
+                     coord=_coord(learning=learning))
+        assert first_suspect(log) is None and not notified(c)
+
+    def test_mild_weather_gives_no_cooling_evidence(self):
+        c, log = run(24, lambda h: 21.0, lambda h: 18.0, full_cycle=True, weather=17.0)
+        assert first_suspect(log) is None
+
+    def test_holding_at_target_with_own_demand_is_not_idle(self):
+        c, log = run(24, lambda h: 21.0, lambda h: 21.0, full_cycle=True)
+        assert first_suspect(log) is None and not notified(c)
+        assert all(e["duty"] is not None and e["duty"] >= 5.0 for e in log[1:])
+
+    def test_cooling_clock_resets_on_a_report(self):
+        room = lambda h: 21.0 if h < 2.5 else 20.9
+        c, log = run(5, room, lambda h: 18.0, full_cycle=True)
+        assert first_suspect(log) is None
 
 
 class TestSummerIsNoDemand:

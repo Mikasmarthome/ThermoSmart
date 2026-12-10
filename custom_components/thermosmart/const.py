@@ -85,10 +85,6 @@ ROOM_SENSOR_DEMAND_MARGIN_C = 0.3
 # thermostat given a setpoint near the target caps the room itself; a healthy sensor sitting just
 # below target is common there, so a deficit inside the margin uses this longer limit.
 ROOM_SENSOR_UNCAPPED_SETPOINT_C = 1.0
-# At (nearly) full output the plant is at capacity: a flat reading just below target is then what an
-# undersized radiator or a weak supply looks like, and no further heat can be added. Such cycles do
-# not count as uncapped drive.
-ROOM_SENSOR_SATURATED_DUTY_PCT = 95.0
 ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS = 4 * 3600
 # Expected cooling (Audit 06 D1a: a value frozen at or above target withheld heat all night). When
 # ThermoSmart's own heat demand stays below ROOM_SENSOR_IDLE_DUTY_PCT and it is at least

@@ -130,10 +130,6 @@ async def test_genuinely_open_window_through_restart_keeps_open_protection(hass,
     await _unload(hass, trv)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Pre-existing (v1.3.4 onward, also beta): on a real HA core a coordinator refresh can read the "
-    "closed contact before the window listener runs; the poll drops the open timer and the listener "
-    "then starts no close delay. Not caused by the window-restart correction; tracked separately."))
 async def test_live_close_after_confirmed_open_keeps_the_close_delay(hass, freezer):
     hass.states.async_set(W1, "off")
     trv, _, c = await _start(hass, CoreState.running)
@@ -146,6 +142,10 @@ async def test_live_close_after_confirmed_open_keeps_the_close_delay(hass, freez
     hass.states.async_set(W1, "off")
     await hass.async_block_till_done()
     try:
-        assert await _window_open(hass, c) is True         # configured close delay
+        assert await _window_open(hass, c) is True         # configured close delay (W2)
+        freezer.tick(60)
+        assert await _window_open(hass, c) is True
+        freezer.tick(65)
+        assert await _window_open(hass, c) is False
     finally:
         await _unload(hass, trv)

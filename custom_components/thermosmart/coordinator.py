@@ -38,6 +38,7 @@ from .const import (
     ROOM_SENSOR_COOLING_MIN_GAP_C,
     ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS,
     ROOM_SENSOR_IDLE_DUTY_PCT,
+    ROOM_SENSOR_UNCAPPED_SETPOINT_C,
     PRESENCE_UNKNOWN_RETENTION_SECONDS,
     DEFAULT_SCAN_INTERVAL,
     CONF_PRESENCE_PERSONS,
@@ -402,7 +403,10 @@ class ThermoSmartCoordinator(
         # Previous cycle's own heat demand (percent), outdoor temperature and control mode.
         self._silence_ref_duty: float | None = None
         self._silence_ref_outdoor: float | None = None
-        self._silence_ref_valve: bool = False
+        self._silence_ref_uncapped: bool = False
+        # Source of current_temp in the previous cycle ("room" sensor or "trv" fallback): a switch
+        # is a step between two sensors, not a temperature trend.
+        self._indoor_temp_src: str | None = None
         self._silence_ref_known: bool = False      # False until the first cycle has a target
         # Kept in hass.data so an integration RELOAD (options change) keeps the records
         # immediately; the store below only has to cover a Home Assistant restart.
@@ -1520,7 +1524,10 @@ class ThermoSmartCoordinator(
                 recommendation["tpi_valve_direct"] = has_valve
                 self._silence_ref_duty = recommendation["tpi_duty_cycle"]
                 self._silence_ref_outdoor = weather_data.get("temperature")
-                self._silence_ref_valve = bool(has_valve)
+                _sp = recommendation.get("trv_setpoint")
+                self._silence_ref_uncapped = bool(has_valve) or (
+                    isinstance(_sp, (int, float)) and target is not None
+                    and _sp >= target + ROOM_SENSOR_UNCAPPED_SETPOINT_C)
                 # Enrich tpi_coef_diag with duty-level trace for transition audit.
                 # duty_candidate: duty that would result from using candidate coef_int directly.
                 # duty_previous: duty from the previous cycle (for delta/stability verification).
@@ -2428,6 +2435,15 @@ class ThermoSmartCoordinator(
         self._maybe_record_room_sensor_events(cfg, _primary_room_temp, current_temp)
 
         now = self._now_local()
+        _src = "room" if _primary_room_temp is not None else "trv"
+        if current_temp is not None and _src != self._indoor_temp_src:
+            if self._indoor_temp_src is not None:
+                # Room sensor <-> thermostat fallback: restart the slope (and 1h EMA) from the new
+                # source so the step is never read as a temperature drop (slope window detection).
+                self._indoor_temp_prev = None
+                self._indoor_temp_slope = 0.0
+                self._ema_1h = None
+            self._indoor_temp_src = _src
         _room_discontinuity = self._sensor_reseeded or self._room_sources_changed
         if self._sensor_reseeded:
             # A sensor baseline was re-seeded: the jump is a sensor correction, not a
@@ -3176,9 +3192,15 @@ class ThermoSmartCoordinator(
         now = self._clock.now_utc()
         dirty = False
         duty, outdoor = self._silence_ref_duty, self._silence_ref_outdoor
+        # Uncapped drive at any point of the current holding period counts for the whole period.
+        if known and value < ref:
+            rec["uncapped"] = bool(rec.get("uncapped")) or self._silence_ref_uncapped
+        else:
+            rec["uncapped"] = False
+        uncapped = rec["uncapped"]
         tiers = (("since", ROOM_SENSOR_MAX_REPORT_AGE_SECONDS, "demand",
                   known and value < ref - ROOM_SENSOR_DEMAND_MARGIN_C),
-                 ("since_hold", ROOM_SENSOR_MAX_REPORT_AGE_SECONDS if self._silence_ref_valve
+                 ("since_hold", ROOM_SENSOR_MAX_REPORT_AGE_SECONDS if uncapped
                   else ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS, "hold", known and value < ref),
                  ("since_cool", ROOM_SENSOR_COOLING_MAX_SILENCE_SECONDS, "cooling",
                   known and duty is not None and outdoor is not None

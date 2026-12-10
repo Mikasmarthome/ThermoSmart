@@ -507,10 +507,44 @@ class TestExpectedCooling:
         assert first_suspect(log) is None and not notified(c)
         assert all(e["duty"] is not None and e["duty"] >= 5.0 for e in log[1:])
 
+    def test_no_current_demand_value_gives_no_cooling_check(self):
+        s = Sensor(21.0)
+        c, log = run(1, lambda h: 21.0, lambda h: 18.0, sensor=s, full_cycle=True)
+        c, log = run(6, lambda h: 21.0, lambda h: 18.0, sensor=s, coord=c, start_h=1.0)
+        assert first_suspect(log) is None                # an old idle value is not reused
+
     def test_cooling_clock_resets_on_a_report(self):
         room = lambda h: 21.0 if h < 2.5 else 20.9
         c, log = run(5, room, lambda h: 18.0, full_cycle=True)
         assert first_suspect(log) is None
+
+
+class TestRev3:
+    def test_setpoint_drive_far_above_target_is_uncapped(self):
+        c, log = run(0.5, lambda h: 19.0, lambda h: 21.0, full_cycle=True)
+        assert log[-1]["trv_setpoint"] >= 22.0 and c._silence_ref_uncapped is True
+        c, log = run(0.5, lambda h: 21.5, lambda h: 21.0, full_cycle=True)
+        assert log[-1]["trv_setpoint"] < 22.0 and c._silence_ref_uncapped is False
+        c, log = run(0.5, lambda h: 20.9, lambda h: 21.0, full_cycle=True)
+        assert c._silence_ref_uncapped is (log[-1]["trv_setpoint"] >= 22.0)
+
+    def test_uncapped_drive_inside_the_margin_uses_two_hours(self):
+        c = _coord()
+        c._silence_ref_uncapped = True          # e.g. setpoint pulses well above target
+        c, log = run(3, lambda h: 20.8, lambda h: 21.0, coord=c)
+        fs = first_suspect(log)
+        assert fs is not None and fs <= LIMIT_H + 2 / 12
+
+    def test_reference_switch_is_not_a_window_opening(self):
+        # Frozen 21.0 above the night target; the thermostat reads the real 19.0 room.
+        c, log = run(COOL_H + 2, lambda h: 19.0, lambda h: 18.0, full_cycle=True,
+                     trv_temp=lambda h, room: room, dead_at=0.0)
+        fs = first_suspect(log)
+        assert fs is not None
+        after = [e for e in log if e["h"] >= fs]
+        assert after and all(e["current"] == pytest.approx(19.0, abs=0.2) for e in after[1:])
+        assert not c._slope_window_active
+        assert all(e["trv_setpoint"] != 5.0 for e in after)
 
 
 class TestSummerIsNoDemand:

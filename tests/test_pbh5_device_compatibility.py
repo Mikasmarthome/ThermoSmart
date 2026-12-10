@@ -307,7 +307,7 @@ class ClockedState:
     def __init__(self, w, entity):
         self.state, self.attributes = w.states[entity]
         self.last_reported = w.reported.get(entity)
-        self.last_updated = datetime(2020, 1, 1, tzinfo=timezone.utc)
+        self.last_updated = None if getattr(w, "no_timestamp", False)             else datetime(2020, 1, 1, tzinfo=timezone.utc)
 
 
 def external(world, *, source=SEL, state="remote_temperature", profile=TRVZB, room=20.0, **kw):
@@ -392,14 +392,19 @@ async def test_a_silent_room_sensor_is_not_kept_alive(world):
 async def test_sensor_without_a_timestamp_is_not_fresh(world):
     w = external(world)
     w.cycle = w.cycle
+    w.no_timestamp = True              # neither last_reported nor last_updated
     assert sum(await count(w, 10, report=False)) == 0
 
 
 async def test_one_stale_sensor_of_several_stops_the_repetition(world):
+    """A second sensor that stays silent through 2 h of elevated heating demand is suspected;
+    from then on its stale value must not be kept alive on the device."""
     w = external(world, cfg={"temp_sensors": [T, "sensor.t2"]})
     w.states["sensor.t2"] = ["20.0", {}]
     w.reported["sensor.t2"] = w.clock.now_utc() - timedelta(hours=3)
-    assert sum(await count(w, 10)) == 0
+    sent = await count(w, 36)
+    assert sum(sent[:20]) >= 1, "trusted while the silent-demand period is shorter than 2 h"
+    assert sum(sent[27:]) == 0, "suspected after 2 h of demand: no more repetition"
 
 
 async def test_failed_command_is_repeated_and_does_not_count(world):

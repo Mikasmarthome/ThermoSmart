@@ -252,3 +252,36 @@ async def test_summer_mode_still_wins_while_the_reference_goes_silent(hass, free
     assert c.data["zone"]["room_reference_state"] == "stale"
     assert trv._attr_target_temperature == summer_setpoint
     await _unload_all(hass, trv)
+
+
+async def _steady_zone(hass, comfort, room):
+    (trv,) = await add_trvs(hass, "trv_s")
+    trv._attr_current_temperature = room + 1.5
+    trv.async_write_ha_state()
+    entry = zone_entry(hass, "s", comfort_temp=comfort, night_temp=comfort, schedule_enabled=False)
+    await setup_entry(hass, entry)
+    set_sensor(hass, "temp_s", room)
+    await call(hass, "switch", "turn_on", entity_id(hass, "switch", f"{entry.entry_id}_active_control"))
+    c = coordinator_of(hass, entry)
+    c.set_mode("comfort")
+    await c.async_refresh()
+    await hass.async_block_till_done()
+    return trv, entry, c
+
+
+@pytest.mark.parametrize("comfort, room", [(21.0, 21.0), (18.0, 19.5)])
+async def test_steady_change_only_sensor_is_trusted_for_24h(hass, freezer, comfort, room):
+    """Owner report (v1.3.4 / beta 80b5873): a healthy Zigbee2MQTT/ZHA sensor at a steady
+    temperature writes no new state, so last_reported does not move. Holding at (or above) the
+    target is no evidence of a failure: no suspicion, no notification, the sensor keeps driving
+    the zone and keeps being supplied to devices for 24 h."""
+    created, _ = _record(hass)
+    trv, entry, c = await _steady_zone(hass, comfort, room)
+    await _run(hass, freezer, c, 24 * 60)            # no state write at all: the value never changes
+    zone = c.data["zone"]
+    assert zone["room_reference_state"] == "fresh"
+    assert zone["room_reference_available"] is True
+    assert zone["current_temp"] == pytest.approx(room, abs=0.05)
+    assert c._room_sensors_fresh(c.zone_cfg) is True, "external supply is not withdrawn"
+    assert created == [], "a steady room is not a silent sensor"
+    await _unload_all(hass, trv)

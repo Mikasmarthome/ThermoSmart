@@ -38,7 +38,6 @@ from .const import (
     ROOM_SENSOR_COOLING_MIN_GAP_C,
     ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS,
     ROOM_SENSOR_IDLE_DUTY_PCT,
-    ROOM_SENSOR_SATURATED_DUTY_PCT,
     ROOM_SENSOR_UNCAPPED_SETPOINT_C,
     PRESENCE_UNKNOWN_RETENTION_SECONDS,
     DEFAULT_SCAN_INTERVAL,
@@ -1526,10 +1525,9 @@ class ThermoSmartCoordinator(
                 self._silence_ref_duty = recommendation["tpi_duty_cycle"]
                 self._silence_ref_outdoor = weather_data.get("temperature")
                 _sp = recommendation.get("trv_setpoint")
-                self._silence_ref_uncapped = (bool(has_valve) or (
+                self._silence_ref_uncapped = bool(has_valve) or (
                     isinstance(_sp, (int, float)) and target is not None
-                    and _sp >= target + ROOM_SENSOR_UNCAPPED_SETPOINT_C)) and (
-                    (self._silence_ref_duty or 0.0) < ROOM_SENSOR_SATURATED_DUTY_PCT)
+                    and _sp >= target + ROOM_SENSOR_UNCAPPED_SETPOINT_C)
                 # Enrich tpi_coef_diag with duty-level trace for transition audit.
                 # duty_candidate: duty that would result from using candidate coef_int directly.
                 # duty_previous: duty from the previous cycle (for delta/stability verification).

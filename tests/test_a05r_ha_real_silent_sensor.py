@@ -235,8 +235,15 @@ async def test_open_window_still_wins_while_the_reference_goes_silent(hass, free
     window_setpoint = trv._attr_target_temperature
     assert window_setpoint < 21.0
     await _run(hass, freezer, c, 4 * 60)
-    assert c.data["zone"]["room_reference_state"] == "stale"
+    # No heating target while the window is open: report silence is expected, nothing is suspected.
+    assert c.data["zone"]["room_reference_state"] == "fresh"
     assert trv._attr_target_temperature == window_setpoint, "an open window is not overridden by the fallback"
+    # Window closes: elevated demand resumes on the silent 19 degC; 2 h later it is suspected and
+    # the hard heating it sustained is withdrawn.
+    hass.states.async_set("binary_sensor.win", "off")
+    await _run(hass, freezer, c, LIMIT // 60 + 15)
+    assert c.data["zone"]["room_reference_state"] == "stale"
+    assert trv._attr_target_temperature == 21.0
     await _unload_all(hass, trv)
 
 

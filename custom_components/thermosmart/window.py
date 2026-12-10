@@ -37,6 +37,17 @@ class WindowMixin:
         for ws_id in cfg.get("window_sensors", []):
             if not ws_id:
                 continue
+            # PBH3 (R6/Audit04): a sensor first evaluated while Home Assistant itself is
+            # still starting has just been initialised (unavailable/unknown -> state), so
+            # its fresh last_changed is NOT the time a real window closed. Decided before
+            # the missing-entity skip so a contact created only later is covered too.
+            # Never reconstruct a close delay for such a sensor.
+            _first_check = ws_id not in self._window_first_checked
+            if _first_check:
+                self._window_first_checked.add(ws_id)
+                if getattr(self.hass, "state", None) in (CoreState.not_running, CoreState.starting):
+                    self._window_startup_initialised.add(ws_id)
+
             ws = self.hass.states.get(ws_id)
             if ws is None:
                 continue
@@ -51,16 +62,6 @@ class WindowMixin:
             last_changed = getattr(ws, "last_changed", None)
             if not isinstance(last_changed, datetime):
                 last_changed = None
-
-            # PBH3 (R6/Audit04): a sensor first evaluated while Home Assistant itself is
-            # still starting has just been initialised (unavailable/unknown -> state), so
-            # its fresh last_changed is NOT the time a real window closed. Remember that
-            # and never reconstruct a close delay from it.
-            _first_check = ws_id not in self._window_first_checked
-            if _first_check:
-                self._window_first_checked.add(ws_id)
-                if getattr(self.hass, "state", None) in (CoreState.not_running, CoreState.starting):
-                    self._window_startup_initialised.add(ws_id)
 
             if ws.state == "on":
                 if ws_id not in self._window_open_at:
@@ -79,6 +80,7 @@ class WindowMixin:
                     ws_id not in self._window_close_at
                     and ws_id not in self._window_seen
                     and ws_id not in self._window_startup_initialised
+                    and ws.state == "off"  # unavailable/unknown is no close
                     and last_changed is not None
                     and now - last_changed < close_delay
                 ):

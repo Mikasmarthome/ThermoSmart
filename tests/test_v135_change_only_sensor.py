@@ -22,6 +22,8 @@ import pytest
 from custom_components.thermosmart.const import (
     HEATING_MODE_COMFORT,
     ROOM_SENSOR_DEMAND_MARGIN_C,
+    ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS,
+    ROOM_SENSOR_HOLD_NOTICE_DELAY_SECONDS,
     ROOM_SENSOR_MAX_REPORT_AGE_SECONDS,
 )
 from custom_components.thermosmart.learning.clock import FakeClock
@@ -39,6 +41,8 @@ def _arun(coro):
 T, T2, TRV, VALVE = "sensor.room", "sensor.room2", "climate.trv", "number.trv_valve"
 STEP = 300
 LIMIT_H = ROOM_SENSOR_MAX_REPORT_AGE_SECONDS / 3600
+HOLD_H = ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS / 3600
+NOTICE_H = ROOM_SENSOR_HOLD_NOTICE_DELAY_SECONDS / 3600
 
 
 class Sensor:
@@ -151,7 +155,6 @@ class TestHealthyChangeOnly:
     @pytest.mark.parametrize("room, target", [
         (20.5, 20.5),                              # holding exactly at target
         (19.0, 18.0),                              # basement warmer than its target
-        (20.3, 20.5),                              # inside the 0.3 degC margin   # inside the margin
         (21.0, 20.5),                              # external gains above target
     ])
     @pytest.mark.parametrize("learning", [True, False])
@@ -377,11 +380,11 @@ class TestReload:
 
 
 class TestMarginBoundary:
-    """Pins the 0.3 degC margin with literal values (strict: exactly 0.3 below is holding)."""
+    """Pins the 0.3 degC margin with literal values (strict: exactly 0.3 below is the hold tier)."""
 
-    def test_exactly_margin_below_is_holding(self):
+    def test_exactly_margin_below_uses_the_longer_hold_limit(self):
         c, log = run(4, lambda h: 20.2, lambda h: 20.5)
-        assert first_suspect(log) is None
+        assert first_suspect(log) == pytest.approx(HOLD_H + 1 / 12, abs=1 / 12 + 1e-9)
 
     def test_beyond_margin_is_demand(self):
         c, log = run(4, lambda h: 20.1, lambda h: 20.5)
@@ -389,3 +392,68 @@ class TestMarginBoundary:
 
     def test_margin_constant(self):
         assert ROOM_SENSOR_DEMAND_MARGIN_C == 0.3
+
+
+class TestHoldTier:
+    """Audit 06 D1: a reading inside the 0.3 degC margin still makes control heat. Silence there is
+    checked with the longer hold limit; the bounded fallback follows, the notice waits."""
+
+    def test_limits(self):
+        assert HOLD_H == 3.0 and NOTICE_H == 1.0 and HOLD_H > LIMIT_H
+
+    def test_flat_inside_margin_is_trusted_until_the_hold_limit(self):
+        c, log = run(5, lambda h: 20.8, lambda h: 21.0)
+        fs = first_suspect(log)
+        assert fs == pytest.approx(HOLD_H + 1 / 12, abs=1 / 12 + 1e-9)
+        assert all(e["available"] and e["current"] == 20.8 for e in log if e["h"] < fs)
+        assert all(not e["available"] and e["current"] != 20.8 for e in log if e["h"] >= fs)
+
+    def test_notice_waits_for_the_notice_delay(self):
+        c, log = run(HOLD_H + NOTICE_H - 0.25, lambda h: 20.8, lambda h: 21.0)
+        assert first_suspect(log) is not None and not notified(c)
+        c, log = run(HOLD_H + NOTICE_H + 0.25, lambda h: 20.8, lambda h: 21.0)
+        assert notified(c)
+
+    def test_healthy_sensor_reports_the_moving_room_and_clears_quietly(self):
+        room = lambda h: 20.8 if h < HOLD_H + 0.5 else 20.7
+        c, log = run(HOLD_H + 2.0, room, lambda h: 21.0)
+        assert first_suspect(log) is not None and not notified(c)
+        assert all(e["available"] and e["state"] == "fresh" for e in log if e["h"] >= HOLD_H + 0.6)
+
+    def test_dead_inside_margin_overheating_case_is_bounded(self):
+        c, log = run(10, lambda h: 20.8 + 0.4 * h, lambda h: 21.0, dead_at=0.0)
+        fs = first_suspect(log)
+        assert fs == pytest.approx(HOLD_H + 1 / 12, abs=1 / 12 + 1e-9) and notified(c)
+        assert all(not e["available"] for e in log if e["h"] >= fs)
+
+    def test_material_deficit_keeps_two_hours_and_immediate_notice(self):
+        c, log = run(2.5, lambda h: 20.0, lambda h: 21.0)
+        assert first_suspect(log) == pytest.approx(LIMIT_H + 1 / 12, abs=1 / 12 + 1e-9) and notified(c)
+
+    def test_at_or_above_target_never_counts(self):
+        for room in (21.0, 21.2):
+            c, log = run(24, lambda h, r=room: r, lambda h: 21.0)
+            assert first_suspect(log) is None and not notified(c)
+
+    def test_hold_clock_resets_when_the_deficit_ends(self):
+        c, log = run(24, lambda h: 20.8, lambda h: 21.0 if (h % 4) < 2.5 else 20.5)
+        assert first_suspect(log) is None
+
+    @pytest.mark.parametrize("learning", [True, False])
+    def test_learning_state_does_not_change_the_rule(self, learning):
+        c, log = run(5, lambda h: 20.8, lambda h: 21.0, coord=_coord(learning=learning))
+        assert first_suspect(log) == pytest.approx(HOLD_H + 1 / 12, abs=1 / 12 + 1e-9)
+
+
+class TestSummerIsNoDemand:
+    def test_summer_reading_below_comfort_is_never_suspected(self):
+        c = _coord()
+        c._is_summer = True
+        c._summer_override = True                # summer mode set by the user (outdoor stays 5 degC)
+        c, log = run(12, lambda h: 19.5, lambda h: 21.0, coord=c, full_cycle=True)
+        assert first_suspect(log) is None and not notified(c)
+        assert c._silence_ref_target is None
+
+    def test_winter_same_reading_is_suspected(self):
+        c, log = run(4, lambda h: 19.5, lambda h: 21.0, full_cycle=True)
+        assert first_suspect(log) is not None

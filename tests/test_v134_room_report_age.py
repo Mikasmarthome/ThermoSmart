@@ -24,6 +24,10 @@ T, T2, TRV, EXT, SEL = "sensor.t", "sensor.t2", "climate.trv", "number.ext", "se
 def _coord(**cfg):
     c = make_coordinator({"temp_sensors": [T], "climate_entities": [TRV], **cfg}, clock=FakeClock(NOW))
     c.hass.async_create_task = lambda coro: coro.close() if hasattr(coro, "close") else None
+    # v1.3.5: report silence only counts under ELEVATED heating demand. These tests model a zone
+    # heating towards 21 degC: a 19 degC reading is elevated demand, 22 degC is not.
+    c._silence_ref_target = 21.0
+    c._silence_ref_known = True
     return c
 
 
@@ -39,6 +43,12 @@ def _sensor(value="19.0", reported_ago=0, changed_ago=0, updated_ago=None, unit=
 
 def _states(c, table):
     c.hass.states.get = lambda eid: table.get(eid)
+    # The demand is taken to have run continuously since each sensor's last report (the
+    # situation the v1.3.4 rule was written for), so the 2 h clock started at that report.
+    for eid, st in table.items():
+        token = c._report_token(st)
+        if token is not None and c._sensor_silence.get(eid, {}).get("token") != token:
+            c._sensor_silence[eid] = {"token": token, "since": token, "suspect": False}
 
 
 def _read(c, *sensors):

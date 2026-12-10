@@ -204,6 +204,10 @@ PLATFORMS = ["climate", "sensor", "switch", "select"]
 # reporting interval of battery sensors (about 1 h) so a healthy, slowly reporting sensor is not
 # mistaken for a dead one; the fallback is the thermostat's own temperature.
 ROOM_SENSOR_MAX_REPORT_AGE_SECONDS = 7200
+# v1.3.5: report silence only counts while the room reading is more than this far below the
+# heating target (elevated demand). Within it the zone is holding, and a change-only sensor
+# (MQTT/Zigbee2MQTT, ZHA) legitimately stays silent at a steady temperature.
+ROOM_SENSOR_DEMAND_MARGIN_C = 0.3
 
 # Icons
 ICON_ZONE = "mdi:home-thermometer"

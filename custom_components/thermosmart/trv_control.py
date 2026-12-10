@@ -1040,7 +1040,7 @@ class TRVControlMixin:
         sensors_available = any(
             (st := self.hass.states.get(sid)) is not None
             and st.state not in ("unavailable", "unknown", "None")
-            and not self._report_is_stale(st)       # available but silent: not a usable reference
+            and not self._report_is_stale(st, sid)  # suspected silent: not a usable reference
             for sid in temp_sensors
         )
 

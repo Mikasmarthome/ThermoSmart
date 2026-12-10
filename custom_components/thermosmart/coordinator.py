@@ -751,9 +751,11 @@ class ThermoSmartCoordinator(
             def _handle_state_change(event) -> None:
                 old = event.data.get("old_state")
                 new = event.data.get("new_state")
+                entity_id = event.data["entity_id"]
+                if old is None and new is not None and entity_id in window_sensors:
+                    self._window_seen.add(entity_id)  # entity creation is not a close
                 if old is None or new is None or old.state == new.state:
                     return
-                entity_id = event.data["entity_id"]
                 now = self._now_local()
 
                 if entity_id in window_sensors:

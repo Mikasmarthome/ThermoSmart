@@ -34,6 +34,8 @@ from .const import (
     DOMAIN,
     ROOM_SENSOR_MAX_REPORT_AGE_SECONDS,
     ROOM_SENSOR_DEMAND_MARGIN_C,
+    ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS,
+    ROOM_SENSOR_HOLD_NOTICE_DELAY_SECONDS,
     PRESENCE_UNKNOWN_RETENTION_SECONDS,
     DEFAULT_SCAN_INTERVAL,
     CONF_PRESENCE_PERSONS,
@@ -760,60 +762,44 @@ class ThermoSmartCoordinator(
 
                 if entity_id in window_sensors:
                     self._window_seen.add(entity_id)
+                    open_delay_td = timedelta(minutes=cfg.get("window_open_delay", 5))
+                    close_delay_td = timedelta(minutes=cfg.get("window_close_delay", 2))
+
+                    def _refresh_in(delay_td, _eid=entity_id):
+                        @callback
+                        def _expired(_now):
+                            self._window_delay_cancel.pop(_eid, None)
+                            self._request_event_refresh()
+
+                        self._window_delay_cancel[_eid] = async_call_later(
+                            self.hass, max(0.0, delay_td.total_seconds()), _expired)
+
                     if new.state == "on":
-                        self._window_open_at[entity_id] = now
                         # Cancel any pending timer (leftover close-delay or open-delay)
                         _cancel = self._window_delay_cancel.pop(entity_id, None)
                         if _cancel is not None:
                             _cancel()
-                        self._window_close_at.pop(entity_id, None)
+                        self._window_mark_open(entity_id, now)
                         current = self._read_avg_sensor(cfg.get("temp_sensors", []), is_temperature=True)
                         if current is not None:
                             self._window_open_temp[entity_id] = current
-                        # Schedule a coordinator refresh exactly when the open delay expires
-                        # so window-open mode activates at the configured time, not at the
-                        # next regular 5-minute coordinator cycle.
-                        open_delay_secs = cfg.get("window_open_delay", 5) * 60
-
-                        @callback
-                        def _open_delay_expired(_now, _eid=entity_id):
-                            self._window_delay_cancel.pop(_eid, None)
-                            self._request_event_refresh()
-
-                        self._window_delay_cancel[entity_id] = async_call_later(
-                            self.hass, open_delay_secs, _open_delay_expired
-                        )
-                    else:
+                        # Refresh exactly when the open delay expires so window-open mode activates
+                        # at the configured time, not at the next regular coordinator cycle.
+                        _refresh_in(open_delay_td - (now - self._window_open_at[entity_id]))
+                    elif new.state == "off":
                         # Cancel any pending open-delay timer (sensor closed before delay elapsed)
                         _cancel = self._window_delay_cancel.pop(entity_id, None)
                         if _cancel is not None:
                             _cancel()
-                        if entity_id in self._window_open_at:
-                            opened_at = self._window_open_at[entity_id]
-                            open_delay_td = timedelta(minutes=cfg.get("window_open_delay", 5))
-
-                            # Close-Timer nur setzen wenn open_delay tatsächlich abgelaufen war.
-                            # Schließt das Fenster VOR Ablauf des open_delay, darf weder
-                            # eine Heizpause noch ein close_delay ausgelöst werden.
-                            if (now - opened_at) >= open_delay_td:
-                                self._window_close_at[entity_id] = now
-                                # Schedule refresh when close delay expires so the TRV
-                                # returns to normal at the configured time, not the next cycle.
-                                close_delay_secs = cfg.get("window_close_delay", 2) * 60
-
-                                @callback
-                                def _close_delay_expired(_now, _eid=entity_id):
-                                    self._window_delay_cancel.pop(_eid, None)
-                                    self._request_event_refresh()
-
-                                self._window_delay_cancel[entity_id] = async_call_later(
-                                    self.hass, close_delay_secs, _close_delay_expired
-                                )
-
-                            # LE v1 window-cooling observation was removed; the base
-                            # target now comes from the pure schedule component.
-                            self._window_open_temp.pop(entity_id, None)
-                        self._window_open_at.pop(entity_id, None)
+                        # Shared transition (W2): whoever sees the close first starts the close
+                        # delay; a close the poll already handled keeps its time, only the refresh
+                        # timer for its expiry is (re)armed here.
+                        self._window_mark_closed(entity_id, now, open_delay_td)
+                        closed_at = self._window_close_at.get(entity_id)
+                        if closed_at is not None:
+                            _refresh_in(close_delay_td - (now - closed_at))
+                        self._window_open_temp.pop(entity_id, None)
+                    # unknown/unavailable: no transition, timers and state are kept.
 
                 _LOGGER.info(
                     "ThermoSmart '%s': %s geändert (%s → %s) – Sofort-Update",
@@ -1197,6 +1183,10 @@ class ThermoSmartCoordinator(
                     self._indoor_safety_active = False
 
             recommendation["is_summer"] = effective_summer
+            if effective_summer:
+                # Summer suppresses heating: a flat reading below the comfort target is expected
+                # and is no heating demand for the silence check.
+                self._silence_ref_target = None
 
             # Derive adaptation mode once per cycle from the two user-visible switches.
             # All Learning adaptive reads below are gated on _learning_mode_on (D1: BOTH
@@ -3122,14 +3112,16 @@ class ThermoSmartCoordinator(
         (MQTT/Zigbee2MQTT without force_update, ZHA) do not write an unchanged value, so a healthy
         sensor at a steady temperature looks exactly like a dead one that stays available. Report
         age alone is therefore not evidence of a failure. Silence only counts while the reading
-        drives ELEVATED heating demand: the value is more than ``ROOM_SENSOR_DEMAND_MARGIN_C``
-        below the previous cycle's effective target. Ordinary holding, a room at or above its
-        target, or no heating target (summer, window open, frost/off) never count.
+        makes control heat: it is below the previous cycle's effective target. A room at or above
+        its target, or no heating target (summer, window open, frost/off) never count.
 
-        After ``ROOM_SENSOR_MAX_REPORT_AGE_SECONDS`` of continuous elevated demand without a new
-        report, the sensor is suspected and LATCHED: it stays suspected until it reports again (a
-        new ``last_reported``/``last_updated``), even when the demand ends, so a dead sensor never
-        gets a new trusted heating period at the next target step. Explicit unavailable/unknown or
+        Two limits: ``ROOM_SENSOR_MAX_REPORT_AGE_SECONDS`` while the value is more than
+        ``ROOM_SENSOR_DEMAND_MARGIN_C`` below the target (elevated demand), and the longer
+        ``ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS`` for any smaller deficit (control still adds heat on
+        it, Audit 06 D1b). After either, without a new report, the sensor is suspected and LATCHED:
+        it stays suspected until it reports again (a new ``last_reported``/``last_updated``), even
+        when the demand ends, so a dead sensor never gets a new trusted heating period at the next
+        target step. Explicit unavailable/unknown or
         invalid states remain confirmed outages, handled by the callers. No usable timestamp is not
         proof of silence. The record survives a restart (see ``_async_load_freshness``): a value
         replayed unchanged at start-up is not a new report.
@@ -3156,7 +3148,8 @@ class ThermoSmartCoordinator(
         if rec is None or rec.get("token") != token:
             # First sight of this sensor, or a NEW report: it is current, any suspicion ends.
             changed = rec is not None and (rec.get("since") is not None or rec.get("suspect"))
-            rec = {"token": token, "value": value, "since": None, "suspect": False}
+            rec = {"token": token, "value": value, "since": None, "since_hold": None,
+                   "suspect": False}
             self._sensor_silence[key] = rec
             if changed:
                 self._freshness_dirty()
@@ -3167,25 +3160,37 @@ class ThermoSmartCoordinator(
             # not "no demand" - keep a restored demand period instead of resetting it.
             return False
         ref = self._silence_ref_target
-        demanding = (ref is not None and value is not None
-                     and value < ref - ROOM_SENSOR_DEMAND_MARGIN_C)
-        if not demanding:
-            if rec["since"] is not None:
-                rec["since"] = None            # holding / no demand: silence is expected
-                self._freshness_dirty()
-            return False
+        known = ref is not None and value is not None
         now = self._clock.now_utc()
-        if rec["since"] is None:
-            rec["since"] = now
+        dirty = False
+        tiers = (("since", ROOM_SENSOR_MAX_REPORT_AGE_SECONDS, "demand",
+                  known and value < ref - ROOM_SENSOR_DEMAND_MARGIN_C),
+                 ("since_hold", ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS, "hold",
+                  known and value < ref))
+        for field, _limit, _tier, active in tiers:
+            if not active:
+                if rec.get(field) is not None:
+                    rec[field] = None          # no deficit at this tier: silence is expected
+                    dirty = True
+            elif rec.get(field) is None:
+                rec[field] = now
+                dirty = True
+        if dirty:
             self._freshness_dirty()
-        try:
-            age = (now - rec["since"]).total_seconds()
-        except TypeError:
-            return False
-        if age > ROOM_SENSOR_MAX_REPORT_AGE_SECONDS:
-            rec["suspect"] = True
-            self._freshness_dirty()
-            return True
+        for field, limit, tier, active in tiers:
+            since = rec.get(field)
+            if not active or since is None:
+                continue
+            try:
+                age = (now - since).total_seconds()
+            except TypeError:
+                continue
+            if age > limit:
+                rec["suspect"] = True
+                rec["tier"] = tier
+                rec["suspect_at"] = now
+                self._freshness_dirty()
+                return True
         return False
 
     def _sensor_suspected(self, sid: str) -> bool:
@@ -3197,12 +3202,13 @@ class ThermoSmartCoordinator(
     def _freshness_data(self) -> dict:
         out = {}
         for sid, rec in self._sensor_silence.items():
-            if rec.get("since") is None and not rec.get("suspect"):
+            if rec.get("since") is None and rec.get("since_hold") is None \
+                    and not rec.get("suspect"):
                 continue                       # nothing to carry over
-            since = rec.get("since")
-            out[sid] = {"value": rec.get("value"),
-                        "since": since.isoformat() if isinstance(since, datetime) else None,
-                        "suspect": bool(rec.get("suspect"))}
+            iso = {f: (rec[f].isoformat() if isinstance(rec.get(f), datetime) else None)
+                   for f in ("since", "since_hold", "suspect_at")}
+            out[sid] = {"value": rec.get("value"), **iso,
+                        "suspect": bool(rec.get("suspect")), "tier": rec.get("tier")}
         return {"sensors": out}
 
     def _freshness_dirty(self) -> None:
@@ -3233,32 +3239,54 @@ class ThermoSmartCoordinator(
         for sid, raw in data["sensors"].items():
             if not isinstance(raw, dict) or sid in self._sensor_silence:
                 continue                       # a reload keeps the live in-memory record
-            since = raw.get("since")
-            try:
-                since = datetime.fromisoformat(since) if isinstance(since, str) else None
-            except ValueError:
-                since = None
+            stamps = {}
+            for f in ("since", "since_hold", "suspect_at"):
+                try:
+                    stamps[f] = datetime.fromisoformat(raw[f]) if isinstance(raw.get(f), str) else None
+                except ValueError:
+                    stamps[f] = None
             value = raw.get("value")
             self._sensor_silence[sid] = {
                 "token": None, "value": float(value) if isinstance(value, (int, float)) else None,
-                "since": since, "suspect": raw.get("suspect") is True, "restored": True}
+                **stamps, "suspect": raw.get("suspect") is True,
+                "tier": raw.get("tier") if raw.get("tier") in ("demand", "hold") else None,
+                "restored": True}
+
+    def _stale_notice_due(self) -> bool:
+        """A suspicion from the holding tier is only announced once it has lasted a while: the
+        fallback itself moves the room, so a healthy sensor reports and clears it quietly first."""
+        now = self._clock.now_utc()
+        waiting = False
+        for rec in self._sensor_silence.values():
+            if not rec.get("suspect"):
+                continue
+            at = rec.get("suspect_at")
+            if rec.get("tier") != "hold" or not isinstance(at, datetime):
+                return True
+            try:
+                if (now - at).total_seconds() >= ROOM_SENSOR_HOLD_NOTICE_DELAY_SECONDS:
+                    return True
+            except TypeError:
+                return True
+            waiting = True
+        return not waiting
 
     def _room_stale_notice(self, state: str) -> None:
         """One persistent notification per episode of a room reference that has gone silent."""
         notification_id = f"thermosmart_room_sensor_silent_{self.zone_id}"
-        if state == "stale" and not self._room_stale_notified:
+        if state == "stale" and not self._room_stale_notified and self._stale_notice_due():
             self._room_stale_notified = True
             _LOGGER.warning(
                 "ThermoSmart '%s': the room temperature sensor is available but has not reported a "
-                "new value for over %d minutes while the room was below its target and being heated. "
-                "It is suspected silent (not confirmed failed); its last value is not used and the "
-                "zone regulates on the thermostat's own temperature until it reports again.",
+                "new value for at least %d minutes while the room was below its target and being "
+                "heated. It is suspected silent (not confirmed failed); its last value is not used and "
+                "the zone regulates on the thermostat's own temperature until it reports again.",
                 self.zone_name, ROOM_SENSOR_MAX_REPORT_AGE_SECONDS // 60)
             self.hass.async_create_task(self.hass.services.async_call(
                 "persistent_notification", "create",
                 {"title": f"ThermoSmart: room sensor suspected silent - {self.zone_name}",
                  "message": (f"**{self.zone_name}**: the room temperature sensor is still available, "
-                             f"but its value has not changed for more than "
+                             f"but its value has not changed for at least "
                              f"{ROOM_SENSOR_MAX_REPORT_AGE_SECONDS // 60} minutes while the room was "
                              f"below its target and ThermoSmart was heating. The sensor may have "
                              f"stopped reporting (empty battery or lost connection), or the room is not "

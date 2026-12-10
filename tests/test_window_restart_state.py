@@ -318,5 +318,130 @@ class TestMultipleContacts:
         z.set(W1, "off", z.ago(seconds=10))
         z.set(W2, "on", z.ago(hours=2))
         assert z.open() is True
-        z.set(W2, "off", z.now)                          # unobserved change of a startup-initialised contact
+        z.set(W2, "off", z.now)                          # genuine close seen by the poll first (W2)
+        assert z.open() is True                          # configured close delay
+        z.advance(minutes=2, seconds=1)
+        assert z.open() is False
+
+
+# ───────────────────────── W2: shared close transition ─────────────────────────
+
+class TestW2SharedTransition:
+    """A genuine open -> closed transition starts the configured close delay exactly once, whether
+    the poll or the event listener sees it first; duplicates never extend it."""
+
+    def _open_confirmed(self, close_delay=2):
+        z = _Zone(CoreState.running, close_delay=close_delay)
+        z.set(W1, "off", z.ago(days=1))
+        z.listener()
+        z.event(W1, "off", "on")
+        z.advance(minutes=5)
+        assert z.open() is True
+        z.advance(minutes=1)
+        return z
+
+    def _close_state_only(self, z):
+        z.set(W1, "off")                                 # state machine updated, listener not yet run
+
+    def _fire_close_event(self, z):
+        e = MagicMock()
+        e.data = {"entity_id": W1, "old_state": MagicMock(state="on"), "new_state": z.states[W1]}
+        z._cb(e)
+
+    def test_poll_first_then_listener_starts_the_delay_once(self):
+        z = self._open_confirmed()
+        self._close_state_only(z)
+        assert z.open() is True                          # poll saw the close first: delay runs
+        closed_at = z.c._window_close_at[W1]
+        z.advance(seconds=30)
+        self._fire_close_event(z)                        # listener arrives late
+        assert z.c._window_close_at[W1] == closed_at     # not restarted, not extended
+        z.advance(minutes=1, seconds=29)
+        assert z.open() is True
+        z.advance(seconds=2)
+        assert z.open() is False
+
+    def test_listener_first_then_poll(self):
+        z = self._open_confirmed()
+        z.event(W1, "on", "off")
+        closed_at = z.c._window_close_at[W1]
+        assert z.open() is True
+        assert z.open() is True                          # repeated polls: same delay
+        assert z.c._window_close_at[W1] == closed_at
+        z.advance(minutes=2, seconds=1)
+        assert z.open() is False
+
+    def test_duplicate_observations_do_not_extend_the_delay(self):
+        z = self._open_confirmed()
+        self._close_state_only(z)
+        assert z.open() is True
+        closed_at = z.c._window_close_at[W1]
+        for _ in range(3):
+            z.advance(seconds=20)
+            self._fire_close_event(z)
+            assert z.open() is True
+        assert z.c._window_close_at[W1] == closed_at
+        z.advance(minutes=1, seconds=1)
+        assert z.open() is False
+
+    def test_reopening_cancels_the_close_delay_on_either_path(self):
+        for poll_first in (True, False):
+            z = self._open_confirmed()
+            z.event(W1, "on", "off")
+            z.advance(seconds=30)
+            if poll_first:
+                z.set(W1, "on")                          # poll sees the reopening first
+                assert z.open() is False                 # new opening: open delay again
+                assert W1 not in z.c._window_close_at
+            else:
+                z.event(W1, "off", "on")
+                assert W1 not in z.c._window_close_at and z.open() is False
+            z.advance(minutes=5)
+            assert z.open() is True
+
+    def test_short_airing_starts_no_close_delay_on_either_path(self):
+        for poll_first in (True, False):
+            z = _Zone(CoreState.running)
+            z.set(W1, "off", z.ago(days=1))
+            z.listener()
+            z.event(W1, "off", "on")
+            z.advance(minutes=2)
+            if poll_first:
+                self._close_state_only(z)
+                assert z.open() is False
+                self._fire_close_event(z)
+            else:
+                z.event(W1, "on", "off")
+            assert z.open() is False and W1 not in z.c._window_close_at
+
+    def test_unavailable_while_open_is_no_closing_event(self):
+        z = self._open_confirmed()
+        z.event(W1, "on", "unavailable")
+        assert z.open() is True                          # last reliable state: still open
+        assert W1 not in z.c._window_close_at
+        z.advance(minutes=30)
+        assert z.open() is True
+        z.event(W1, "unavailable", "off")                # the real close
+        assert z.open() is True
+        z.advance(minutes=2, seconds=1)
+        assert z.open() is False
+
+    def test_unknown_during_close_delay_neither_extends_nor_cancels_it(self):
+        z = self._open_confirmed()
+        z.event(W1, "on", "off")
+        closed_at = z.c._window_close_at[W1]
+        z.advance(seconds=30)
+        z.event(W1, "off", "unknown")
+        assert z.open() is True and z.c._window_close_at[W1] == closed_at
+        z.advance(minutes=1, seconds=31)
+        assert z.open() is False
+
+    def test_long_close_delay_poll_first(self):
+        z = self._open_confirmed(close_delay=20)
+        self._close_state_only(z)
+        assert z.open() is True
+        self._fire_close_event(z)
+        z.advance(minutes=19, seconds=59)
+        assert z.open() is True
+        z.advance(seconds=2)
         assert z.open() is False

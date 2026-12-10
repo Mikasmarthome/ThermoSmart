@@ -78,6 +78,13 @@ ROOM_SENSOR_MAX_REPORT_AGE_SECONDS = EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS
 # target (elevated demand). Within it the zone is holding, and a change-only sensor
 # (MQTT/Zigbee2MQTT, ZHA) legitimately stays silent at a steady temperature.
 ROOM_SENSOR_DEMAND_MARGIN_C = 0.3
+# Within that margin control still heats on any deficit. A reading that stays below the target
+# while heat is requested is therefore silent-checked too, with a longer limit (Audit 06 D1b: a
+# value frozen 0.2 K below target drove the room to 26 C). Reaching it only switches the zone to
+# the bounded fallback (thermostat's own temperature); a healthy sensor then reports the moving
+# room and the suspicion ends on its own, so the notice for this tier waits a little longer.
+ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS = 3 * 3600
+ROOM_SENSOR_HOLD_NOTICE_DELAY_SECONDS = 3600
 
 # How long the last confirmed presence decision is kept while no configured person has a usable state
 # (unknown, unavailable or missing). Longer than the largest configurable arrival/departure delay (60 min),

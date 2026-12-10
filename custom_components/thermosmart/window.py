@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 
+from homeassistant.core import CoreState
+
 from .const import (
     WINDOW_SLOPE_EMA_ALPHA,
     WINDOW_SLOPE_MIN_POINTS,
@@ -35,6 +37,13 @@ class WindowMixin:
         for ws_id in cfg.get("window_sensors", []):
             if not ws_id:
                 continue
+            # A contact first seen while HA is still starting (or not yet existing then)
+            # was just initialised: its fresh last_changed is not a real window close.
+            if ws_id not in self._window_first_checked:
+                self._window_first_checked.add(ws_id)
+                if getattr(self.hass, "state", None) in (CoreState.not_running, CoreState.starting):
+                    self._window_startup_initialised.add(ws_id)
+
             ws = self.hass.states.get(ws_id)
             if ws is None:
                 continue
@@ -66,6 +75,8 @@ class WindowMixin:
                 if (
                     ws_id not in self._window_close_at
                     and ws_id not in self._window_seen
+                    and ws_id not in self._window_startup_initialised
+                    and ws.state == "off"  # unavailable/unknown is no close
                     and last_changed is not None
                     and now - last_changed < close_delay
                 ):

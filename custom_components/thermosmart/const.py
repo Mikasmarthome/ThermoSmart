@@ -74,6 +74,10 @@ EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS = 7200
 # usual maximum reporting interval of battery sensors (about 1 h) with margin, and capping at the
 # target on expiry is safe for sensors that legitimately report less often.
 ROOM_SENSOR_MAX_REPORT_AGE_SECONDS = EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS
+# Report silence only counts while the room reading is more than this far below the heating
+# target (elevated demand). Within it the zone is holding, and a change-only sensor
+# (MQTT/Zigbee2MQTT, ZHA) legitimately stays silent at a steady temperature.
+ROOM_SENSOR_DEMAND_MARGIN_C = 0.3
 
 # How long the last confirmed presence decision is kept while no configured person has a usable state
 # (unknown, unavailable or missing). Longer than the largest configurable arrival/departure delay (60 min),

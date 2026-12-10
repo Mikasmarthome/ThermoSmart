@@ -39,7 +39,6 @@ from .const import (
     CONF_QUIRK_ENTITIES,
     CONF_WINDOW_OPEN_TEMP,
     EXTERNAL_TEMP_CHANGE_C,
-    EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS,
     EXTERNAL_TEMP_RETRY_SECONDS,
     WINDOW_OPEN_SETPOINT,
     TPI_VALVE_BUMP_PCT,
@@ -1342,11 +1341,13 @@ class TRVControlMixin:
         return recommendation.get("room_reference_state") == "stale"             or (recommendation.get("sensor_outage") or {}).get("reference_usable") is False
 
     def _room_sensors_fresh(self, cfg: dict, any_sensor: bool = False) -> bool:
-        """True when every room sensor in use has reported recently (``any_sensor``: one is enough).
+        """True when every room sensor in use is usable (``any_sensor``: one is enough).
 
-        A repeated value must not keep a dead sensor alive on the device. ``last_reported`` also
-        moves when a sensor repeats an unchanged value; a missing timestamp is not fresh."""
-        limit = timedelta(seconds=EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS)
+        Usable = a numeric state with a report timestamp that is not in the future, and NOT
+        suspected silent by the shared classifier (``_report_is_stale``). A change-only sensor at a
+        steady temperature does not write and stays usable; one that has stayed silent through
+        2 h of elevated heating demand is suspected and is not supplied to a device. A missing
+        timestamp is not usable here (device supply stays conservative)."""
         now, fresh = self._clock.now_utc(), False
         for entity_id in cfg.get("temp_sensors", []):
             state = self.hass.states.get(entity_id) if entity_id else None
@@ -1354,10 +1355,10 @@ class TRVControlMixin:
                 continue
             reported = getattr(state, "last_reported", None) or getattr(state, "last_updated", None)
             try:
-                current = timedelta(minutes=-5) <= now - reported <= limit
+                current = now - reported >= timedelta(minutes=-5)
             except TypeError:
                 current = False
-            if not current:
+            if not current or self._sensor_suspected(entity_id):
                 if any_sensor:
                     continue
                 return False

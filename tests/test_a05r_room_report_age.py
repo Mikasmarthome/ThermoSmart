@@ -19,7 +19,12 @@ T = "sensor.test_temp"
 
 
 def _coord(**cfg):
-    return make_coordinator({"temp_sensors": [T], **cfg}, clock=FakeClock(NOW))
+    c = make_coordinator({"temp_sensors": [T], **cfg}, clock=FakeClock(NOW))
+    # Report silence only counts under ELEVATED heating demand. These tests model a zone heating
+    # towards 21 degC: a 19 degC reading is elevated demand, 22 degC is not.
+    c._silence_ref_target = 21.0
+    c._silence_ref_known = True
+    return c
 
 
 def _sensor(value="19.0", reported_ago=0, changed_ago=0, updated_ago=None):
@@ -42,6 +47,17 @@ def _read(c, *states):
 
 
 def _lookup(c, table):
+    # The demand is taken to have run continuously since each sensor's last report (the situation
+    # the report-age rule was written for), so the 2 h clock started at that report.
+    for eid, st in table.items():
+        token = c._report_token(st)
+        if token is not None and (c._sensor_silence.get(eid) or {}).get("token") != token:
+            try:
+                value = float(st.state)
+            except (TypeError, ValueError):
+                value = None
+            c._sensor_silence[eid] = {"token": token, "value": value, "since": token,
+                                      "suspect": False}
     return lambda eid: table.get(eid)
 
 

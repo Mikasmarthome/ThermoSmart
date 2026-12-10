@@ -487,12 +487,22 @@ class TestExpectedCooling:
 
 class TestRev3:
     def test_setpoint_drive_far_above_target_is_uncapped(self):
-        c, log = run(0.5, lambda h: 19.0, lambda h: 21.0, full_cycle=True)
-        assert log[-1]["trv_setpoint"] >= 22.0 and c._silence_ref_uncapped is True
+        seen = []
+        for room in (20.3, 20.5, 20.7, 20.9):
+            c, log = run(0.5, lambda h, r=room: r, lambda h: 21.0, full_cycle=True)
+            e = log[-1]
+            assert c._silence_ref_uncapped is (e["trv_setpoint"] >= 22.0 and e["duty"] < 95.0)
+            seen.append(c._silence_ref_uncapped)
+        assert any(seen)
         c, log = run(0.5, lambda h: 21.5, lambda h: 21.0, full_cycle=True)
         assert log[-1]["trv_setpoint"] < 22.0 and c._silence_ref_uncapped is False
         c, log = run(0.5, lambda h: 20.9, lambda h: 21.0, full_cycle=True)
         assert c._silence_ref_uncapped is (log[-1]["trv_setpoint"] >= 22.0)
+
+    def test_saturated_drive_is_not_uncapped(self):
+        # Undersized radiator / weak supply: full output, flat reading just below target.
+        c, log = run(0.5, lambda h: 17.0, lambda h: 21.0, full_cycle=True)
+        assert log[-1]["duty"] >= 95.0 and c._silence_ref_uncapped is False
 
     def test_uncapped_drive_inside_the_margin_uses_two_hours(self):
         c = _coord()
@@ -504,7 +514,7 @@ class TestRev3:
     def test_reference_switch_is_not_a_window_opening(self):
         # Frozen 21.0 above the night target; the thermostat reads the real 19.0 room.
         c, log = run(COOL_H + 2, lambda h: 19.0, lambda h: 18.0, full_cycle=True,
-                     trv_temp=lambda h, room: room, dead_at=0.0)
+                     sensor=Sensor(21.0), trv_temp=lambda h, room: room, dead_at=0.0)
         fs = first_suspect(log)
         assert fs is not None
         after = [e for e in log if e["h"] >= fs]

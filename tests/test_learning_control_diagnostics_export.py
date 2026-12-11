@@ -1,4 +1,4 @@
-"""Phase 18 control diagnostics/export tests."""
+"""Control diagnostics/export tests."""
 from __future__ import annotations
 
 import json

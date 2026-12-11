@@ -216,7 +216,7 @@ class TestUpdateDataStructure:
 
 
 # ── TestMaintenanceCancel ─────────────────────────────────────────────────────
-# P1 fix regression: async_cancel_maintenance() must reliably stop an in-flight
+# fix regression: async_cancel_maintenance() must reliably stop an in-flight
 # valve-maintenance task on unload/reload, never leak a task, and never raise.
 
 

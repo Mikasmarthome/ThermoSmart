@@ -1,4 +1,4 @@
-"""Phase S1a Item 3 — Bootstrap authorized_override security proofs.
+"""Bootstrap authorized_override security proofs.
 
 Proves (structural refactor: authorized_override is a direct parameter, not a mutable flag):
 1.  adjust_recommendation_safe() default is authorized_override=False — shadow mode blocks.

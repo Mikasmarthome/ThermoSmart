@@ -1,4 +1,4 @@
-"""Phase 17C: reload/unload behaviour of the shadow controller."""
+"""Reload/unload behaviour of the shadow controller."""
 from __future__ import annotations
 
 import pytest

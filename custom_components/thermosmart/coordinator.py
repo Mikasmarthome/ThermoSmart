@@ -279,7 +279,7 @@ class ThermoSmartCoordinator(
         # and Active Control switches; with Active Control off, it remains
         # shadow-only.
         self._learning_shadow = None
-        # Authoritative live decision record for the last completed cycle (Phase B1).
+        # Authoritative live decision record for the last completed cycle.
         # Built pre-dispatch and completed post-dispatch; consumed by compute_decision_trace_safe().
         self._last_live_decision: object = None
 
@@ -1050,7 +1050,7 @@ class ThermoSmartCoordinator(
             # cooldown, or lifecycle. See _maybe_record_boost_event().
             self._maybe_record_boost_event(recommendation, _boost_result, effective_summer)
 
-            # ── Authoritative Live Decision Record (Phase B1b) ────────────────────
+            # ── Authoritative Live Decision Record ────────────────────
             # Baseline record is always built from coordinator-owned data, regardless of
             # whether Learning is attached.  The shadow optionally enriches with decision_id
             # and onset_delay from Learning predictions.  Neither build nor enrichment may
@@ -1941,7 +1941,7 @@ class ThermoSmartCoordinator(
             weather_offset = self.weather_engine.compute_temperature_offset(weather_data)
 
         # ── Preheat duration: Learning is the sole adaptive source ────────────
-        # Legacy learning engine is NEVER read for preheat; the frozen legacy learning engine store is historical.
+        # The legacy learning engine is NEVER read for preheat; its frozen store is historical.
         # When Learning has no evidence, or Learning Mode is OFF, the deterministic
         # baseline is used. Learning OFF → no adaptive preheat, no onset delay.
         # Onset delay is separate from HeatRate learning (never folded in).

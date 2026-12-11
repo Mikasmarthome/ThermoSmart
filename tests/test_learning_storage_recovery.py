@@ -1,4 +1,4 @@
-"""Phase 3 tests for deterministic raw-segment recovery."""
+"""Tests for deterministic raw-segment recovery."""
 from __future__ import annotations
 
 from datetime import datetime, timezone

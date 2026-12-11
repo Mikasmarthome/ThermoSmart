@@ -123,4 +123,6 @@ def validate_inventory() -> None:
         if e.disposition is Disposition.REPLACE and not e.learning_replacement:
             raise ValueError(f"REPLACE without Learning target: {e.responsibility}")
         if e.disposition is Disposition.REMOVE:
-            raise ValueError(f"no REMOVE permitted in Phase 19A: {e.responsibility}")
+            raise ValueError(
+                f"a legacy responsibility cannot be marked for removal, it must be kept or replaced: {e.responsibility}"
+            )

@@ -1,4 +1,4 @@
-"""P0/P1 Temperature-Unit / HA-Unit-Compatibility fix regression tests.
+"""Temperature-unit / HA-unit compatibility fix regression tests.
 
 Covers:
   - temperature_units.py's to_internal_temperature_c() / from_internal_temperature_c()

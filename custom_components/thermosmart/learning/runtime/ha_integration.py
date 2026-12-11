@@ -1687,7 +1687,7 @@ class LearningShadowController:
         ``authorized_override=True`` is passed by resolve_adaptive_boost_control() to bypass
         the runtime-mode gate and confidence gate; all safety gates remain active.
 
-        Side-effects on ``recommendation`` (Phase B1 provenance tracking):
+        Side-effects on ``recommendation`` ( provenance tracking):
           ``_boost_rejection_reason`` — gate that blocked boost, or None when applied.
           ``_boost_candidate_c``     — raw Learning °C proposal (pre-guard); None = no proposal.
           ``_boost_applied_c``       — °C offset actually written; None when not applied.

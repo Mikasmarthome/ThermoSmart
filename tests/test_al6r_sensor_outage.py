@@ -72,6 +72,18 @@ async def test_unavailable_room_sensor_returns_the_device_to_its_own_sensor(worl
 
 
 @pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("value", ["127.0", "not_a_number"])
+async def test_an_invalid_reading_counts_as_an_outage(world, kind, value):
+    """Numeric but implausible, or not a number: no usable reference, the device goes back."""
+    w = build(world, kind)
+    await settle(w)
+    w.states[T][0] = value
+    for _ in range(3):
+        await step(w)
+    assert source_of(w, kind) == kind[2] and outage(w)["state"] == so.STATE_FALLBACK
+
+
+@pytest.mark.parametrize("kind", KINDS)
 async def test_a_quiet_numeric_sensor_is_no_outage(world, kind):
     """A valid reading that does not change is trusted however long (owner decision 2026-12-11)."""
     w = build(world, kind)

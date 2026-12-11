@@ -950,7 +950,7 @@ class ThermoSmartCoordinator(
                 _sp = recommendation.get("trv_setpoint")
                 self._silence_ref_uncapped = bool(has_valve) or (
                     isinstance(_sp, (int, float)) and target is not None
-                    and _sp >= target + ROOM_SENSOR_UNCAPPED_SETPOINT_C)
+                    and _sp > target + ROOM_SENSOR_UNCAPPED_SETPOINT_C)
                 # Mixed-zone detection: a zone combining setpoint-TRVs and direct-valve-TRVs
                 # cannot safely receive a per-device boost split → boost blocked conservatively.
                 _climate_eids = [e for e in cfg.get("climate_entities", []) if e]

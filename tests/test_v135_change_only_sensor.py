@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -495,7 +495,7 @@ class TestRev3:
         for room in (20.3, 20.5, 20.7, 20.9):
             c, log = run(0.5, lambda h, r=room: r, lambda h: 21.0, full_cycle=True)
             e = log[-1]
-            assert c._silence_ref_uncapped is (e["trv_setpoint"] >= 22.0)
+            assert c._silence_ref_uncapped is (e["trv_setpoint"] > 22.0)
             seen.append(c._silence_ref_uncapped)
         assert any(seen)
         c, log = run(0.5, lambda h: 21.5, lambda h: 21.0, full_cycle=True)
@@ -503,6 +503,16 @@ class TestRev3:
         c, log = run(0.5, lambda h: 20.9, lambda h: 21.0, full_cycle=True)
         assert c._silence_ref_uncapped is (log[-1]["trv_setpoint"] >= 22.0)
 
+
+    def test_setpoint_exactly_one_kelvin_above_target_is_capped(self):
+        # A thermostat capped at target + 1 K cannot overheat the room by more than 1 K.
+        import custom_components.thermosmart.coordinator as co
+        with patch.object(co, "duty_to_setpoint", lambda target, duty, boost: target + 1.0):
+            c, log = run(0.5, lambda h: 20.8, lambda h: 21.0, full_cycle=True)
+        assert log[-1]["trv_setpoint"] == pytest.approx(22.0) and c._silence_ref_uncapped is False
+        with patch.object(co, "duty_to_setpoint", lambda target, duty, boost: target + 1.1):
+            c, log = run(0.5, lambda h: 20.8, lambda h: 21.0, full_cycle=True)
+        assert c._silence_ref_uncapped is True
 
     def test_reference_switch_is_not_a_window_opening(self):
         # Frozen 19.0 while the thermostat reads the real 17.0 room: a -2 K step at the fallback.

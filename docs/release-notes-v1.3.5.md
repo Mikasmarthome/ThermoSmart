@@ -22,7 +22,8 @@ frost protection during such a fault.**
   stays the same.
 * **This is a regression of the v1.3.4 protection.** With v1.3.5 the hazard returns that existed before
   v1.3.4: in a simulated cold room a sensor that stayed available but froze at a cold value kept a
-  thermostat at its 28 °C setpoint cap for 12 hours (overheating). A sensor frozen at or above the target
+  thermostat at its 28 °C setpoint cap for 12 hours (overheating). In a benchmark with a TRV zone at a
+  21 °C target and a frozen cold reading, the room rose to about 26.3-26.6 °C without any notice. A sensor frozen at or above the target
   can keep the room from being heated (under-heating). A thermostat that uses an external temperature input
   keeps regulating on the frozen value too.
 * **Still handled at once:** an unavailable, unknown, missing, non-numeric or physically implausible reading
@@ -45,7 +46,6 @@ frost protection during such a fault.**
 * **Reference-source switch:** switching the room reference between the room sensor and the thermostat's own
   temperature restarts the indoor temperature slope. Before, the jump between the two readings (for example a
   frozen 21 °C replaced by the real 18.8 °C) was read as a window opening and held the window setpoint.
-* **Summer:** with summer mode on, a room above target is no heating demand.
 * **HACS brand images:** `logo.png` is now 256x256 and `logo@2x.png` 512x512 (they were 512 and 1024 px), as
   the Home Assistant brand image rules require. Design, aspect ratio and colours are unchanged. This answers
   the HACS default-repository review of pull request 9081; the Hassfest brand check reports only warnings for
@@ -55,9 +55,9 @@ frost protection during such a fault.**
 
 * The Audit 06 verdict is **FAIL** (freshness finding D1) and the freshness re-check on candidate cdfae21 is
   **FAIL**. Both verdicts stand; they were not re-run to a pass.
-* The simplified sensor-trust design was then validated as an implementation: the regression passed in three
-  environments and the audit found no implementation defects. The acknowledged residual risk is the frozen
-  plausible reading described above; its acceptance is the owner's decision.
+* The simplified sensor-trust design was then validated as an implementation by the regression, mutation and
+  plant tests, which passed in three environments. The acknowledged residual risk is the frozen plausible
+  reading described above; its acceptance is the owner's decision.
 * Final candidate tests: 1188 passed on Python 3.12 / Home Assistant 2024.12, Python 3.13 and Python 3.14 /
   Home Assistant 2026.12.
 

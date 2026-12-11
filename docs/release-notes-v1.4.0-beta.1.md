@@ -2,8 +2,8 @@
 
 **Pre-release (beta).** Baseline: the stable release **v1.3.5** (previous stable: v1.3.4). Everything in the
 v1.3.5 notes (`docs/release-notes-v1.3.5.md` on the stable line) is part of this beta: simplified room sensor
-trust, the window restart and closing-delay corrections, the reference-source-switch correction, the summer
-correction and the HACS brand images. On top of that, this beta changes how the controller regulates and learns,
+trust, the window restart and closing-delay corrections, the reference-source-switch correction and the HACS
+brand images. On top of that, this beta changes how the controller regulates and learns,
 so please read "Check your automations", "What you may notice" and "Frozen room sensors" before updating.
 
 Your existing configuration and learning history are preserved: entity IDs and unique IDs do not change, no
@@ -27,7 +27,8 @@ unattended heating protection matters.
 * The Audit 06 verdict is **FAIL** (freshness finding D1) and the freshness re-check on candidate cdfae21 is
   **FAIL**. Both verdicts stand and were not re-run to a pass.
 * The simplified sensor-trust design (the final design in this beta) was validated as an implementation: the
-  regression passed in three environments and the audit found no implementation defects. Its acknowledged
+  regression passed in three environments, and the independent benchmark check of this beta candidate (14 runs
+  on 25b7cc4) found no implementation defects. Its acknowledged
   residual risk is the frozen plausible reading above; accepting that risk is the owner's decision.
 * Final candidate tests: 2929 passed, 1 skipped on Python 3.12 / Home Assistant 2024.12, Python 3.13 and
   Python 3.14 / Home Assistant 2026.12. Simulated comparisons (adaptive control against the deterministic
@@ -78,7 +79,8 @@ unattended heating protection matters.
 * **Slow rooms are given time.** A learned step is judged only once a slow room can show its effect (at least
   12 windows, about 13 hours), and a smooth step is compared with heat pulses only after the same wait. This
   fixes premature "no effect" verdicts after a room change that locked a mode and caused an undershoot of up to
-  0.67 K in simulation; the worst day after a change is then no worse than the deterministic controller.
+  0.67 K in simulation; in the simulated room-change case (one scenario, one seed) the worst day after a change was then no worse than
+  the deterministic controller.
 * Adaptation and learned application still require Active Control **and** Learning to be on.
 
 ## Active Control, Learning and Observation Mode
@@ -168,7 +170,7 @@ Both switches are needed for anything that learns or applies learned values:
   may keep regulating on the last temperature ThermoSmart sent. No temperature is written and no valve position
   is commanded. A removed zone cannot repeat the attempt.
 
-## Window contacts, reference switch and summer (also in v1.3.5)
+## Window contacts and reference switch (also in v1.3.5)
 
 * **Window restart:** no false "window open" after a Home Assistant restart, reload or late entity creation;
   unavailable or unknown is never a close.
@@ -177,7 +179,6 @@ Both switches are needed for anything that learns or applies learned values:
 * **Reference-source switch:** switching the room reference between the room sensor and the thermostat's own
   temperature restarts the indoor slope, so the jump between the two readings is no longer read as a window
   opening.
-* **Summer:** a room above target is no heating demand.
 
 ## Presets, presence and schedule
 

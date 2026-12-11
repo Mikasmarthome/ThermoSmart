@@ -1,6 +1,6 @@
 # Legacy learning engine (LE v1) removal — release and migration notes
 
-Applies to the next release after 1.3.2. No version bump is part of this change.
+Applies to v1.4.0-beta.1 (the release after v1.3.5). The version bump is a separate release-preparation commit.
 
 ## What changed
 

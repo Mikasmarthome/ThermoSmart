@@ -1,14 +1,37 @@
-# ThermoSmart v1.4.0 beta — release notes (draft, not published)
+# ThermoSmart v1.4.0-beta.1 — release notes
 
-Baseline: the published stable release **v1.3.3** (the v1.3.2 code plus corrected documentation links
-and card 1.1.1). This beta changes how the controller regulates, so please read the sections
-"Check your automations" and "What you may notice" before updating. Entity IDs and unique IDs of existing
-installations do not change and no stored data needs a manual migration. The minimum Home Assistant
-version stays **2024.12.0**.
+**Pre-release (beta).** Baseline: the stable release **v1.3.5** (previous stable: v1.3.4). Everything in the
+v1.3.5 notes (`docs/release-notes-v1.3.5.md` on the stable line) is part of this beta: simplified room sensor
+trust, the window restart and closing-delay corrections, the reference-source-switch correction, the summer
+correction and the HACS brand images. On top of that, this beta changes how the controller regulates and learns,
+so please read "Check your automations", "What you may notice" and "Frozen room sensors" before updating.
+
+Your existing configuration and learning history are preserved: entity IDs and unique IDs do not change, no
+zone has to be recreated and no learning data has to be deleted. The minimum Home Assistant version stays
+**2024.12.0**.
 
 Every performance figure below comes from simulation with simulated devices. **Nothing in this beta has
 been confirmed on real hardware**, and ThermoSmart makes no energy-saving or heating-cost promise: the
 heat figures in the project are proxies, not energy measurements.
+
+## Read this first: frozen room sensors
+
+**A room sensor that silently freezes at a plausible value is not detected. Substantial overheating or
+under-heating may occur in that case, and there is no guaranteed temperature or frost protection during such a
+fault.** v1.3.4 had a 2-hour silence rule that gave partial protection but also raised false alarms; v1.3.5
+and this beta no longer have it (details in "Frozen room sensors" at the end). The beta should not be used where
+unattended heating protection matters.
+
+## Validation status (recorded as it is)
+
+* The Audit 06 verdict is **FAIL** (freshness finding D1) and the freshness re-check on candidate cdfae21 is
+  **FAIL**. Both verdicts stand and were not re-run to a pass.
+* The simplified sensor-trust design (the final design in this beta) was validated as an implementation: the
+  regression passed in three environments and the audit found no implementation defects. Its acknowledged
+  residual risk is the frozen plausible reading above; accepting that risk is the owner's decision.
+* Final candidate tests: 2929 passed, 1 skipped on Python 3.12 / Home Assistant 2024.12, Python 3.13 and
+  Python 3.14 / Home Assistant 2026.12. Simulated comparisons (adaptive control against the deterministic
+  controller, changed-room recovery, upgrade from v1.3.4 and v1.3.5) are recorded in the project evidence.
 
 ## Check your automations and dashboards
 
@@ -38,6 +61,25 @@ heat figures in the project are proxies, not energy measurements.
   the ThermoSmart repository. The card was checked with 64 runtime checks in a Node harness with a minimal DOM stand-in (syntax, element
   registration, every activity state, switches, links, version, translations); it has not been validated in a real
   browser.
+
+## Learning Engine and adaptive learning (summary of this beta)
+
+* **Initial adaptive learning period.** After an update, and for every new zone, adaptive control starts in a
+  baseline phase: the deterministic controller runs and its error, overshoot and command count are measured
+  (at least 12 measurement windows over at least 3 days) before any learned correction is tried. Nothing
+  learned is applied until it has been qualified by measured temperatures, and a value that was not confirmed
+  recently is not applied. Expect the first days after the update to behave like the deterministic controller.
+* **Existing learning history is kept.** Stored episodes and the obsolete adaptation history are preserved, not
+  deleted; legacy parameters are not activated automatically and must requalify. In the upgrade tests
+  (v1.3.4 and v1.3.5 to this beta, with the switches on/on, on/off and off/on) configuration, entity IDs and
+  both switch states came back unchanged.
+* **Observation is truthful.** With Active Control off the beta records no heating episodes and sends no
+  commands (v1.3.4 recorded heating episodes without any heating being commanded).
+* **Slow rooms are given time.** A learned step is judged only once a slow room can show its effect (at least
+  12 windows, about 13 hours), and a smooth step is compared with heat pulses only after the same wait. This
+  fixes premature "no effect" verdicts after a room change that locked a mode and caused an undershoot of up to
+  0.67 K in simulation; the worst day after a change is then no worse than the deterministic controller.
+* Adaptation and learned application still require Active Control **and** Learning to be on.
 
 ## Active Control, Learning and Observation Mode
 
@@ -104,8 +146,8 @@ Both switches are needed for anything that learns or applies learned values:
   supplied temperature, the outage fallback and learning). **Limitation, by design:** a sensor that freezes
   at a plausible value without becoming unavailable is not detected; ThermoSmart keeps regulating on it (and
   supplying it to the TRV), so the room can overheat or cool down, with no guaranteed frost protection during
-  such a fault. This removes the protection v1.3.4 gave against the 12-hour 28 degC hold described in "Known
-  issue in v1.3.3" below. Enable availability tracking in your Zigbee integration so that a dead sensor
+  such a fault. This removes the protection v1.3.4 gave against the 12-hour 28 degC hold described in "Frozen room
+  sensors" below. Enable availability tracking in your Zigbee integration so that a dead sensor
   becomes unavailable.
 * **Sensor outage fallback.** A TRV that regulates on a temperature supplied by ThermoSmart is returned to its
   own sensor when no usable room reference exists, and takes the supplied source again only after the room
@@ -125,6 +167,17 @@ Both switches are needed for anything that learns or applies learned values:
   does not report its own sensor, ThermoSmart logs a warning and shows one notification naming the device: it
   may keep regulating on the last temperature ThermoSmart sent. No temperature is written and no valve position
   is commanded. A removed zone cannot repeat the attempt.
+
+## Window contacts, reference switch and summer (also in v1.3.5)
+
+* **Window restart:** no false "window open" after a Home Assistant restart, reload or late entity creation;
+  unavailable or unknown is never a close.
+* **Window closing delay:** a real open-to-closed transition starts the configured close delay exactly once,
+  whichever of the periodic check and the event listener sees it first; reopening cancels it.
+* **Reference-source switch:** switching the room reference between the room sensor and the thermostat's own
+  temperature restarts the indoor slope, so the jump between the two readings is no longer read as a window
+  opening.
+* **Summer:** a room above target is no heating demand.
 
 ## Presets, presence and schedule
 
@@ -152,8 +205,11 @@ Both switches are needed for anything that learns or applies learned values:
   stale; control stays deterministic until fresh evidence exists. Stored data that cannot be read, a newer
   store version or a malformed segment never overwrites existing learning data.
 * The old learning engine, its adaptation store and diagnostics are removed; the cleanup of its store is kept.
-* Tested Home Assistant versions (local runs): 2024.12.0, 2026.2.3, 2026.10.4, 2026.12.0 with Python 3.12 to
-  3.14. Official GitHub checks have not been run for this branch.
+* Tested Home Assistant versions (final candidate): 2024.12.0 (Python 3.12), Python 3.13 and 2026.12.0
+  (Python 3.14); earlier runs also 2026.2.3 and 2026.10.4. Official GitHub checks (HACS, Hassfest, tests) have not
+  been run for this branch yet.
+* **HACS brand images:** `logo.png` is 256x256 and `logo@2x.png` 512x512 as the Home Assistant brand image rules
+  require.
 
 ## Known hardware uncertainties
 
@@ -175,10 +231,18 @@ valve moved, and a reported state is the device's claim.
 * The weather forecast is not used for control (see above).
 * If a stable v1.3.x installation is in use: see below.
 
-## Frozen room sensors: v1.3.3, v1.3.4 and this beta
+## Frozen room sensors: v1.3.3, v1.3.4, v1.3.5 and this beta
 
-v1.3.2 and v1.3.3 trust a room sensor that stays available but stops reporting without a time limit; in a
-simulated cold room that held a TRV at the 28 degC cap for 12 hours. v1.3.4 limited the trust to 2 hours of
-silence, which also flagged healthy steady sensors. This beta, by owner decision, trusts a valid reading
-without a time limit again (see "Room sensors" above): the 12-hour hold is a documented limitation, not a
-defect that was overlooked.
+* v1.3.2 and v1.3.3 trust a room sensor that stays available but stops reporting without a time limit; in a
+  simulated cold room that held a TRV at the 28 degC cap for 12 hours.
+* v1.3.4 limited the trust to 2 hours of silence, which also flagged healthy steady sensors (change-only
+  Zigbee integrations write nothing while the temperature is steady).
+* v1.3.5 and this beta, by owner decision, trust a valid reading without a time limit again (see "Room
+  sensors"): the 12-hour hold is a documented limitation, not a defect that was overlooked. **Compared with
+  v1.3.4 this is a regression of that protection: the frozen-sensor overheating hazard returns.** A reading
+  frozen at or above the target can in the same way keep the room from being heated. In simulation with a
+  frozen cold reading on a TRV zone the room rose to about 26.3-26.6 degC.
+* Substantial overheating or under-heating may occur if a sensor silently freezes at a plausible value.
+  ThermoSmart does not guarantee temperature or frost protection during such a fault. An unavailable, unknown
+  or implausible reading is still handled at once. Enable availability tracking in your Zigbee integration and
+  keep the thermostat's own safety limits and boiler protections active.

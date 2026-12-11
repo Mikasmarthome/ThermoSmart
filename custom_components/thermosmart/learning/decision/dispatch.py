@@ -1,4 +1,4 @@
-"""Shadow-mode dispatch recorder (Phase 19A, pure Python).
+"""Shadow-mode dispatch recorder (pure Python).
 
 Records what a ``DeviceControlCommand`` would send without calling Home Assistant.
 Used by the trace pipeline (``compute_decision_trace_safe``) to validate the

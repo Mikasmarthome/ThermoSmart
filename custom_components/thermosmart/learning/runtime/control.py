@@ -1,4 +1,4 @@
-"""Controlled Runtime Switch for Learning (pure Python, Phase 18).
+"""Controlled Runtime Switch for Learning (pure Python).
 
 A baseline-first, fully reversible control policy: the existing ThermoSmart
 result is the input and the safe fallback. An Learning prediction may only adjust a

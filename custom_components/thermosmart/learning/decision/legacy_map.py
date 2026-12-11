@@ -1,9 +1,9 @@
-"""Typed legacy inventory for ThermoSmart (Phase 19A, pure Python).
+"""Typed legacy inventory for ThermoSmart (pure Python).
 
 A machine-checkable map of every production responsibility: its owner module, its
 disposition under the new decision architecture, and (if learning) its Learning
-replacement. NOTHING is deleted in Phase 19A — this is the authoritative inventory
-that a later teardown (Phase 19B, gated) will act on.
+replacement. NOTHING is deleted in — this is the authoritative inventory
+that a later teardown (gated) will act on.
 
 Dispositions:
   KEEP      - deterministic baseline / device / safety logic stays as-is
@@ -71,7 +71,7 @@ LEGACY_INVENTORY: tuple[LegacyEntry, ...] = (
     LegacyEntry("recommendation_dict", "coordinator._compute_recommendation", Disposition.MOVE,
                 note="adapted to ZoneRuntimeInput/ControllerBaselineDecision at the edge"),
 
-    # ---- LE v1 learning: REPLACE by Learning (remove only after validation, not in 19A) ----
+    # ---- legacy learning engine learning: REPLACE by Learning (remove only after validation, not in 19A) ----
     LegacyEntry("heat_rate", "learning_engine._get_heat_rate/_learned_heat_rate_multifactor",
                 Disposition.REPLACE, "models.heat_rate.HeatRateModel"),
     LegacyEntry("heat_loss", "learning_engine.get_heat_loss_rate", Disposition.REPLACE,

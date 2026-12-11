@@ -75,7 +75,7 @@ class WindowMixin:
                     else:
                         self._window_close_at.pop(ws_id, None)
             else:
-                # W2: the poll can see a genuine close before the event listener runs. Both use the
+                # The poll can see a genuine close before the event listener runs. Both use the
                 # same idempotent transition, so the close delay starts exactly once.
                 if ws_id in self._window_open_at:
                     self._window_mark_closed(

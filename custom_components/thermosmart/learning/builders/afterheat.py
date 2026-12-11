@@ -1,4 +1,4 @@
-"""AfterheatEpisodeBuilder (Phase 6, pure Python)."""
+"""AfterheatEpisodeBuilder (pure Python)."""
 from __future__ import annotations
 
 from ..contracts import Regime

@@ -1,4 +1,4 @@
-"""Confidence display adapter (Phase 19A-B, pure Python).
+"""Confidence display adapter (pure Python).
 
 Produces the legacy confidence display values (combined % and the per-track
 breakdown attribute shape) purely from Learning ``ConfidenceResult`` objects — so the

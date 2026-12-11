@@ -1,4 +1,4 @@
-"""WindowCoolingEpisodeBuilder (Phase 6, pure Python).
+"""WindowCoolingEpisodeBuilder (pure Python).
 
 Driven by window-open state, not by regime. Without a window sensor it simply
 stays inactive — it never invents a window-cooling episode and never blocks a

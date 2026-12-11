@@ -142,7 +142,7 @@ class ApplicationOrchestrationResult:
         contract metadata, not research-relevant), and ``applied_record_preview``
         (its ``AppliedAdaptationRecord.to_dict()`` payload contains raw
         ``applied_ts`` / ``monitoring_deadline_ts`` timestamps — never suitable
-        for the anonymized research export, per the P8 export-safety finding).
+        for the anonymized research export, per the export-safety finding).
         """
         return {
             "application_enabled":         self.application_enabled,

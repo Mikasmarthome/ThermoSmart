@@ -2442,7 +2442,7 @@ class LearningShadowController:
                 "tpi_baseline_setpoint_c": (recommendation.get("tpi_baseline_setpoint")
                                             or recommendation.get("trv_setpoint")),
                 "tpi_valve_direct": bool(recommendation.get("tpi_valve_direct", False)),
-                # HeatLoss authority trace (Phase 19D — Variante B bounded adaptive heuristic)
+                # HeatLoss authority trace (Variante B bounded adaptive heuristic)
                 "tpi_coef_source": recommendation.get("tpi_coef_source"),
                 # Coefficient authority chain: default → learned → blend → used
                 "tpi_coef_int_default": _tpi_diag.get("coef_int_default"),
@@ -2460,7 +2460,7 @@ class LearningShadowController:
                 "tpi_relative_only": _tpi_diag.get("relative_only"),
                 # Backward-compat alias (used by parity tests)
                 "tpi_heat_loss_prediction_c_per_h": recommendation.get("tpi_hl_rate"),
-                # Step-limiting transition audit fields (Phase 19D)
+                # Step-limiting transition audit fields
                 "tpi_coef_int_candidate": _tpi_diag.get("coef_int_candidate"),
                 "tpi_coef_int_previous": _tpi_diag.get("coef_int_previous"),
                 "tpi_coef_transition_applied": _tpi_diag.get("transition_applied"),
@@ -2801,7 +2801,7 @@ class LearningShadowController:
     # Conservative room heating rate for the deterministic baseline (no LE needed).
     # 1.5 °C/h is intentionally slow: errs toward starting earlier, not later.
     # Real rooms typically heat at 2–4 °C/h; this under-estimates so the room is
-    # warm ON TIME even for sluggish systems.  More aggressive than 0 (LE v1 cold
+    # warm ON TIME even for sluggish systems.  More aggressive than 0 (legacy learning engine cold
     # start), but NEVER invented — it's a principled physical prior.
     _DETERMINISTIC_HEAT_RATE_C_PER_H: float = 1.5
     # Safe heat-loss prior used when HEAT_LOSS_RATE prediction is absent, stale,
@@ -2904,7 +2904,7 @@ class LearningShadowController:
           (cold-start prior = 5 min; adaptive once evidence accumulates)
         - **C Effective Room Heating Duration**: ``deficit / net_heat_rate × 60``
 
-        Fallback hierarchy (no LE v1 reads at any level):
+        Fallback hierarchy (no legacy learning engine reads at any level):
         1. Learning valid prediction (status "valid") — adaptive, confidence-gated
         2. Learning low-confidence → deterministic baseline (status "deterministic_baseline")
         3. No Learning evidence → deterministic baseline (status "deterministic_baseline")
@@ -3140,7 +3140,7 @@ class LearningShadowController:
           "learning_disabled"        — shadow disabled
           "not_available"       — unexpected runtime error
 
-        Never reads LE v1 _heat_loss_ema.
+        Never reads legacy learning engine _heat_loss_ema.
         """
         from ...const import TPI_COEF_INT_DEFAULT, TPI_COEF_EXT_DEFAULT, UNIT_C_PER_H
         _default_diag: dict = {

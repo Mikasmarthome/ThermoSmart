@@ -65,7 +65,7 @@ _FORECAST_BIAS_MIN_TRUST = 0.35        # minimum trust to apply the °C bias cor
 _FORECAST_BIAS_MIN_APPLY_C = 0.05     # noise floor – ignore sub-threshold corrections
 _FORECAST_BIAS_CORRECTION_MAX_C = 2.0  # hard cap matching ForecastParameters.bias_correction_max_c
 
-# TPI coef_int step-limiting (Phase 19D) — max change per coordinator cycle (~5 min).
+# TPI coef_int step-limiting — max change per coordinator cycle (~5 min).
 # Derivation: at max 3 °C deficit, 0.10 step → 30 % duty change per cycle.  The
 # full default→learned transition (|0.60 − 0.20| = 0.40) takes 4 cycles ≈ 20 min,
 # which is well within a room's thermal time constant (30-120 min).
@@ -209,7 +209,7 @@ class ThermoSmartCoordinator(
         self._auto_temp_source_map: dict[str, str] = {}
         self._trv_offline: set[str] = set()
         # Per-entity consecutive setpoint-dispatch-failure counter (Device
-        # Compatibility P1) — reset to 0 on any successful dispatch for that
+        # Compatibility) — reset to 0 on any successful dispatch for that
         # entity; drives a single, rate-limited Support Critical Event after
         # DISPATCH_FAILURE_SUPPORT_EVENT_THRESHOLD consecutive failures.
         self._dispatch_consecutive_failures: dict[str, int] = {}
@@ -549,7 +549,7 @@ class ThermoSmartCoordinator(
                         _cancel = self._window_delay_cancel.pop(entity_id, None)
                         if _cancel is not None:
                             _cancel()
-                        # Shared transition (W2): whoever sees the close first starts the close
+                        # Shared transition: whoever sees the close first starts the close
                         # delay; a close the poll already handled keeps its time, only the refresh
                         # timer for its expiry is (re)armed here.
                         self._window_mark_closed(entity_id, now, open_delay_td)
@@ -826,11 +826,11 @@ class ThermoSmartCoordinator(
             target = recommendation.get("effective_target")
             current_temp = recommendation.get("current_temp")
             if target is not None:
-                # TPI-Koeffizienten: Learning authoritative (Phase 19D).
-                # LE v1 path (learning_engine.get_tpi_coefficients) is kept only as
+                # TPI-Koeffizienten: Learning authoritative.
+                # Legacy learning engine path (learning_engine.get_tpi_coefficients) is kept only as
                 # emergency fallback when the Learning shadow is not yet attached.
                 if _learning_mode_on and self._learning_shadow is not None:
-                    # Learning is authoritative for TPI coefficients (Phase 19D).
+                    # Learning is authoritative for TPI coefficients.
                     # read_tpi_coefficients_safe() returns the blended *candidate* coef_int.
                     # The coordinator applies step-limiting to produce the *used* value so
                     # valid→stale and stale→valid transitions never cause abrupt duty jumps.
@@ -864,7 +864,7 @@ class ThermoSmartCoordinator(
                     recommendation["tpi_coef_diag"] = _tpi_diag
                 else:
                     # Learning shadow not attached (disabled). Deterministic defaults only —
-                    # LE v1 _heat_loss_ema must never be read for control.
+                    # Legacy learning engine _heat_loss_ema must never be read for control.
                     coef_int, coef_ext = TPI_COEF_INT_DEFAULT, TPI_COEF_EXT_DEFAULT
                     self._tpi_coef_int_smoothed = TPI_COEF_INT_DEFAULT  # keep in sync
                     recommendation["tpi_coef_source"] = "deterministic_baseline"
@@ -975,8 +975,8 @@ class ThermoSmartCoordinator(
 
             await self._async_observe_trv_setpoints(cfg, recommendation, weather_data)
 
-            # LE v1 outcome-scoring/observation removed (frozen no-op —
-            # LearningEngine.freeze() in __init__.py). LE v1 now only serves
+            # Legacy learning engine outcome-scoring/observation removed (frozen no-op —
+            # LearningEngine.freeze() in __init__.py). Legacy learning engine now only serves
             # the schedule lookup via async_get_base_target().
             indoor_humidity = self._read_avg_sensor(cfg.get("humidity_sensors", []))
 
@@ -1664,7 +1664,7 @@ class ThermoSmartCoordinator(
     def _update_dispatch_failure_counters(self, stats: _DispatchStats) -> bool:
         """Update per-entity consecutive setpoint-dispatch-failure counters
         from this cycle's ``_apply_temperature()`` stats (Device Compatibility
-        P1 — ``_maybe_record_trv_dispatch_event()`` above deliberately left
+        ``_maybe_record_trv_dispatch_event()`` above deliberately left
         failed/partially-succeeded dispatch "out of scope"; this covers that
         gap without touching that method's existing behavior).
 
@@ -1941,7 +1941,7 @@ class ThermoSmartCoordinator(
             weather_offset = self.weather_engine.compute_temperature_offset(weather_data)
 
         # ── Preheat duration: Learning is the sole adaptive source ────────────
-        # LE v1 is NEVER read for preheat; the frozen LE v1 store is historical.
+        # Legacy learning engine is NEVER read for preheat; the frozen legacy learning engine store is historical.
         # When Learning has no evidence, or Learning Mode is OFF, the deterministic
         # baseline is used. Learning OFF → no adaptive preheat, no onset delay.
         # Onset delay is separate from HeatRate learning (never folded in).
@@ -2547,9 +2547,9 @@ class ThermoSmartCoordinator(
     async def _async_observe_trv_setpoints(
         self, cfg: dict, recommendation: dict, weather_data: dict
     ) -> None:
-        """No-op: existed solely to feed LE v1's setpoint-efficiency learning.
+        """No-op: existed solely to feed legacy learning engine's setpoint-efficiency learning.
 
-        LE v1 is frozen (LearningEngine.freeze() in __init__.py) and now only
+        Legacy learning engine is frozen (LearningEngine.freeze() in __init__.py) and now only
         serves the schedule lookup via async_get_base_target(); the
         setpoint-efficiency observation this method fed was never applied.
         """

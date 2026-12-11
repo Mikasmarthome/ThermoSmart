@@ -1,4 +1,4 @@
-"""Guard layer (Phase 19A, pure Python).
+"""Guard layer (pure Python).
 
 Plausibility, anti-chatter / timing, and device-range guards applied AFTER the
 resolver and BEFORE the device adapter. Guards may only ever fall back to the

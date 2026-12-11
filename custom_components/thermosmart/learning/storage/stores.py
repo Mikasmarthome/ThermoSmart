@@ -211,7 +211,7 @@ class RawSegmentStore:
 
 
 class EpisodesStore(_VersionedStore):
-    """Generic typed container for materialised episodes (form only in Phase 3)."""
+    """Generic typed container for materialised episodes (form only in)."""
 
     def __init__(self, factory: StoreFactory, learning_zone_id: str) -> None:
         super().__init__(factory, naming.episodes_key_pair(learning_zone_id),
@@ -219,7 +219,7 @@ class EpisodesStore(_VersionedStore):
 
 
 class ModelStateStore(_VersionedStore):
-    """Generic versioned container for model state (form only in Phase 3)."""
+    """Generic versioned container for model state (form only in)."""
 
     def __init__(self, factory: StoreFactory, learning_zone_id: str) -> None:
         super().__init__(factory, naming.model_state_key_pair(learning_zone_id),

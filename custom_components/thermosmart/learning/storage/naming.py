@@ -5,7 +5,7 @@ track/segment context — never from visible zone names or entity ids. Keys are
 filesystem-safe (Home Assistant persists each store as a ``.storage`` file),
 versioned, and collision-free across zones, tracks and segments.
 
-Neutral naming migration (Learning Naming / Storage-Key audit):
+Neutral naming migration :
   The historical ``thermosmart_le2__`` prefix exposed an internal generation
   codename directly in ``.storage`` filenames — a technically curious
   user browsing that folder would see it. ``LEARNING_STORAGE_PREFIX`` is the

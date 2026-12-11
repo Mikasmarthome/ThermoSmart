@@ -243,7 +243,9 @@ async def test_summer_mode_still_wins_while_the_reference_goes_silent(hass, free
     summer_setpoint = trv._attr_target_temperature
     assert summer_setpoint < 21.0
     await _run(hass, freezer, c, 4 * 60)
-    assert c.data["zone"]["room_reference_state"] == "stale"
+    # Summer suppresses heating: a flat reading is no heating demand, so it is not suspected
+    # (Audit 06 D1 correction), and summer keeps the setpoint.
+    assert c.data["zone"]["room_reference_state"] == "fresh"
     assert trv._attr_target_temperature == summer_setpoint
     await _unload_all(hass, trv)
 

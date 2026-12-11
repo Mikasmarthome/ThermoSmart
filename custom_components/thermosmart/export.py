@@ -214,7 +214,7 @@ def _learning_effectiveness_export(coord) -> dict:
         return {"available": False}
 
 
-# D2-C1c-A / audit N2: supported value vocabularies for the Preheat conditioned-decision
+# Supported value vocabularies for the Preheat conditioned-decision
 # export. Any value outside its vocabulary (incl. an entity id, raw timestamp or nested
 # object that reached a string field) becomes None — never passed through, never stringified.
 # The status vocabulary lists exactly the statuses the runtime produces (see
@@ -283,16 +283,16 @@ def _v_enum(x, vocab):
 
 
 # Each public field -> its validator. Explicit allowlist AND explicit per-value validation;
-# a bad individual value becomes None without affecting the other fields (N1).
+# a bad individual value becomes None without affecting the other fields.
 def _preheat_conditioned_block(raw) -> dict:
-    """D2-C1c-A: build the privacy-safe ``preheat.conditioned`` observability block from the
+    """Build the privacy-safe ``preheat.conditioned`` observability block from the
     runtime's current-cycle conditioned-Preheat diagnostic (the coordinator's same-cycle
     ``recommendation["preheat_conditioned"]``), via an explicit field allowlist AND strict
     per-value validation. A missing/malformed snapshot yields ``available=False`` +
     ``status="unavailable"`` — distinct from a confirmed general fallback (which carries a
     populated snapshot with ``available=True`` and a ``general:*`` status).
 
-    Guarantees (audit N1/N2): never raises (a per-field failure or a catastrophic failure
+    Guarantees: never raises (a per-field failure or a catastrophic failure
     both degrade to a safe block, so a conditioned-export fault never removes the Preheat/
     TPI/Boost blocks); an invalid INDIVIDUAL value becomes None without invalidating the
     whole block; status/applied_bound/liveness/freshness must be in their runtime
@@ -381,7 +381,7 @@ def _learning_application_export(coord) -> dict:
         # here). No fallback reason is invented beyond the runtime's own
         # ``preheat_status``.
         #
-        # R1: a heat-rate *source* is deliberately NOT exported here. The only
+        # A heat-rate *source* is deliberately NOT exported here. The only
         # candidate on the LiveDecisionRecord (``heat_rate_source``) is populated
         # from ``recommendation["tpi_coef_source"]`` (coordinator.py), i.e. it is
         # the TPI coefficient source, not the heat-rate model's own source — so a
@@ -406,10 +406,10 @@ def _learning_application_export(coord) -> dict:
             # The zone is ACTUALLY in a preheat window right now (coordinator state).
             "active_window": bool(zone.get("preheat_active", False)),
         }
-        # D2-C1c-A: additive conditioned-Preheat-only decision observability. Clearly
+        # Additive conditioned-Preheat-only decision observability. Clearly
         # distinct from the published general HeatRate prediction above and from
         # selected_minutes/status — it describes how the outdoor-conditioned candidate related
-        # to the general duration this cycle (observability only, no control). N1: assigned in
+        # to the general duration this cycle (observability only, no control). Assigned in
         # its OWN try/except so a conditioned-block fault can never remove the already-built
         # preheat/tpi/dispatch blocks (``_preheat_conditioned_block`` is itself never-raising;
         # this is belt-and-braces).

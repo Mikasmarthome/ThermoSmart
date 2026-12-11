@@ -293,7 +293,7 @@ class OnsetDelayPredictionContext:
     match-quality factor that can reduce confidence when missing or mismatched.
     Missing outdoor context never blocks the prediction.
     """
-    profile_id: Optional[str] = None               # device profile key (L1)
+    profile_id: Optional[str] = None               # device profile key
     outdoor_temp_c: Optional[float] = None         # match-quality factor only
     time_bucket: Optional[str] = None              # primary bucket discriminator (L2/L3)
     setback_depth_c: Optional[float] = None        # setback_class input

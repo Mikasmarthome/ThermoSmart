@@ -1,4 +1,4 @@
-"""Learning decision records (Phase 19A).
+"""Learning decision records.
 
 Typed contracts for the live decision record and the decision trace, plus the
 adapters that read previous-cycle predictions and confidence for the

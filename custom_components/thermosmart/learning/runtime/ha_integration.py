@@ -84,7 +84,7 @@ def build_runtime_cycle_input(zone_id: str, recommendation: Mapping[str, Any], *
         target = rec.get("adjusted_target")
     setpoint = rec.get("trv_setpoint")
     current = rec.get("current_temp")
-    # PBH3: when room sensors are configured but none is trusted this cycle, current_temp is
+    # When room sensors are configured but none is trusted this cycle, current_temp is
     # the TRV's own fallback - not a room observation (quality UNAVAILABLE keeps it out of
     # every episode builder, which only accept OK/STALE).
     _room_q = DataQuality.UNAVAILABLE if rec.get("room_reference_degraded") else DataQuality.OK
@@ -96,7 +96,7 @@ def build_runtime_cycle_input(zone_id: str, recommendation: Mapping[str, Any], *
     fast_indoor = Measurement(_fast, _room_q) if _fast is not None else None
 
     demand = None
-    # H1-P1 (truthful observation): controller_demand is the ACTUAL dispatched
+    # (truthful observation): controller_demand is the ACTUAL dispatched
     # control decision — the fast-based TPI duty on the setpoint path, the EMA-based
     # duty on the direct-valve path (both carried by tpi_duty_cycle). A counterfactual
     # EMA-derived demand was tried and removed: it is not the decision the controller
@@ -119,12 +119,12 @@ def build_runtime_cycle_input(zone_id: str, recommendation: Mapping[str, Any], *
         ot = weather.get("outdoor_temp") or weather.get("temperature")
         if ot is not None:
             outdoor = Measurement(ot, DataQuality.OK)
-            # D2-A: carry an opaque outdoor-temp source identity for outdoor-evidence
+            # Carry an opaque outdoor-temp source identity for outdoor-evidence
             # source-change detection. Observational only; never changes the Measurement
             # (quality stays OK) or any control/regime path. Absent -> None (unknown).
             _src = weather.get("temperature_source")
             outdoor_source = _src if isinstance(_src, str) and _src else None
-            # D2-C1a: carry the HA state timestamp of that source for freshness
+            # Carry the HA state timestamp of that source for freshness
             # OBSERVABILITY only. Never a verified measurement time; quality stays OK
             # and no control/regime path reads it. Absent -> None (unknown freshness).
             _lu = weather.get("temperature_last_updated")
@@ -177,7 +177,7 @@ class LearningShadowController:
         self._errors = 0
         self._error_signatures: dict[str, int] = {}
         self._last_result = None
-        # D2-C1b: session-scoped, per-zone conditioned-Preheat activation state.
+        # Session-scoped, per-zone conditioned-Preheat activation state.
         # ``_cp_band``/``_cp_band_first_ts`` are the band-stability hysteresis tracker
         # (gate 7); ``_last_conditioned_preheat`` holds additive activation diagnostics.
         # NEVER persisted — a restart starts empty, so conditioned Preheat falls back to
@@ -185,7 +185,7 @@ class LearningShadowController:
         # read_conditioned_preheat_diag / _conditioned_preheat_minutes).
         self._cp_band: Optional[int] = None
         self._cp_band_first_ts: Optional[str] = None
-        # N3: timestamp of the LAST qualifying observation in the current streak. A new
+        # Timestamp of the LAST qualifying observation in the current streak. A new
         # qualifying observation that follows the previous one by more than
         # _CP_MAX_OBS_GAP_S (a no-read gap) breaks continuity and restarts the timer, so a
         # single stale observation can't satisfy the 300 s rule after hours of no reads.
@@ -250,7 +250,7 @@ class LearningShadowController:
         self._episode_history: dict = {}  # episode_id -> flat serialized episode entry
         self._episode_save_needed: bool = False
         self._episode_last_error: Optional[str] = None
-        # PBH1 (L2, related store): a FAILED READ of this store blocks its saves for the
+        # a FAILED READ of this store blocks its saves for the
         # session, so a later append does not overwrite the original with a near-empty
         # buffer. A confirmed-missing (None) or a malformed-entry-skip load does NOT block.
         self._episode_store_blocked: bool = False
@@ -263,7 +263,7 @@ class LearningShadowController:
         # record_support_critical_event_safe() below every cycle.
         self._support_critical_events: dict = {}  # event_id -> flat serialized support event entry
         self._support_critical_events_save_needed: bool = False
-        # PBH1 (L2, related store): read-failure save block (see episode store above).
+        # read-failure save block (see episode store above).
         self._support_events_store_blocked: bool = False
         # First time this dirty streak began (ISO ts); gates the debounce in
         # _async_save_support_critical_events_safe() so a bare setup-time
@@ -287,14 +287,14 @@ class LearningShadowController:
         # still no runtime/control path involved.
         self._research_daily_buckets: dict = {}  # bucket_date -> flat serialized bucket entry
         self._research_daily_save_needed: bool = False
-        # PBH1 (L2, related store): read-failure save block (see episode store above).
+        # read-failure save block (see episode store above).
         self._research_store_blocked: bool = False
         # First time this dirty streak began (ISO ts); gates the debounce in
         # _async_save_research_daily_safe() — same rationale as the support
         # critical events counterpart above. Cleared on save.
         self._research_daily_first_dirty_ts: Optional[str] = None
         self._research_daily_last_error: Optional[str] = None
-        # PBH4 L7: last freshness-gate verdict per model key (diagnostics only).
+        # Last freshness-gate verdict per model key (diagnostics only).
         self._freshness_gate: dict = {}
         # Models whose confidence gate is currently open (see _confidence_gate).
         self._confidence_open: set = set()
@@ -354,7 +354,7 @@ class LearningShadowController:
             self._record_error("cycle", err)
 
     def pause_safe(self) -> None:
-        """D1: Learning is no longer effective (either switch off). Never raises.
+        """Learning is no longer effective (either switch off). Never raises.
 
         Everything in progress is discarded, because its continuation would span a period
         nobody observed: open episodes and the observation context. Trained models, their
@@ -381,7 +381,7 @@ class LearningShadowController:
         except Exception as err:
             self._episode_last_error = str(err)
             return
-        # PBH1 (L2): isolate the READ so a read failure blocks this store's saves for the
+        # isolate the READ so a read failure blocks this store's saves for the
         # session (preventing a later append from overwriting the original) — distinct from a
         # confirmed-missing (None) or a malformed-entry-skip load, neither of which blocks.
         try:
@@ -431,7 +431,7 @@ class LearningShadowController:
         if self._capture_stores is None or not self._episode_save_needed:
             return
         if self._episode_store_blocked:
-            # PBH1 (L2): a failed read preserves the original — never overwrite it with the
+            # a failed read preserves the original — never overwrite it with the
             # (near-empty) in-memory buffer this session.
             if self._episode_last_error != "invalid_structure":
                 self._episode_last_error = "writes_blocked:load_failed"
@@ -712,7 +712,7 @@ class LearningShadowController:
         load_error: Optional[Exception] = None
         try:
             store = self._capture_stores.support_critical_events_store()
-            # PBH1 (L2): isolate the READ — a read failure blocks this store's saves for the
+            # isolate the READ — a read failure blocks this store's saves for the
             # session so a later append cannot overwrite the original with a near-empty buffer.
             try:
                 raw = await store.load()
@@ -786,7 +786,7 @@ class LearningShadowController:
         if self._capture_stores is None or not self._support_critical_events_save_needed:
             return
         if self._support_events_store_blocked:
-            # PBH1 (L2): a failed read preserves the original — never overwrite it (even on a
+            # a failed read preserves the original — never overwrite it (even on a
             # forced unload/shutdown flush) with the near-empty in-memory buffer this session.
             if self._support_critical_events_last_error != "invalid_structure":
                 self._support_critical_events_last_error = "writes_blocked:load_failed"
@@ -1025,7 +1025,7 @@ class LearningShadowController:
         except Exception as err:
             self._research_daily_last_error = str(err)
             return
-        # PBH1 (L2): isolate the READ — a read failure blocks this store's saves for the
+        # isolate the READ — a read failure blocks this store's saves for the
         # session so a later aggregation cannot overwrite the original with a near-empty buffer.
         try:
             raw = await store.load()
@@ -1070,7 +1070,7 @@ class LearningShadowController:
         if self._capture_stores is None or not self._research_daily_save_needed:
             return
         if self._research_store_blocked:
-            # PBH1 (L2): a failed read preserves the original — never overwrite it (even on a
+            # a failed read preserves the original — never overwrite it (even on a
             # forced flush) with the near-empty in-memory buffer this session.
             if self._research_daily_last_error != "invalid_structure":
                 self._research_daily_last_error = "writes_blocked:load_failed"
@@ -1172,7 +1172,7 @@ class LearningShadowController:
         return self._enabled and self._runtime.control_enabled
 
     def evidence_applicable(self, model_key: str) -> tuple:
-        """PBH4 L7 control gate: may ``model_key``'s learned evidence DRIVE ACTIVE CONTROL now?
+        """ control gate: may ``model_key``'s learned evidence DRIVE ACTIVE CONTROL now?
 
         Returns ``(applicable, reason)``. Applicable only when the model's own
         ``last_update_ts`` is valid, not in the future and not past the model's STALE
@@ -1188,7 +1188,7 @@ class LearningShadowController:
             now = self._utcnow_iso()
             a = assess_freshness(now, ts)
             applicable, reason = a.applicable, a.reason
-            # AL2b: recent is not enough. One new episode must not revive a value that
+            # Recent is not enough. One new episode must not revive a value that
             # mostly stands for old evidence: several recent episodes have to confirm it.
             history = getattr(getattr(model, "_state", None), "history", None)
             if applicable and history is not None:
@@ -1213,7 +1213,7 @@ class LearningShadowController:
         (self._confidence_open.add if is_open else self._confidence_open.discard)(model_key)
         return is_open
 
-    # ── AL3a: adaptive direct-valve parameters ───────────────────────────────
+    # ── adaptive direct-valve parameters ───────────────────────────────
 
     def read_valve_tpi_safe(self, *, fast: Optional[float], outdoor: Optional[float],
                             recovering: bool) -> dict:
@@ -1266,7 +1266,7 @@ class LearningShadowController:
         except Exception as err:
             self._record_error("valve_tpi_observe", err)
 
-    # ── AL3b: adaptive setpoint parameters ───────────────────────────────────
+    # ── adaptive setpoint parameters ───────────────────────────────────
 
     def read_setpoint_tpi_safe(self, *, target, fast: Optional[float],
                                outdoor: Optional[float], devices: list,
@@ -1347,7 +1347,7 @@ class LearningShadowController:
         except Exception as err:
             self._record_error("setpoint_tpi_observe", err)
 
-    # ── AL6: comfort-start feedback for the pre-heating time ─────────────────
+    # ── comfort-start feedback for the pre-heating time ─────────────────
 
     def observe_preheat_timing_safe(self, *, target, room, preheating: bool, status,
                                     planned_min, disturbed: bool) -> None:
@@ -1523,7 +1523,7 @@ class LearningShadowController:
                 "tpi_duty_c": recommendation.get("tpi_duty_cycle"),
                 "tpi_baseline_setpoint_c": recommendation.get("trv_setpoint"),
                 "tpi_valve_direct": bool(recommendation.get("tpi_valve_direct", False)),
-                # HeatLoss authority trace (Phase 19D — Variante B bounded adaptive heuristic)
+                # HeatLoss authority trace (Variante B bounded adaptive heuristic)
                 "tpi_coef_source": recommendation.get("tpi_coef_source"),
                 # Coefficient authority chain: default → learned → blend → used
                 "tpi_coef_int_default": _tpi_diag.get("coef_int_default"),
@@ -1541,7 +1541,7 @@ class LearningShadowController:
                 "tpi_relative_only": _tpi_diag.get("relative_only"),
                 # Backward-compat alias (used by parity tests)
                 "tpi_heat_loss_prediction_c_per_h": recommendation.get("tpi_hl_rate"),
-                # Step-limiting transition audit fields (Phase 19D)
+                # Step-limiting transition audit fields
                 "tpi_coef_int_candidate": _tpi_diag.get("coef_int_candidate"),
                 "tpi_coef_int_previous": _tpi_diag.get("coef_int_previous"),
                 "tpi_coef_transition_applied": _tpi_diag.get("transition_applied"),
@@ -1564,7 +1564,7 @@ class LearningShadowController:
                     0.0, float(_eo.values.get("expected_overshoot") or 0.0))
                 trace_dict["afterheat_confidence"] = float(
                     getattr(_eo, "confidence", 0.0) or 0.0)
-            # D2-C1b: outdoor-conditioned Preheat-ONLY decision trace (additive, diagnostic).
+            # Outdoor-conditioned Preheat-ONLY decision trace (additive, diagnostic).
             # These describe the Preheat DURATION decision only and are clearly distinct from
             # the published general HeatRate prediction/confidence above — they never replace
             # a published value. Sourced from the recommendation (same cycle). Privacy-safe:
@@ -1573,12 +1573,12 @@ class LearningShadowController:
             try:
                 _cp = recommendation.get("preheat_conditioned") or {}
                 trace_dict.update({
-                    # existing D2-C1b fields (preserved)
+                    # existing fields (preserved)
                     "preheat_conditioned_status": _cp.get("status"),
                     "preheat_conditioned_band": _cp.get("band"),
                     "preheat_conditioned_raw_duration_diff_min": _cp.get("raw_duration_diff_min"),
                     "preheat_conditioned_applied_bound": _cp.get("applied_bound"),
-                    # D2-C1c-A additive decision observability (same recommendation source)
+                    # additive decision observability (same recommendation source)
                     "preheat_conditioned_available": _cp.get("available"),
                     "preheat_general_minutes": _cp.get("general_preheat_minutes"),
                     "preheat_conditioned_minutes_before_blend":
@@ -1662,7 +1662,7 @@ class LearningShadowController:
             trust_pred = preds.get(PredictionType.FORECAST_TRUST)
             if trust_pred is not None and getattr(trust_pred, "fallback_used", True):
                 return 0.0, "cold_start"
-            if trust_pred is not None and not self.evidence_applicable("forecast")[0]:  # PBH4 L7
+            if trust_pred is not None and not self.evidence_applicable("forecast")[0]:  #
                 return 0.0, "stale"
             value, read_status = validated_prediction_read(
                 preds,
@@ -1693,7 +1693,7 @@ class LearningShadowController:
             bias_pred = preds.get(PredictionType.FORECAST_BIAS)
             if bias_pred is not None and getattr(bias_pred, "fallback_used", True):
                 return 0.0
-            if bias_pred is not None and not self.evidence_applicable("forecast")[0]:  # PBH4 L7
+            if bias_pred is not None and not self.evidence_applicable("forecast")[0]:  #
                 return 0.0
             value, status = validated_prediction_read(
                 preds,
@@ -1732,7 +1732,7 @@ class LearningShadowController:
     # Conservative room heating rate for the deterministic baseline (no LE needed).
     # 1.5 °C/h is intentionally slow: errs toward starting earlier, not later.
     # Real rooms typically heat at 2–4 °C/h; this under-estimates so the room is
-    # warm ON TIME even for sluggish systems.  More aggressive than 0 (LE v1 cold
+    # warm ON TIME even for sluggish systems.  More aggressive than 0 (legacy learning engine cold
     # start), but NEVER invented — it's a principled physical prior.
     _DETERMINISTIC_HEAT_RATE_C_PER_H: float = 1.5
     # (The former _HEAT_LOSS_PRIOR_C_PER_H was removed in the D3 follow-up: since
@@ -1747,7 +1747,7 @@ class LearningShadowController:
     # Legacy alias kept for any external references; remove in v1.2
     _PREHEAT_FALLBACK_MIN: float = 60.0
 
-    # ── D2-C1b: outdoor-conditioned Preheat activation (audited policy B) ────────
+    # ── outdoor-conditioned Preheat activation (policy B) ────────
     # Preheat-ONLY. These gate when a learned, outdoor-conditioned HeatRate bucket may
     # nudge the Preheat DURATION. The conditioned prediction is computed locally and
     # NEVER written into zr.last_predictions, so published predictions / TPI /
@@ -1760,7 +1760,7 @@ class LearningShadowController:
     _CP_FRESH_MAX_AGE_S: float = 10800.0  # reject a source ts older than 3 h (gate 5)
     _CP_EDGE_GUARD_C: float = 0.5         # min distance from any bucket boundary (gate 6)
     _CP_STABILITY_MIN_S: float = 300.0    # min elapsed same-band time before activating (gate 7)
-    # N3: max gap between two CONSECUTIVE qualifying observations for the stability streak
+    # Max gap between two CONSECUTIVE qualifying observations for the stability streak
     # to remain continuous. This is a CONTINUITY threshold (it detects a no-read gap or a
     # suspended cycle), NOT a physical outdoor-measurement freshness guarantee — physical
     # freshness is never establishable from HA metadata (see classify_outdoor_freshness).
@@ -1832,7 +1832,7 @@ class LearningShadowController:
             confidence = float(getattr(od_pred, "confidence", 0.0) or 0.0)
             if not self._confidence_gate("onset_delay", confidence):
                 return self._ONSET_DELAY_PRIOR_MIN, "cold_start_prior"
-            if not self.evidence_applicable("onset_delay")[0]:  # PBH4 L7
+            if not self.evidence_applicable("onset_delay")[0]:  #
                 return self._ONSET_DELAY_PRIOR_MIN, "stale_evidence_prior"
             delay = float(od_pred.values.get("onset_delay", self._ONSET_DELAY_PRIOR_MIN) or self._ONSET_DELAY_PRIOR_MIN)
             delay = max(0.0, min(delay, self._ONSET_DELAY_MAX_MIN))
@@ -1845,7 +1845,7 @@ class LearningShadowController:
                                   **outdoor) -> tuple:
         """Pre-heating time and its status, see ``_read_preheat_minutes``.
 
-        AL6: multiplied by what measured comfort starts have shown to be right for this room
+        Multiplied by what measured comfort starts have shown to be right for this room
         (models/preheat_timing.py; 1 without evidence). Only here a time may exceed
         ``_PREHEAT_MAX_MIN``: the room has proved that it needs it."""
         minutes, status = self._read_preheat_minutes(current_temp, comfort_temp, **outdoor)
@@ -1874,9 +1874,9 @@ class LearningShadowController:
         - ``status``: one of "valid", "low_confidence", "deterministic_baseline",
           "target_reached", "unavailable", "not_available".
 
-        D2-C1b: ``outdoor_temp``/``outdoor_source``/``outdoor_last_updated`` come from the
+        ``outdoor_temp``/``outdoor_source``/``outdoor_last_updated`` come from the
         CURRENT ``weather_data`` via the coordinator (NOT the previous cycle's snapshot).
-        When every audited activation gate passes, an outdoor-conditioned HeatRate
+        When every activation gate passes, an outdoor-conditioned HeatRate
         prediction (computed LOCALLY — never written to ``zr.last_predictions``) nudges the
         DURATION only, bounded tightly around the general duration. The returned ``status``
         string is unchanged ("valid"/"valid_hl_prior"); activation detail is exposed
@@ -1890,7 +1890,7 @@ class LearningShadowController:
           (cold-start prior = 5 min; adaptive once evidence accumulates)
         - **C Effective Room Heating Duration**: ``deficit / net_heat_rate × 60``
 
-        Fallback hierarchy (no LE v1 reads at any level):
+        Fallback hierarchy (no legacy learning engine reads at any level):
         1. Learning valid prediction (status "valid") — adaptive, confidence-gated
         2. Learning low-confidence → deterministic baseline (status "deterministic_baseline")
         3. No Learning evidence → deterministic baseline (status "deterministic_baseline")
@@ -1899,7 +1899,7 @@ class LearningShadowController:
         6. Shadow disabled → deterministic baseline (status "deterministic_baseline")
         """
         if not self._enabled:
-            # N1/N2: shadow disabled bypasses conditioned activation entirely.
+            # Shadow disabled bypasses conditioned activation entirely.
             self._cp_abort("general:disabled")
             return self.compute_deterministic_preheat_baseline(current_temp, comfort_temp)
         try:
@@ -1923,7 +1923,7 @@ class LearningShadowController:
                 self._cp_abort("general:hr_fallback")
                 return self.compute_deterministic_preheat_baseline(current_temp, comfort_temp)
 
-            # PBH4 L7: stale/future/invalid/missing HeatRate evidence must not drive preheat.
+            # Stale/future/invalid/missing HeatRate evidence must not drive preheat.
             _hr_ok, _hr_reason = self.evidence_applicable("heat_rate")
             if not _hr_ok:
                 self._cp_abort(f"general:evidence_{_hr_reason}")
@@ -1935,7 +1935,7 @@ class LearningShadowController:
 
             deficit = comfort_temp - current_temp
             if deficit <= self._PREHEAT_MIN_DELTA_C:
-                # N1: a long run of target_reached reads must NOT accumulate stability.
+                # A long run of target_reached reads must NOT accumulate stability.
                 self._cp_abort("target_reached")
                 return 0.0, "target_reached"
 
@@ -1958,8 +1958,8 @@ class LearningShadowController:
             )
             afterheat_c = float(
                 af_pred.values.get("expected_overshoot", 0.0) if af_pred else 0.0) or 0.0
-            # PBH4 L7: afterheat shortens the duration — only when its evidence is applicable.
-            # AL2b: and only when it is learned and confident, like every other input here.
+            # Afterheat shortens the duration — only when its evidence is applicable.
+            # And only when it is learned and confident, like every other input here.
             if afterheat_c > 0.0 and (
                     getattr(af_pred, "fallback_used", True)
                     or not self._confidence_gate(
@@ -2009,7 +2009,7 @@ class LearningShadowController:
             # consumers. A fallback must never be labelled "valid".
             _status = "valid" if _hl_valid else "valid_hl_prior"
 
-            # D2-C1b: gate an outdoor-conditioned nudge to the DURATION only. Returns
+            # Gate an outdoor-conditioned nudge to the DURATION only. Returns
             # ``a_general`` unchanged on any gate miss / error (never raises), so the general
             # path is the deterministic fallback. Status string is NOT changed by activation.
             total_min = self._conditioned_preheat_minutes(
@@ -2020,15 +2020,15 @@ class LearningShadowController:
             return round(total_min, 1), _status
         except Exception as err:
             self._record_error("preheat_read", err)
-        # N1/N2: an error before/while computing the conditioned nudge must also invalidate
+        # An error before/while computing the conditioned nudge must also invalidate
         # the stability streak and clear the diagnostics (fail closed to the general path).
         self._cp_abort("general:error")
         return self.compute_deterministic_preheat_baseline(current_temp, comfort_temp)
 
-    # ── D2-C1b: outdoor-conditioned Preheat activation (audited policy B) ────────
+    # ── outdoor-conditioned Preheat activation (policy B) ────────
 
     def _cp_abort(self, status: str) -> None:
-        """D2-C1b N1/N2: a Preheat path that bypasses conditioned activation (an early
+        """A Preheat path that bypasses conditioned activation (an early
         return such as target_reached / deterministic_baseline / general fallback /
         unavailable / low confidence / error) MUST invalidate the pending band-stability
         streak AND clear the activation diagnostics. Without this, a qualifying band seen
@@ -2037,7 +2037,7 @@ class LearningShadowController:
         diagnostic could outlive its decision. Session-scoped, per-zone, never persisted.
         Never raises.
 
-        D2-C1c-A / audit N3: control-state reset (``_cp_reset_stability``) is SEPARATE from,
+        Control-state reset (``_cp_reset_stability``) is SEPARATE from,
         and precedes, the fully-ISOLATED diagnostic store (``_cp_store_diag_safe``). So a
         diagnostic-template failure can neither escape ``read_preheat_minutes_safe`` nor leave
         the stability tracker unreset, and the outer exception handler never re-invokes a
@@ -2053,7 +2053,7 @@ class LearningShadowController:
         """Control-state reset of the per-zone band-stability tracker. Pure field assignment
         — cannot raise and depends on NO diagnostic helper, so an observability failure can
         never reset or modify it. Clears all three markers (the early-return / failed-gate
-        reset semantics, matching the D2-C1b _cp_abort / _reset_and behaviour)."""
+        reset semantics, matching the _cp_abort / _reset_and behaviour)."""
         self._cp_band = None
         self._cp_band_first_ts = None
         self._cp_band_last_ts = None
@@ -2135,19 +2135,19 @@ class LearningShadowController:
 
     @staticmethod
     def _cp_diag_template() -> dict:
-        """D2-C1c-A: the fixed key set for the conditioned-Preheat diagnostic snapshot.
+        """The fixed key set for the conditioned-Preheat diagnostic snapshot.
         Every field defaults to None / unavailable so a snapshot NEVER carries stale values
         from a previous cycle and 'unavailable' (None) is always distinct from a real 0.0.
-        Legacy D2-C1b keys (band / raw_duration_diff_min / conditioned_evidence) are retained
+        Legacy keys (band / raw_duration_diff_min / conditioned_evidence) are retained
         alongside the richer public names for existing consumers (decision trace, tests)."""
         from .outdoor_freshness import OutdoorFreshness
         return {
-            # legacy D2-C1b keys (preserved for existing consumers)
+            # legacy keys (preserved for existing consumers)
             "status": None, "band": None, "raw_duration_diff_min": None,
             "conditioned_evidence": None,
             # shared keys (public + legacy name identical)
             "applied_bound": None, "conditioned_confidence": None,
-            # D2-C1c-A additive public fields
+            # additive public fields
             "available": False,
             "selected_outdoor_band": None,
             "general_preheat_minutes": None,
@@ -2166,7 +2166,7 @@ class LearningShadowController:
         }
 
     def read_conditioned_preheat_diag(self) -> dict:
-        """D2-C1b/D2-C1c-A: additive, read-only diagnostics for the LAST conditioned-Preheat
+        """Additive, read-only diagnostics for the LAST conditioned-Preheat
         evaluation of THIS zone. Carries the actual current-cycle decision values captured at
         their calculation points (see _cp_diag_template for the full field set): the general
         and conditioned durations, the raw and applied duration deltas, the general and
@@ -2224,8 +2224,8 @@ class LearningShadowController:
             return None
 
     def _cp_liveness_from_age(self, age_s: Optional[float]) -> str:
-        """D2-C1c-A: map a source-timestamp age (seconds; from ``_cp_source_age_s``) to the
-        SAME liveness verdict the D2-C1b gate 5 uses — ONE source of truth so the exported
+        """Map a source-timestamp age (seconds; from ``_cp_source_age_s``) to the
+        SAME liveness verdict the gate 5 uses — ONE source of truth so the exported
         diagnostic can never diverge from the control gate. ``"missing"`` (no/malformed ts),
         ``"future"`` (more than _CP_FRESH_FUTURE_TOL_S ahead), ``"stale"`` (older than
         _CP_FRESH_MAX_AGE_S), else ``"live"``. Thresholds are the existing _CP_FRESH_*
@@ -2241,7 +2241,7 @@ class LearningShadowController:
 
     def _cp_outdoor_diag(self, outdoor_source, outdoor_last_updated, *,
                          gate_liveness=None) -> dict:
-        """D2-C1c-A: current-cycle outdoor observability — source availability (the opaque
+        """Current-cycle outdoor observability — source availability (the opaque
         token's PRESENCE only, never the entity id), the HA-state-timestamp liveness verdict,
         the freshness classification via the shared ``classify_outdoor_freshness`` pure
         classifier, and ``is_verified_fresh`` (always False: an HA state timestamp never
@@ -2291,7 +2291,7 @@ class LearningShadowController:
         ctx = HeatRatePredictionContext(
             outdoor_temp=Measurement(float(outdoor), DataQuality.OK))
         pred = predict(ctx)
-        # AL2b: each outdoor band has its own age. Last winter's band must not be used
+        # Each outdoor band has its own age. Last winter's band must not be used
         # merely because the general rate was confirmed today.
         bucket = getattr(getattr(model, "_state", None), "buckets", {}).get(
             getattr(pred, "bucket", None))
@@ -2304,12 +2304,12 @@ class LearningShadowController:
     def _conditioned_preheat_minutes(self, *, a_general: float, total_fn, general_status: str,
                                      general_heat_rate, general_confidence,
                                      outdoor_temp, outdoor_source, outdoor_last_updated) -> float:
-        """Apply the audited policy-B activation gates and, only if ALL pass, blend the
+        """Apply the policy-B activation gates and, only if ALL pass, blend the
         conditioned duration toward the general one within tight asymmetric bounds. Returns
         ``a_general`` unchanged on any gate miss or GENUINE control failure. Manages the
         session-scoped, per-zone band-stability hysteresis.
 
-        Audit N3 — control / diagnostics separation: the CONTROL decision and the stability
+        Control / diagnostics separation: the CONTROL decision and the stability
         tracker are computed from plain primitives WITHOUT calling any diagnostic helper.
         Diagnostic capture happens only through ``_cp_store_diag_safe`` (fully isolated,
         never raises), invoked at each return via ``_finish``. Therefore a diagnostic-only
@@ -2393,7 +2393,7 @@ class LearningShadowController:
                 return _reset_and("general:cond_gate")
             # Gate 7: the same qualifying band must be stable for >= 300 s of elapsed time
             # (not call count). The streak is CONTINUOUS only while consecutive qualifying
-            # observations are <= _CP_MAX_OBS_GAP_S apart (N3): a band change, a no-read gap
+            # observations are <= _CP_MAX_OBS_GAP_S apart: a band change, a no-read gap
             # beyond that threshold, or any backward clock movement breaks continuity and
             # restarts the 300 s timer from the current observation. A process restart begins
             # with all _cp_* None, so it also re-stabilizes from scratch -> general meanwhile.
@@ -2439,8 +2439,8 @@ class LearningShadowController:
         except Exception as err:
             # GENUINE control-calculation failure (NOT a diagnostic-only failure — diagnostic
             # helpers are isolated in _finish / _cp_store_diag_safe and never reach here).
-            # Fail closed EXACTLY as the D2-C1b baseline: general duration + reset
-            # _cp_band/_cp_band_first_ts ONLY. N4: _cp_band_last_ts is deliberately NOT
+            # Fail closed EXACTLY as the baseline: general duration + reset
+            # _cp_band/_cp_band_first_ts ONLY. _cp_band_last_ts is deliberately NOT
             # cleared here, matching the develop baseline — it is control-inert on this path
             # because continuity also requires _cp_band_first_ts (now None), so the next read
             # restarts regardless. Diagnostic capture is isolated (available=False).
@@ -2453,7 +2453,7 @@ class LearningShadowController:
             return a_general
 
     def read_outdoor_freshness_safe(self):
-        """D2-C1a: observability-only outdoor-source freshness for the last cycle.
+        """Observability-only outdoor-source freshness for the last cycle.
 
         Returns an ``OutdoorFreshnessReport`` (source, freshness verdict, HA state
         timestamp, verified-measurement timestamp). Purely diagnostic: it reads the
@@ -2626,7 +2626,7 @@ class LearningShadowController:
           "learning_disabled"        — shadow disabled
           "not_available"       — unexpected runtime error
 
-        Never reads LE v1 _heat_loss_ema.
+        Never reads legacy learning engine _heat_loss_ema.
         """
         from ...const import TPI_COEF_INT_DEFAULT, TPI_COEF_EXT_DEFAULT, UNIT_C_PER_H
         _default_diag: dict = {
@@ -3134,7 +3134,7 @@ class LearningShadowController:
                 "failed_saves": int(h.get("failed_saves", 0) or 0),
                 "last_save_age_s": self._iso_age_s(h.get("last_save"), now_iso),
                 "warnings_count": len(warnings) if warnings is not None else 0,
-                # PBH1 (L2): persistence-safety gate (privacy-safe slugs only).
+                # persistence-safety gate (privacy-safe slugs only).
                 "writes_blocked": bool(h.get("writes_blocked", False)),
                 "block_reason": h.get("block_reason"),
                 "load_outcome": h.get("load_outcome", "not_loaded"),

@@ -24,11 +24,12 @@ unattended heating protection matters.
 
 ## Validation status (recorded as it is)
 
-* The Audit 06 verdict is **FAIL** (freshness finding D1) and the freshness re-check on candidate cdfae21 is
-  **FAIL**. Both verdicts stand and were not re-run to a pass.
+* An independent review of the earlier room-sensor freshness design (silence detection) **failed**, and a later
+  re-check of a revised version of that design **also failed**. Both results stand and were not re-run to a pass.
+  This beta replaces that design with the simpler sensor-trust behaviour described in this document.
 * The simplified sensor-trust design (the final design in this beta) was validated as an implementation: the
-  regression passed in three environments, and the independent benchmark check of this beta candidate (14 runs
-  on 25b7cc4) found no implementation defects. Its acknowledged
+  regression passed in three environments, and an independent benchmark check of the final beta candidate
+  (14 simulated runs) found no implementation defects. Its acknowledged
   residual risk is the frozen plausible reading above; accepting that risk is the owner's decision.
 * Final candidate tests: 2929 passed, 1 skipped on Python 3.12 / Home Assistant 2024.12, Python 3.13 and
   Python 3.14 / Home Assistant 2026.12. Simulated comparisons (adaptive control against the deterministic

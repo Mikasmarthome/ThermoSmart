@@ -1,4 +1,4 @@
-"""AfterheatEpisodeBuilder (Phase 6, pure Python)."""
+"""AfterheatEpisodeBuilder (pure Python)."""
 from __future__ import annotations
 
 from ..contracts import Regime
@@ -24,7 +24,7 @@ class AfterheatEpisodeBuilder(EpisodeBuilder):
         """Afterheat defect B: measure residual rise on the validated FAST room
         signal (unsmoothed) rather than the EMA. The EMA lags by ~one filter time
         constant, so its catch-up after the drive end is otherwise misread as
-        physical afterheat (the audit measured up to +0.42 °C at 3.6 °C/h). Falls
+        physical afterheat (measurements showed up to +0.42 °C at 3.6 °C/h). Falls
         back to the EMA ``indoor_temp`` when no fast signal exists (e.g. TRV-only
         fallback), so coverage is never reduced. The EMA signal itself is unchanged
         and every other builder keeps using it."""

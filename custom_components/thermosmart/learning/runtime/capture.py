@@ -90,10 +90,10 @@ class RuntimeCycleInput:
         default_factory=ControllerDecisionInput)
     trv_setpoints: Mapping[str, float] = field(default_factory=dict)  # binding -> setpoint
     outdoor_temp: Optional[Measurement] = None
-    # D2-A: opaque outdoor-temperature source identity ("sensor"/"weather_entity"/None),
+    # Opaque outdoor-temperature source identity ("sensor"/"weather_entity"/None),
     # observational only (outdoor-evidence source-change detection). Never fabricated.
     outdoor_source: Optional[str] = None
-    # D2-C1a: HA state timestamp (ISO) of the outdoor-temp source — provenance for
+    # HA state timestamp (ISO) of the outdoor-temp source — provenance for
     # freshness OBSERVABILITY only, never a verified measurement time, never gates control.
     outdoor_last_updated: Optional[str] = None
     valve_opening: Optional[Measurement] = None
@@ -147,8 +147,8 @@ class CapturedSnapshot:
     valve_opening: Optional[Measurement]
     hvac_action: Optional[str]
     forecast_high: Optional[float]
-    outdoor_source: Optional[str] = None   # D2-A: outdoor-temp source identity (observational)
-    # D2-C1a: HA state timestamp (ISO) of the outdoor-temp source — freshness
+    outdoor_source: Optional[str] = None   # Outdoor-temp source identity (observational)
+    # HA state timestamp (ISO) of the outdoor-temp source — freshness
     # observability only; NOT a verified measurement time, never gates control.
     outdoor_last_updated: Optional[str] = None
     # Afterheat defect B: validated FAST room temperature alongside the EMA signal.

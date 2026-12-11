@@ -151,7 +151,7 @@ class BuilderInput:
     # (before coordinator reduced it to comfort).  Lets the builder capture
     # setpoint_before > setpoint_after so _drive_end_reliability() can infer drive end.
     drive_end_setpoint_c: Optional[float] = None
-    # D2-A: opaque outdoor-temperature source identity for THIS cycle (e.g. "sensor"
+    # Opaque outdoor-temperature source identity for THIS cycle (e.g. "sensor"
     # vs "weather_entity"), used only to detect a source change within an episode for
     # the optional outdoor-evidence sidecar. None = unknown source (never fabricated).
     # Purely observational: no model/control path reads it.
@@ -174,7 +174,7 @@ class BuilderResult:
     reason_codes: tuple[str, ...] = ()
     confounder_flags: tuple[str, ...] = ()
     source_refs: tuple[str, ...] = ()
-    # D2-A: optional outdoor-temperature evidence summary for a CLOSED episode
+    # Optional outdoor-temperature evidence summary for a CLOSED episode
     # (heating / passive-cooling only). Transient; rides to CompletedEpisode. None
     # for non-closing results and for builders that do not emit it.
     outdoor_evidence: Optional[OutdoorEvidence] = None
@@ -311,7 +311,7 @@ class EpisodeBuilder:
         self._last_regime: Optional[Regime] = None
         self._unknown_since: Optional[datetime] = None
         self._extra: dict[str, Any] = {}
-        # D2-A: per-episode outdoor-temperature evidence (observational only).
+        # Per-episode outdoor-temperature evidence (observational only).
         self._outdoor = OutdoorEvidenceAccumulator()
 
     def _step(self, inp: BuilderInput) -> BuilderResult:  # pragma: no cover
@@ -381,8 +381,8 @@ class EpisodeBuilder:
             "last_regime": self._last_regime.value if self._last_regime else None,
             "unknown_since": self._unknown_since.isoformat() if self._unknown_since else None,
             "extra": dict(self._extra),
-            # D2-A: tiny, bounded outdoor-evidence accumulator (optional key; absent in
-            # pre-D2-A snapshots — restore defaults to an empty accumulator).
+            # Tiny, bounded outdoor-evidence accumulator (optional key; absent in
+            # older snapshots — restore defaults to an empty accumulator).
             "outdoor": self._outdoor.serialize(),
         }
 
@@ -412,7 +412,7 @@ class EpisodeBuilder:
             self._last_regime = Regime(state["last_regime"]) if state["last_regime"] else None
             self._unknown_since = _parse(state["unknown_since"])
             self._extra = dict(state["extra"])
-            # D2-A: optional key; absent in pre-D2-A snapshots. restore() is fully
+            # Optional key; absent in older snapshots. restore() is fully
             # defensive and never raises (corruption -> empty accumulator).
             self._outdoor = OutdoorEvidenceAccumulator.restore(state.get("outdoor"))
             if state["trajectory"] is not None:
@@ -475,7 +475,7 @@ class EpisodeBuilder:
         gap = _temp is None
         self._traj.add(self._offset_ms(inp.ts), _temp,
                        inp.indoor_temp_quality, gap)
-        # D2-A: capture this cycle's outdoor reading (plausibility/quality gated inside).
+        # Capture this cycle's outdoor reading (plausibility/quality gated inside).
         self._outdoor.observe(self._offset_ms(inp.ts), inp.outdoor_temp,
                               getattr(inp, "outdoor_source", None))
         if inp.regime is not None:
@@ -540,7 +540,7 @@ class EpisodeBuilder:
                              confounder_flags=confounders)
 
     def _build_outdoor_evidence(self, end_ts: datetime) -> Optional[OutdoorEvidence]:
-        """D2-A: finalise the per-episode outdoor evidence (observational sidecar).
+        """Finalise the per-episode outdoor evidence (observational sidecar).
 
         Must be called BEFORE ``_finalize`` (which resets episode state). Returns
         ``None`` when no outdoor sample was seen or the episode never opened."""

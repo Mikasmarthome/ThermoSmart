@@ -193,7 +193,7 @@ SEASON_HOURS = 72         # Stunden die der Schwellwert überschritten sein muss
 NOISE_FILTER_SPIKE_THRESHOLD = 4.0  # °C – Abweichung > Wert vom EMA → Messung ignorieren
 NOISE_FILTER_EMA_ALPHA = 0.2        # EMA-Glättungsfaktor (kleiner = träger/stabiler)
 
-# PBH3 (F1) sensor recovery. A reading more than NOISE_FILTER_SPIKE_THRESHOLD away from
+# sensor recovery. A reading more than NOISE_FILTER_SPIKE_THRESHOLD away from
 # the sensor's filter baseline is rejected as a spike. Without a way back, a wrong first
 # value or a long outage would reject every valid reading for ever. A rejected value
 # becomes a CANDIDATE; the baseline is re-seeded only on mutually consistent evidence:
@@ -210,7 +210,7 @@ SENSOR_RECOVERY_SPREAD_C = 1.0
 SENSOR_RECOVERY_HOLD_S = 600
 SENSOR_STALE_GAP_S = 1800
 
-# H1-P1 near-target boost hysteresis (°C).
+# near-target boost hysteresis (°C).
 # Once positive boost is suppressed because the validated FAST room signal has
 # reached the effective target, it stays suppressed until the fast signal falls
 # this far BELOW target again. Prevents setpoint/boost chatter from minor
@@ -220,7 +220,7 @@ SENSOR_STALE_GAP_S = 1800
 # within one cycle.
 NEAR_TARGET_BOOST_HYSTERESIS_C = 0.3
 
-# H1-P1 fast-signal transient guard (°C).
+# fast-signal transient guard (°C).
 # The fast (unsmoothed) control signal has only the ±NOISE_FILTER_SPIKE_THRESHOLD
 # (4°C) spike guard, which is designed for the EMA and lets smaller isolated
 # measurement errors through. An isolated DOWNWARD step larger than this value

@@ -1,4 +1,4 @@
-"""OutcomeEpisodeBuilder (Phase 6, pure Python).
+"""OutcomeEpisodeBuilder (pure Python).
 
 Lifecycle of a control decision whose result is later scored. The score itself
 is NOT computed or stored here; only the raw boundaries, capped trajectory and

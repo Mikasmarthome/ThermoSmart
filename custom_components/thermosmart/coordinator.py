@@ -98,7 +98,7 @@ _FORECAST_BIAS_MIN_TRUST = 0.35        # minimum trust to apply the °C bias cor
 _FORECAST_BIAS_MIN_APPLY_C = 0.05     # noise floor – ignore sub-threshold corrections
 _FORECAST_BIAS_CORRECTION_MAX_C = 2.0  # hard cap matching ForecastParameters.bias_correction_max_c
 
-# TPI coef_int step-limiting (Phase 19D) — max change per coordinator cycle (~5 min).
+# TPI coef_int step-limiting — max change per coordinator cycle (~5 min).
 # Derivation: at max 3 °C deficit, 0.10 step → 30 % duty change per cycle.  The
 # full default→learned transition (|0.60 − 0.20| = 0.40) takes 4 cycles ≈ 20 min,
 # which is well within a room's thermal time constant (30-120 min).
@@ -114,7 +114,7 @@ class ControlAdaptationMode:
 
     Invariants (computed each cycle, never stored as state):
       INACTIVE           — Learning OFF + Active Control OFF: no ThermoSmart influence
-      SHADOW_ONLY        — Learning ON  + Active Control OFF: monitoring only, Learning PAUSED (D1)
+      SHADOW_ONLY        — Learning ON  + Active Control OFF: monitoring only, Learning PAUSED
       DETERMINISTIC      — Learning OFF + Active Control ON:  TPI control, static defaults only
       ADAPTIVE           — Learning ON  + Active Control ON:  full adaptive Learning control
     """
@@ -193,7 +193,7 @@ class ThermoSmartCoordinator(
 
         # Steuerungszustand
         self._active_control: bool = False
-        # D1: increases with every Active Control / Learning switch change. A cycle
+        # Increases with every Active Control / Learning switch change. A cycle
         # remembers the value its decision is based on; once it differs, the decision
         # is obsolete and must neither reach a device nor a model.
         self._control_generation: int = 0
@@ -212,11 +212,11 @@ class ThermoSmartCoordinator(
         self._mode: str = HEATING_MODE_AUTO
         self._override: float | None = None
         self._override_schedule_period: str | None = None
-        # PBH4 L5: in-memory preheat lifecycle, bound to ONE upcoming comfort event.
+        # In-memory preheat lifecycle, bound to ONE upcoming comfort event.
         # (event identity UTC ISO, comfort target at start). Deliberately NOT persisted:
         # a restart/reload re-evaluates from the plain start condition.
         self._preheat_latch: tuple[str, float] | None = None
-        # D1: True while the latched preheat is justified ONLY by a learned duration.
+        # True while the latched preheat is justified ONLY by a learned duration.
         # Cleared as soon as the deterministic rule would have started it as well.
         self._preheat_latch_learned: bool = False
         self._init_handover()
@@ -236,7 +236,7 @@ class ThermoSmartCoordinator(
         # authoritative; HA's last_changed is only used to reconstruct an
         # in-progress delay for sensors not yet observed (reload / HA restart).
         self._window_seen: set[str] = set()
-        # PBH3 (R6/Audit04): sensors first evaluated while HA was still starting.
+        # Sensors first evaluated while HA was still starting.
         self._window_first_checked: set[str] = set()
         self._window_startup_initialised: set[str] = set()
         self._window_open_temp: dict[str, float] = {}
@@ -298,7 +298,7 @@ class ThermoSmartCoordinator(
         self._external_sent_at: dict[str, datetime] = {}
         self._trv_offline: set[str] = set()
         # Per-entity consecutive setpoint-dispatch-failure counter (Device
-        # Compatibility P1) — reset to 0 on any successful dispatch for that
+        # Compatibility) — reset to 0 on any successful dispatch for that
         # entity; drives a single, rate-limited Support Critical Event after
         # DISPATCH_FAILURE_SUPPORT_EVENT_THRESHOLD consecutive failures.
         self._dispatch_consecutive_failures: dict[str, int] = {}
@@ -328,7 +328,7 @@ class ThermoSmartCoordinator(
         # Sensor-Filterung
         self._sensor_ema: dict[str, float] = {}
         self._sensor_noise_count: dict[str, int] = {}
-        # PBH3 (F1) per-sensor recovery state (isolated per sensor id):
+        # per-sensor recovery state (isolated per sensor id):
         #   _sensor_candidate    — rejected-but-consistent readings gathered as evidence.
         #   _sensor_last_seen_at — last time the sensor delivered ANY valid reading.
         # _sensor_reseeded is set when a baseline was re-seeded; the next cycle then
@@ -339,13 +339,13 @@ class ThermoSmartCoordinator(
         # Sensors that formed the room temperature last time (Learning continuity only).
         self._room_sources: frozenset = frozenset()
         self._room_sources_changed: bool = False
-        # H1-P1 fast-signal transient guard state (per sensor):
+        # fast-signal transient guard state (per sensor):
         #   _sensor_fast_prev_raw   — last accepted raw reading (genuine-change ref).
         #   _sensor_fast_dip_pending — True while an unconfirmed large downward step
         #                              is being held for one-cycle confirmation.
         self._sensor_fast_prev_raw: dict[str, float] = {}
         self._sensor_fast_dip_pending: dict[str, bool] = {}
-        # H1-P1 near-target boost suppression hold (per zone — one coordinator per zone).
+        # near-target boost suppression hold (per zone — one coordinator per zone).
         # True while the fast signal is in the at/above-target regime (with
         # NEAR_TARGET_BOOST_HYSTERESIS_C hysteresis on the way back down).
         # _boost_hold_target is the effective target the hold was last evaluated
@@ -477,7 +477,7 @@ class ThermoSmartCoordinator(
         self._on_learning_effective_change(was_effective)
 
     def _learning_effective(self, cfg: dict | None = None) -> bool:
-        """The ONE predicate for training and learned control influence (D1).
+        """The ONE predicate for training and learned control influence.
 
         Both switches, the zone's config flag and a completed Active Control restore
         are required. Everything that trains a model or lets a learned value influence
@@ -702,7 +702,7 @@ class ThermoSmartCoordinator(
     def _next_comfort_event(self, cfg: dict):
         """Stable instant of the upcoming comfort start (None when inside comfort).
 
-        PBH4 F2/F6: the identity of the event — NOT ``now + rounded minutes``, which
+        The identity of the event — NOT ``now + rounded minutes``, which
         drifts every cycle. Same value on every cycle until the event is reached.
         """
         return schedule.next_comfort_event(self._now_local(), cfg)
@@ -764,7 +764,7 @@ class ThermoSmartCoordinator(
                         _cancel = self._window_delay_cancel.pop(entity_id, None)
                         if _cancel is not None:
                             _cancel()
-                        # Shared transition (W2): whoever sees the close first starts the close
+                        # Shared transition: whoever sees the close first starts the close
                         # delay; a close the poll already handled keeps its time, only the refresh
                         # timer for its expiry is (re)armed here.
                         self._window_mark_closed(entity_id, now, open_delay_td)
@@ -890,7 +890,7 @@ class ThermoSmartCoordinator(
         self._request_event_refresh()
 
     def _presence_without_usable_state(self) -> bool:
-        """Decision while no configured person has a usable state (A05-12).
+        """Decision while no configured person has a usable state.
 
         Unknown or unavailable presence is not confirmed absence. The last confirmed decision is kept for
         ``PRESENCE_UNKNOWN_RETENTION_SECONDS`` counted from the first cycle without usable state; without a
@@ -1123,7 +1123,7 @@ class ThermoSmartCoordinator(
             effective_summer = self._is_summer
             if self._is_summer and self._summer_override is None:
                 current_indoor = recommendation.get("current_temp")
-                # U1: presets are independent. The lowest of the day/night pair is the cold
+                # Presets are independent. The lowest of the day/night pair is the cold
                 # limit (identical to night_temp for every ordinary night <= comfort setup).
                 safety_threshold = min(cfg.get("night_temp", TEMP_NIGHT),
                                        cfg.get("comfort_temp", TEMP_COMFORT))
@@ -1156,7 +1156,7 @@ class ThermoSmartCoordinator(
             recommendation["is_summer"] = effective_summer
 
             # Derive adaptation mode once per cycle from the two user-visible switches.
-            # All Learning adaptive reads below are gated on _learning_mode_on (D1: BOTH
+            # All Learning adaptive reads below are gated on _learning_mode_on (BOTH
             # switches), otherwise only deterministic defaults influence the decision.
             _learning_mode_on = self._learning_effective(cfg)
             _active_control_on = self._active_control
@@ -1171,11 +1171,11 @@ class ThermoSmartCoordinator(
             current_temp = recommendation.get("current_temp")
             _outdoor, _outdoor_learning = self._effective_outdoor(weather_data.get("temperature"))
             if target is not None:
-                # TPI-Koeffizienten: Learning authoritative (Phase 19D).
+                # TPI-Koeffizienten: Learning authoritative.
                 # When the Learning shadow is not attached, deterministic TPI
                 # defaults are used — never any legacy engine coefficients.
                 if _learning_mode_on and self._learning_shadow is not None:
-                    # PB4: the learned TPI coef_int OVERRIDE is DISABLED for actual control.
+                    # The learned TPI coef_int OVERRIDE is DISABLED for actual control.
                     # The learned coef_int (heat_loss_rate / heat_rate, clamped and blended;
                     # see read_tpi_coefficients_safe) is a dimensionless rate ratio, not a
                     # proportional error-correction gain, and its application was found to
@@ -1208,7 +1208,7 @@ class ThermoSmartCoordinator(
                         "transition_reason": "learned_tpi_override_disabled",
                         "coef_int_max_step_up": _TPI_COEF_INT_MAX_STEP_UP,
                         "coef_int_max_step_down": _TPI_COEF_INT_MAX_STEP_DOWN,
-                        "learned_tpi_override_disabled": True,   # PB4
+                        "learned_tpi_override_disabled": True,   #
                         # Preserve the learned read status (cold_start / valid_learning /
                         # low_confidence / …) for observability — it is NOT the control
                         # source (which is the deterministic baseline).
@@ -1223,7 +1223,7 @@ class ThermoSmartCoordinator(
                     recommendation["tpi_coef_diag"] = _tpi_diag
                 else:
                     # Learning shadow not attached (disabled). Deterministic defaults only —
-                    # LE v1 _heat_loss_ema must never be read for control.
+                    # Legacy learning engine _heat_loss_ema must never be read for control.
                     coef_int, coef_ext = TPI_COEF_INT_DEFAULT, TPI_COEF_EXT_DEFAULT
                     self._tpi_coef_int_smoothed = TPI_COEF_INT_DEFAULT  # keep in sync
                     recommendation["tpi_coef_source"] = "deterministic_baseline"
@@ -1243,7 +1243,7 @@ class ThermoSmartCoordinator(
                         "coef_int_max_step_up": _TPI_COEF_INT_MAX_STEP_UP,
                         "coef_int_max_step_down": _TPI_COEF_INT_MAX_STEP_DOWN,
                     }
-                # H1: heating demand is a time-critical decision → drive TPI with the
+                # Heating demand is a time-critical decision → drive TPI with the
                 # validated FAST room signal (no EMA lag), falling back to the smoothed
                 # value only when no fast signal exists. This removes the ~20–25 min
                 # setpoint-reduction lag identified in HEATING_CONTROL_AUDIT.md.
@@ -1273,7 +1273,7 @@ class ThermoSmartCoordinator(
                 self._recovery.update(
                     self._clock.now_utc(), target, recommendation.get("fast_room_temp"))
 
-                # AL3b: zones with setpoint TRVs may use a learned holding offset and rise
+                # Zones with setpoint TRVs may use a learned holding offset and rise
                 # anticipation (models/setpoint_tpi.py). Without effective Learning, without
                 # enough evidence or without benefit they keep the deterministic controller.
                 _setpoint_tpi = {}
@@ -1312,15 +1312,15 @@ class ThermoSmartCoordinator(
                 if has_valve:
                     # TRV mit Ventilsteuerung: Setpoint = Ziel (kein Boost nötig)
                     trv_setpoint = target
-                    # H1-B2: direct valve-POSITION regulation keeps the PRODUCTION
+                    # Direct valve-POSITION regulation keeps the PRODUCTION
                     # BASELINE room signal (EMA / current_temp). The fast-signal
-                    # change (H1) is scoped to setpoint-boost regulation and external
+                    # change is scoped to setpoint-boost regulation and external
                     # temperature sync; it must not alter direct-valve demand, which
                     # the baseline computed from the EMA. For identical EMA inputs the
                     # valve duty is therefore byte-equivalent to the baseline. A
                     # maximum valve-opening-limit device (VALVE_MAX_LIMIT) is excluded
                     # from _auto_valve_map upstream and never reaches this path.
-                    # AL3a: zones whose TRVs are ALL valve-controlled may use a learned holding
+                    # Zones whose TRVs are ALL valve-controlled may use a learned holding
                     # coefficient and rise anticipation (models/valve_tpi.py). In mixed zones
                     # the valves follow the zone's setpoint adaptation, so that all radiators of
                     # the room work towards the same temperature. Every zone without effective
@@ -1377,7 +1377,7 @@ class ThermoSmartCoordinator(
                     if not has_valve:
                         dispatch_duty = duty_cycle
                         diag_src = tpi_room
-                    # H1 overshoot guard: once the validated fast room signal has
+                    # overshoot guard: once the validated fast room signal has
                     # REACHED OR EXCEEDED the effective target, no positive boost is
                     # appropriate — the only remaining boost would be TPI residual
                     # (EMA rounding) or the outdoor feed-forward term, both of which
@@ -1393,7 +1393,7 @@ class ThermoSmartCoordinator(
                     #   • This is the single dispatched-setpoint computation; no later
                     #     stage re-inflates recommendation["trv_setpoint"].
                     #
-                    # H1-P1 near-target hysteresis: the suppression regime latches once
+                    # near-target hysteresis: the suppression regime latches once
                     # the fast signal reaches target and only releases when it falls
                     # NEAR_TARGET_BOOST_HYSTERESIS_C below target again. This prevents
                     # boost/setpoint chatter from minor noise around target (e.g.
@@ -1486,7 +1486,7 @@ class ThermoSmartCoordinator(
                 _tpi_d = recommendation.get("tpi_coef_diag")
                 if _tpi_d is not None and diag_src is not None:
                     _cand_ci = _tpi_d.get("coef_int_candidate", coef_int)
-                    # H1: diag mirrors the actual DISPATCHED duty input (fast signal
+                    # Diag mirrors the actual DISPATCHED duty input (fast signal
                     # for the setpoint path, baseline EMA for the direct-valve path)
                     # so duty_candidate/duty_used stay comparable to the dispatched duty.
                     _duty_cand = compute_tpi(
@@ -1530,7 +1530,7 @@ class ThermoSmartCoordinator(
 
             await self._async_observe_trv_setpoints(cfg, recommendation, weather_data)
 
-            # LE v1 outcome-scoring/observation was removed; the base target now
+            # Legacy learning engine outcome-scoring/observation was removed; the base target now
             # comes from the pure schedule component.
             indoor_humidity = self._read_avg_sensor(cfg.get("humidity_sensors", []))
 
@@ -2231,7 +2231,7 @@ class ThermoSmartCoordinator(
     def _update_dispatch_failure_counters(self, stats: _DispatchStats) -> bool:
         """Update per-entity consecutive setpoint-dispatch-failure counters
         from this cycle's ``_apply_temperature()`` stats (Device Compatibility
-        P1 — ``_maybe_record_trv_dispatch_event()`` above deliberately left
+        ``_maybe_record_trv_dispatch_event()`` above deliberately left
         failed/partially-succeeded dispatch "out of scope"; this covers that
         gap without touching that method's existing behavior).
 
@@ -2358,7 +2358,7 @@ class ThermoSmartCoordinator(
 
     async def _compute_recommendation(self, cfg: dict, weather_data: dict, mode: str) -> dict:
         _learning_mode_on = self._learning_effective(cfg)
-        # H1 dual room-temperature signal:
+        # dual room-temperature signal:
         #   ema  — EMA-smoothed; preserves the historical ``current_temp`` used for
         #          slope/trend/learning (identical to the prior
         #          _read_avg_sensor(..., is_temperature=True) result).
@@ -2421,7 +2421,7 @@ class ThermoSmartCoordinator(
         night_temp_cfg = cfg.get("night_temp", TEMP_NIGHT)
         base_target = self._resolve_base_target(mode, cfg)
 
-        # PB2: the outdoor-temperature-dependent offset to the desired ROOM TARGET is
+        # The outdoor-temperature-dependent offset to the desired ROOM TARGET is
         # removed. Outdoor temperature still drives heating EFFORT (the TPI outdoor
         # term) and preheat duration, but it no longer silently redefines the user's
         # intended room target. weather_offset is held at 0.0 so the diagnostic
@@ -2430,7 +2430,7 @@ class ThermoSmartCoordinator(
         weather_offset = 0.0
 
         # ── Preheat duration: Learning is the sole adaptive source ────────────
-        # LE v1 is NEVER read for preheat; the frozen LE v1 store is historical.
+        # Legacy learning engine is NEVER read for preheat; the frozen legacy learning engine store is historical.
         # When Learning has no evidence, or Learning Mode is OFF, the deterministic
         # baseline is used. Learning OFF → no adaptive preheat, no onset delay.
         # Onset delay is separate from HeatRate learning (never folded in).
@@ -2439,7 +2439,7 @@ class ThermoSmartCoordinator(
             preheat_minutes, preheat_status = self._learning_shadow.read_preheat_minutes_safe(
                 current_temp, comfort_temp,
                 outdoor_temp=weather_data.get("temperature") if weather_data else None,
-                # D2-C1b: current outdoor source + HA state timestamp from THIS cycle's
+                # Current outdoor source + HA state timestamp from THIS cycle's
                 # weather_data (never the previous snapshot) — provenance for the
                 # conditioned-Preheat liveness gate; selection/control are unchanged.
                 outdoor_source=weather_data.get("temperature_source") if weather_data else None,
@@ -2461,7 +2461,7 @@ class ThermoSmartCoordinator(
         preheat_latched = False
         _preheat_event_id: str | None = None
         if mode == HEATING_MODE_AUTO and base_target < comfort_temp:
-            # PBH4 L5 lifecycle: START when the (re)calculated heat-up time reaches the time
+            # lifecycle: START when the (re)calculated heat-up time reaches the time
             # left to the upcoming comfort event; once started HOLD the comfort target
             # until that same event is reached or the context legitimately ends. The
             # recalculated duration shrinks as the room warms and must not end a started
@@ -2473,7 +2473,7 @@ class ThermoSmartCoordinator(
             mins_until_comfort = self._minutes_until_next_comfort(cfg)
             _ev = self._next_comfort_event(cfg)
             _preheat_event_id = _ev.astimezone(timezone.utc).isoformat() if _ev is not None else None
-            # D1: would the deterministic rule start (or have started) this preheat too?
+            # Would the deterministic rule start (or have started) this preheat too?
             _det_minutes, _ = LearningShadowController.compute_deterministic_preheat_baseline(
                 current_temp, comfort_temp)
             _det_start = (mins_until_comfort is not None and _det_minutes > 0
@@ -2562,11 +2562,11 @@ class ThermoSmartCoordinator(
             adjusted_target = override
             override_active = True
         elif not window_open:
-            # PB2: weather_offset is always 0.0 (the room-target offset was removed),
+            # Weather_offset is always 0.0 (the room-target offset was removed),
             # so raw_target is the configured/scheduled base target. The former
             # negative-weather-offset guard — which existed only to stop that offset
             # from pulling the target below comfort and stalling heating, and which
-            # itself caused warm-weather target oscillation and reset the H1 boost-hold —
+            # itself caused warm-weather target oscillation and reset the boost-hold —
             # is now obsolete and removed. raw_target may still be adjusted below by the
             # separate forecast-bias / suppression path in the night/transition window.
             raw_target = round(base_target + weather_offset, 1)
@@ -2593,7 +2593,7 @@ class ThermoSmartCoordinator(
                     # Learning: read FORECAST_TRUST and FORECAST_BIAS separately via Read Gate.
                     # Trust gates suppression strength; Bias corrects the °C target independently.
                     # Only bias reads when trust is "valid" (real evidence, not cold-start/stale).
-                    # A05-03: DORMANT. No production code feeds the forecast model, so trust is
+                    # DORMANT. No production code feeds the forecast model, so trust is
                     # 0.0 (cold start) with Learning on AND off, 1-(1-raw)*0 = 1.0, i.e. no
                     # suppression, and the bias is never applied. The weather forecast has no
                     # effect on control; user-facing text says so. Removal is deferred (persisted
@@ -2673,14 +2673,14 @@ class ThermoSmartCoordinator(
             "zone_name": self.zone_name,
             "mode": mode,
             "current_temp": current_temp,
-            # H1: validated, UNsmoothed room signal for demand/overshoot/ext-temp sync.
+            # Validated, UNsmoothed room signal for demand/overshoot/ext-temp sync.
             # None only when no valid sensor and no TRV fallback is available.
             "fast_room_temp": fast_temp,
-            # PB1: True only when current_temp comes from an INDEPENDENT room sensor
+            # True only when current_temp comes from an INDEPENDENT room sensor
             # (not the TRV current_temperature fallback). Calibration gates on this so a
             # TRV is never calibrated against its own sensor. Additive observability.
             "room_reference_available": _primary_room_temp is not None,
-            # PBH3 (F1/F4): room sensors ARE configured but none delivered a trusted reading
+            # Room sensors ARE configured but none delivered a trusted reading
             # this cycle (unavailable / implausible / rejected). current_temp is then the
             # TRV's own fallback; Learning must not treat it as a room observation.
             "room_reference_state": self._room_reference_state,
@@ -2697,12 +2697,12 @@ class ThermoSmartCoordinator(
             "preheat_minutes": preheat_minutes,
             "preheat_active": preheat_active,
             "preheat_latched": preheat_latched,
-            # D1: what justifies the running preheat ("learned" | "deterministic").
+            # What justifies the running preheat ("learned" | "deterministic").
             "preheat_source": (("learned" if self._preheat_latch_learned else "deterministic")
                                if preheat_active else None),
             "preheat_event_utc": _preheat_event_id if preheat_active else None,
             "preheat_status": preheat_status,
-            # D2-C1b: additive, Preheat-ONLY conditioned-activation diagnostics for the
+            # Additive, Preheat-ONLY conditioned-activation diagnostics for the
             # DecisionTrace (status/band/raw duration diff/applied bound). Distinct from the
             # published general HeatRate prediction/confidence; never replaces them. Empty
             # dict when Learning is off (deterministic baseline path).
@@ -2846,7 +2846,7 @@ class ThermoSmartCoordinator(
     ) -> tuple[float | None, float | None]:
         """Shared sensor guard + EMA maintenance → ``(ema_value, fast_value)``.
 
-        H1: exposes BOTH signals from a single, authoritative guard so the
+        Exposes BOTH signals from a single, authoritative guard so the
         temperature EMA is advanced at most once per call:
           • ``ema_value``  — EMA-smoothed (trend/learning/slope; historical
             ``current_temp``).
@@ -2861,7 +2861,7 @@ class ThermoSmartCoordinator(
           2. first-seen → baseline set to ``raw`` → ``(raw, raw)``.
           3. spike vs current EMA (> ``NOISE_FILTER_SPIKE_THRESHOLD``) →
              ``(None, None)``, EMA left untouched.
-          4. accepted → advance EMA; apply the H1-P1 fast-signal transient guard
+          4. accepted → advance EMA; apply the fast-signal transient guard
              to the FAST value only (EMA untouched); return
              ``(round(ema, 1), round(fast_guarded, 1))``.
         """
@@ -2965,7 +2965,7 @@ class ThermoSmartCoordinator(
         return (now - cand["since"]).total_seconds() >= SENSOR_RECOVERY_HOLD_S
 
     def _guard_fast_transient(self, sensor_id: str, raw: float) -> float:
-        """H1-P1 asymmetric transient guard for the FAST control signal.
+        """ asymmetric transient guard for the FAST control signal.
 
         The fast signal carries only the ±``NOISE_FILTER_SPIKE_THRESHOLD`` (4°C)
         spike guard, which is tuned for the EMA and lets smaller isolated
@@ -3007,7 +3007,7 @@ class ThermoSmartCoordinator(
     def _read_room_temps(self, sensor_ids: list[str]) -> tuple[float | None, float | None]:
         """Return ``(ema_avg, fast_avg)`` room temperature across valid sensors.
 
-        H1 dual-signal reader. BOTH signals pass through the exact same
+        dual-signal reader. BOTH signals pass through the exact same
         availability, plausibility and spike guards (:meth:`_sensor_ema_step`);
         the only difference is EMA smoothing:
           • ``ema_avg``  — smoothed; byte-for-byte equivalent to the previous
@@ -3150,7 +3150,7 @@ class ThermoSmartCoordinator(
     async def _async_observe_trv_setpoints(
         self, cfg: dict, recommendation: dict, weather_data: dict
     ) -> None:
-        """No-op: existed solely to feed the removed LE v1 setpoint-efficiency
+        """No-op: existed solely to feed the removed legacy learning engine setpoint-efficiency
         learning, whose observations were never applied to control. Retained as
         an empty hook because the cycle and several tests still call it.
         """

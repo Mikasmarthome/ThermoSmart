@@ -141,7 +141,7 @@ class ThermoSmartClimate(TemperatureApi, CoordinatorEntity, ClimateEntity, Resto
 
     @property
     def hvac_action(self) -> HVACAction | None:
-        """What the devices report. A demand the devices do not confirm is not shown as heating (R9).
+        """What the devices report. A demand the devices do not confirm is not shown as heating.
 
         Without any device report the action is unknown (None); the zone status sensor and the
         ``heating_activity`` attributes carry the demand."""

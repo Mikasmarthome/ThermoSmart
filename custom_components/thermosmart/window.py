@@ -37,7 +37,7 @@ class WindowMixin:
         for ws_id in cfg.get("window_sensors", []):
             if not ws_id:
                 continue
-            # PBH3 (R6/Audit04): a sensor first evaluated while Home Assistant itself is
+            # A sensor first evaluated while Home Assistant itself is
             # still starting has just been initialised (unavailable/unknown -> state), so
             # its fresh last_changed is NOT the time a real window closed. Decided before
             # the missing-entity skip so a contact created only later is covered too.
@@ -79,7 +79,7 @@ class WindowMixin:
                     else:
                         self._window_close_at.pop(ws_id, None)
             else:
-                # W2: the poll can see a genuine close before the event listener runs. Both use the
+                # The poll can see a genuine close before the event listener runs. Both use the
                 # same idempotent transition, so the close delay starts exactly once.
                 if ws_id in self._window_open_at:
                     self._window_mark_closed(

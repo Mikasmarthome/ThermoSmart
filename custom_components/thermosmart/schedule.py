@@ -97,7 +97,7 @@ def current_schedule_period(now_local: datetime, cfg: Optional[dict]) -> str:
 
 
 def _local_instant(day: date, minutes: int, tz) -> datetime:
-    """Local wall-clock ``day`` + ``minutes`` as a real instant (PBH4 F2/F6).
+    """Local wall-clock ``day`` + ``minutes`` as a real instant.
 
     DST is resolved deterministically: an AMBIGUOUS local time (fall-back, occurs
     twice) is the FIRST occurrence (fold=0). A NONEXISTENT local time (inside the

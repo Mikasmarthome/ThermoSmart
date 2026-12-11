@@ -91,7 +91,7 @@ class WeatherEngine:
 
     @staticmethod
     def _state_last_updated_iso(state) -> str | None:
-        """D2-C1a: the HA state's ``last_updated`` as an ISO string, or None. This is an
+        """The HA state's ``last_updated`` as an ISO string, or None. This is an
         HA state-machine timestamp (when the state object was written) — NOT a verified
         physical measurement time; it is captured for freshness OBSERVABILITY only and
         never gates control. Never raises."""
@@ -141,12 +141,12 @@ class WeatherEngine:
         """Alle Außenbedingungen als normalisiertes Dict zurückgeben."""
         data: dict = {
             "temperature": None,
-            # D2-A: which path provided ``temperature`` — "weather_entity", "sensor",
+            # Which path provided ``temperature`` — "weather_entity", "sensor",
             # or None when no plausible outdoor temperature was read. Additive and
             # observational: no existing consumer reads it; it only feeds the Learning
             # outdoor-evidence source-change detection.
             "temperature_source": None,
-            # D2-C1a: HA state timestamp (state.last_updated ISO) for whichever source
+            # HA state timestamp (state.last_updated ISO) for whichever source
             # provided ``temperature`` — observational provenance ONLY. It records when
             # the HA state object was written, NOT a verified physical measurement time,
             # so it never establishes freshness. None when unknown. No consumer reads it
@@ -277,10 +277,10 @@ class WeatherEngine:
             if value is not None:
                 data[key] = value
                 if key == "temperature":
-                    # D2-A: a dedicated outdoor sensor overrides the weather entity, so
+                    # A dedicated outdoor sensor overrides the weather entity, so
                     # the source becomes "sensor" (observational; no behaviour change).
                     data["temperature_source"] = "sensor"
-                    # D2-C1a: capture the overriding sensor's HA state timestamp too, so
+                    # Capture the overriding sensor's HA state timestamp too, so
                     # the recorded timestamp always matches the reported source.
                     data["temperature_last_updated"] = self._state_last_updated_iso(
                         self._hass.states.get(sensor_id))

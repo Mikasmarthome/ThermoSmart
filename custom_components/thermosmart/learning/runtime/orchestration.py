@@ -214,7 +214,7 @@ class ModelOrchestrator:
             except Exception as err:  # isolate a corrupted segment (ENTIRE-model failure)
                 errors.append(f"{name}:restore:{type(err).__name__}")
                 continue
-            # D2-C1a: a successful restore may still have QUARANTINED individual
+            # A successful restore may still have QUARANTINED individual
             # conditioned buckets (fail-closed drop, general learning preserved). Surface
             # that distinctly from a whole-model failure, privacy-safe (reason + count only).
             summary = getattr(model, "restore_quarantine_summary", None)

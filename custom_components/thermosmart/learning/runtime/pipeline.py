@@ -38,7 +38,7 @@ class CompletedEpisode:
     model_name: str
     episode: Any
     decision_id: Optional[str] = None
-    # D2-A: optional outdoor-temperature evidence sidecar (OutdoorEvidence) for
+    # Optional outdoor-temperature evidence sidecar (OutdoorEvidence) for
     # heating / passive-cooling episodes. Observational only — the orchestrator
     # applies model updates from ``episode`` and never reads this. None otherwise.
     outdoor_evidence: Optional[Any] = None
@@ -133,7 +133,7 @@ class RuntimePipeline:
         self._prev_trv_setpoint: Optional[float] = None
         self._last_heating_setpoint: Optional[float] = None
         # Afterheat defect A: the last ABOVE-target setpoint seen during the current
-        # heating run. The H1 overshoot cap reduces trv_setpoint to the target several
+        # heating run. The overshoot cap reduces trv_setpoint to the target several
         # cycles before the (fast-signal) controller_demand ends, so _prev_trv_setpoint
         # at the drive-end step is already == target and the setpoint_before/after
         # drive-end inference is lost. Remembering the run's real above-target setpoint
@@ -262,7 +262,7 @@ class RuntimePipeline:
         raw_demand = snapshot.controller_demand   # before the fallback proxy
         curr_hvac = snapshot.hvac_action
         # Track the last ABOVE-target setpoint of the current heating run (defect A):
-        # the H1 cap reduces the dispatched setpoint to the target before demand ends,
+        # the cap reduces the dispatched setpoint to the target before demand ends,
         # so the step immediately before the drive end no longer carries the boost.
         # The paired timestamp is refreshed ONLY while the setpoint is genuinely above
         # target — never during ordinary at-target maintenance — so the evidence ages

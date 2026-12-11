@@ -1,4 +1,4 @@
-"""HeatingEpisodeBuilder (Phase 6, pure Python)."""
+"""HeatingEpisodeBuilder (pure Python)."""
 from __future__ import annotations
 
 from typing import Optional
@@ -104,7 +104,7 @@ class HeatingEpisodeBuilder(EpisodeBuilder):
             controller=None, trv_binding_id=inp.trv_binding_id,
             confounder_flags=(("continued_heating",) if self._extra.get("continued") else ()),
         )
-        # D2-A: finalise outdoor evidence BEFORE _finalize resets episode state.
+        # Finalise outdoor evidence BEFORE _finalize resets episode state.
         outdoor = self._build_outdoor_evidence(inp.ts)
         return self._finalize(episode, (reason,), outdoor_evidence=outdoor)
 

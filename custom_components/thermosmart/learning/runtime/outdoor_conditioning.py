@@ -1,6 +1,6 @@
-"""Phase D2-B — pure outdoor-conditioning gate (no HA, no I/O, no control).
+"""Phase — pure outdoor-conditioning gate (no HA, no I/O, no control).
 
-Turns a completed HeatRate / HeatLoss episode's D2-A ``OutdoorEvidence`` sidecar
+Turns a completed HeatRate / HeatLoss episode's ``OutdoorEvidence`` sidecar
 into a typed, episode-bound ``HeatRateUpdateContext`` / ``HeatLossUpdateContext``
 — but ONLY when the evidence is trustworthy enough to attribute to a single
 outdoor bucket. This is LEARNING-ONLY: the context is consumed by the models'
@@ -123,7 +123,7 @@ def build_context(model_name: str, episode: Any, evidence: Any,
                 device_profile_key=None, source_refs=source_refs, quality=DataQuality.OK)
         return HeatLossUpdateContext(
             source_episode_id=episode_id, outdoor_temperature_c=mean,
-            indoor_outdoor_delta_c=None,     # D2-B: normalized coefficient stays off
+            indoor_outdoor_delta_c=None,     # Normalized coefficient stays off
             device_profile_key=None, source_refs=source_refs, quality=DataQuality.OK)
     except Exception:
         return None

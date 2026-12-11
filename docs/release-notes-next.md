@@ -96,15 +96,17 @@ Both switches are needed for anything that learns or applies learned values:
 
 ## Room sensors, outages and device handover
 
-* **A room sensor that stays available but stops reporting is no longer trusted.** Once its last report is
-  more than 2 hours old it counts like an unavailable sensor in every part (control, calibration, the supplied
-  temperature, the outage fallback and all learning). The zone regulates on the thermostat's own temperature,
-  learning episodes are marked as disturbed, and a persistent notification appears once per episode. A
-  repeated unchanged value counts as a report. Up to 2 hours of silence are still trusted; after a Home
-  Assistant restart a restored sensor counts as reported at start-up; a sensor that reports less often than
-  every 2 hours is treated as silent between its reports. Before this change (including v1.3.2 and v1.3.3) the
-  last value of such a sensor was trusted without limit and could hold a TRV at the 28 degC cap, see
-  "Known issue in v1.3.3" below.
+* **A valid room temperature is trusted however long it stays unchanged.** Zigbee2MQTT and ZHA write nothing
+  while the temperature is steady, so a healthy sensor in a steady room and a sensor frozen at its last value
+  are the same Home Assistant state. v1.3.4 distrusted any sensor after 2 hours without a report and raised
+  false alarms for healthy sensors; that rule and its notification are removed. An unavailable, unknown,
+  non-numeric or implausible reading is still set aside at once in every part (control, calibration, the
+  supplied temperature, the outage fallback and learning). **Limitation, by design:** a sensor that freezes
+  at a plausible value without becoming unavailable is not detected; ThermoSmart keeps regulating on it (and
+  supplying it to the TRV), so the room can overheat or cool down, with no guaranteed frost protection during
+  such a fault. This removes the protection v1.3.4 gave against the 12-hour 28 degC hold described in "Known
+  issue in v1.3.3" below. Enable availability tracking in your Zigbee integration so that a dead sensor
+  becomes unavailable.
 * **Sensor outage fallback.** A TRV that regulates on a temperature supplied by ThermoSmart is returned to its
   own sensor when no usable room reference exists, and takes the supplied source again only after the room
   sensor has been reliable and the TRV's external input reports a current value. It applies only where
@@ -173,8 +175,10 @@ valve moved, and a reported state is the device's claim.
 * The weather forecast is not used for control (see above).
 * If a stable v1.3.x installation is in use: see below.
 
-## Known issue in v1.3.3 (stable)
+## Frozen room sensors: v1.3.3, v1.3.4 and this beta
 
-The silent-sensor behaviour described under "Room sensors" is present in the published v1.3.2 and v1.3.3:
-a room sensor that stays available but stops reporting is trusted without a time limit. A safety notice and a
-possible v1.3.4 correction are tracked separately from this beta.
+v1.3.2 and v1.3.3 trust a room sensor that stays available but stops reporting without a time limit; in a
+simulated cold room that held a TRV at the 28 degC cap for 12 hours. v1.3.4 limited the trust to 2 hours of
+silence, which also flagged healthy steady sensors. This beta, by owner decision, trusts a valid reading
+without a time limit again (see "Room sensors" above): the 12-hour hold is a documented limitation, not a
+defect that was overlooked.

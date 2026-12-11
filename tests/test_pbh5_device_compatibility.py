@@ -375,18 +375,14 @@ async def test_no_repetition_in_summer(world):
     assert due(False) and not due(True)
 
 
-async def test_a_silent_room_sensor_is_not_kept_alive(world):
+async def test_a_quiet_room_sensor_keeps_the_external_value_alive(world):
+    """A valid reading that stays unchanged (change-only sensor, steady room) is trusted however
+    long: the value is repeated so the device keeps using it, and the source is not taken away."""
     w = external(world)
     assert (await count(w, 1)) == [1]
-    sent = await count(w, 60, report=False)
-    assert sum(sent[:24]) >= 3 and sum(sent[25:]) == 0, "2 h after the last report it ends"
-    assert w.states[SEL][0] == "local_temperature", "the device is given back to its own sensor"
-    # The sensor reports again: the supplied source returns only after a validation period, with a
-    # current value written first (AL6-R2; tests/test_al6r_sensor_outage.py covers the details).
-    w.on_call = lambda domain, service, data: w.states.__setitem__(
-        data["entity_id"], [data["option"], dict(Z2M)]) if service == "select_option" else None
-    sent = await count(w, 5)
-    assert w.states[SEL][0] == "remote_temperature" and sum(sent) >= 1
+    sent = await count(w, 60, report=False)           # 5 h without a single report
+    assert sum(sent[:24]) >= 3 and sum(sent[25:]) >= 5, "repeated throughout"
+    assert w.states[SEL][0] == "remote_temperature", "the device keeps the supplied source"
 
 
 async def test_sensor_without_a_timestamp_is_not_fresh(world):
@@ -396,15 +392,14 @@ async def test_sensor_without_a_timestamp_is_not_fresh(world):
     assert sum(await count(w, 10, report=False)) == 0
 
 
-async def test_one_stale_sensor_of_several_stops_the_repetition(world):
-    """A second sensor that stays silent through 2 h of elevated heating demand is suspected;
-    from then on its stale value must not be kept alive on the device."""
+async def test_a_quiet_second_sensor_does_not_stop_the_repetition(world):
+    """An old report time is no evidence of a failure: a second sensor last reported 3 h ago
+    with a valid value keeps the repetition going."""
     w = external(world, cfg={"temp_sensors": [T, "sensor.t2"]})
     w.states["sensor.t2"] = ["20.0", {}]
     w.reported["sensor.t2"] = w.clock.now_utc() - timedelta(hours=3)
     sent = await count(w, 36)
-    assert sum(sent[:20]) >= 1, "trusted while the silent-demand period is shorter than 2 h"
-    assert sum(sent[27:]) == 0, "suspected after 2 h of demand: no more repetition"
+    assert sum(sent[:20]) >= 1 and sum(sent[27:]) >= 1
 
 
 async def test_failed_command_is_repeated_and_does_not_count(world):

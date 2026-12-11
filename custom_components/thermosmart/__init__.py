@@ -199,7 +199,7 @@ def _validate_sensors(hass: HomeAssistant, cfg: dict) -> None:
 LEARNING_UNLOAD_TIMEOUT_SECONDS: float = 30
 _UNFINISHED_UNLOADS = "unfinished_learning_unloads"
 _LEFT_ELEVATED = "left_elevated_setpoints"      # entry id -> {climate entity: ordinary setpoint}
-_LEFT_SOURCES = "left_temperature_sources"      # entry id -> {"release": {...}, "check": {...}} (A05-11)
+_LEFT_SOURCES = "left_temperature_sources"      # entry id -> {"release": {...}, "check": {...}}
 
 
 def _listen_stop(hass: HomeAssistant, handler):
@@ -361,7 +361,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await learning_shadow.async_setup()
         coordinator.attach_learning_shadow(learning_shadow)
         entry_store["learning_shadow"] = learning_shadow
-        # PBH1 R4: flush dirty Learning state on a full Home Assistant shutdown (a STOP that
+        # Flush dirty Learning state on a full Home Assistant shutdown (a STOP that
         # never calls async_unload_entry). The flush goes through async_flush ->
         # PersistenceOrchestrator, so the L2 write-safety gate still applies — a session that
         # blocked writes after a failed/incompatible load will NOT flush (no new overwrite
@@ -409,7 +409,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # From here on only what gives control back may reach devices.
             elevated = coordinator.elevated_setpoints()
             # A source the user selected but ThermoSmart supplies is left only when the zone goes for
-            # good (disabled or removed), never on a reload (A05-11).
+            # good (disabled or removed), never on a reload.
             release = coordinator.temperature_sources_to_hand_back()
             coordinator.async_begin_shutdown()
             check = await coordinator._async_restore_temp_source()

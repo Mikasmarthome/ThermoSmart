@@ -15,7 +15,7 @@ Each config entry gets its own diagnostics payload:
     same privacy-scanned data-shaping helpers already in export.py.
 
 Deliberately NOT surfaced here (see the export -> diagnostics migration
-audit this module was introduced for):
+this module was introduced for):
   - raw Learning model coefficients / adaptation-candidate internals
     (export.py's former _learning_research_data()) — genuinely internal
     research-engine detail, not actionable for support/debugging. The

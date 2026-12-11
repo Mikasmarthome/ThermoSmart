@@ -80,7 +80,7 @@ class MaintenanceMixin:
         def _dispatch_payloads(setpoint_c: float) -> list[dict]:
             """Resolve one setpoint through the SAME per-device clamp/step/
             profile-active logic as regular TRV dispatch (Device Compatibility
-            P1) — min_temp/max_temp/target_temp_step and a de-activated device
+            ) — min_temp/max_temp/target_temp_step and a de-activated device
             profile are respected exactly like ``_apply_temperature()``'s own
             dispatch, instead of writing the raw constant straight to
             ``climate.set_temperature``. Unit conversion happens exactly once,

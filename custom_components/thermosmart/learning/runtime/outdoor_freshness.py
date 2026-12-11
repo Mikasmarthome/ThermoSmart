@@ -1,10 +1,10 @@
-"""Phase D2-C1a — outdoor-temperature freshness observability (pure, no HA, no I/O).
+"""Phase — outdoor-temperature freshness observability (pure, no HA, no I/O).
 
 Exposes what is KNOWN about the recency of the live outdoor-temperature reading,
 without ever inventing certainty. This is strictly observational: it feeds no
-prediction, TPI, Preheat, regime or control path, and it does NOT change D2-B
+prediction, TPI, Preheat, regime or control path, and it does NOT change
 learning acceptance (which keeps its own ``OutdoorEvidence.freshness_known = False``
-policy from D2-A).
+policy from).
 
 Key distinction the policy insists on:
   * A Home Assistant *state* timestamp (``state.last_updated`` / ``last_changed``)

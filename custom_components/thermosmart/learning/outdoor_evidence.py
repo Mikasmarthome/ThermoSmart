@@ -1,6 +1,6 @@
 """Outdoor-temperature evidence for Learning episodes (pure Python, no HA).
 
-Phase D2-A / D2-A.1. This module captures *trustworthy* outdoor-temperature
+This module captures *trustworthy* outdoor-temperature
 evidence over the life of a heating or passive-cooling episode and exposes it as
 an immutable, optional sidecar (:class:`OutdoorEvidence`). It is STRICTLY
 observational:
@@ -24,7 +24,7 @@ Two distinct coverage metrics are reported:
   cadence policy below), so a long sensor dropout cannot be silently
   extrapolated as fully observed. :attr:`OutdoorEvidence.conditioning_ready`
   summarises whether the evidence is dense enough to be trusted by a future
-  conditioned learner (D2-B); D2-A.1 only exposes the flag, it consumes nothing.
+  conditioned learner; the previous step only exposes the flag, it consumes nothing.
 
 Cadence / interval policy
 -------------------------
@@ -65,7 +65,7 @@ from typing import Optional
 from .contracts import DataQuality, Measurement
 
 OUTDOOR_EVIDENCE_SCHEMA_VERSION = 2
-# v1 = D2-A (no temporal-coverage state); v2 = D2-A.1. Both are restorable.
+# v1 = (no temporal-coverage state); v2 = the previous step. Both are restorable.
 _SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2})
 
 # Qualities whose value may be used as outdoor evidence. A STALE reading is still
@@ -82,7 +82,7 @@ _PLAUSIBLE_MAX_C = 50.0
 _CADENCE_MS = 300_000
 _MAX_HOLD_MS = 2 * _CADENCE_MS            # 600 s: one skipped poll tolerated
 # Minimum temporal coverage for the evidence to be a candidate for conditioned
-# learning. Observational hint only (D2-A.1/D2-A.2 consume nothing).
+# learning. Observational hint only (nothing consumes it yet).
 _MIN_TEMPORAL_COVERAGE = 0.5
 _MIN_USABLE_FOR_CONDITIONING = 2
 
@@ -250,7 +250,7 @@ class OutdoorEvidenceAccumulator:
         if self._sample_count == 0:
             return None
 
-        # F1/F3: normalise the episode-end offset and detect corrupt persisted
+        # Normalise the episode-end offset and detect corrupt persisted
         # offsets BEFORE any float arithmetic. An offset that is not representable
         # as a finite float (e.g. 10**400) is impossible, and a guard offset
         # beyond the actual episode end means subsequent readings were silently
@@ -264,10 +264,10 @@ class OutdoorEvidenceAccumulator:
                 end_off = int(end_offset_ms)
             for o in (self._last_offset, self._last_usable_offset):
                 if o is not None and not math.isfinite(float(o)):
-                    corrupt_offset = True            # F1: not float-representable
+                    corrupt_offset = True            # Not float-representable
             if end_off is not None and self._last_offset is not None \
                     and self._last_offset > end_off:
-                corrupt_offset = True                # F3: guard offset beyond episode end
+                corrupt_offset = True                # Guard offset beyond episode end
         except (OverflowError, ValueError):
             corrupt_offset = True
 
@@ -301,7 +301,7 @@ class OutdoorEvidenceAccumulator:
                 and not _in_range(mean, self._min, self._max):
             mean = None                                  # finalized mean-range validation
         if corrupt_offset:
-            mean = None                                  # F1/F3: offset corruption -> unusable
+            mean = None                                  # Offset corruption -> unusable
         if mean is not None:
             mean = round(mean, 4)
 
@@ -421,7 +421,7 @@ class OutdoorEvidenceAccumulator:
             wsum = _req_float(data, "wsum")
             vwsum = _req_float(data, "vwsum")
             ssum = _req_float(data, "ssum")
-            # v1 (D2-A) lacks explicit temporal-coverage state: fall back to the
+            # v1 lacks explicit temporal-coverage state: fall back to the
             # recorded weight sum as a best-effort covered time, and to the last
             # usable offset for the ordering guard.
             covered = _opt_float(data, "cov") if "cov" in data else wsum
@@ -566,7 +566,7 @@ def _opt_float(d: dict, key: str):
 
 def _opt_offset(d: dict, key: str):
     """Optional non-negative integer offset (ms). None stays None; bool / float /
-    non-int -> :data:`_INVALID`. F1: an int so large it cannot be represented as a
+    non-int -> :data:`_INVALID`. An int so large it cannot be represented as a
     finite float (e.g. ``10**400``, which would overflow the later tail
     arithmetic) is impossible and also rejected -> :data:`_INVALID`."""
     raw = d.get(key)

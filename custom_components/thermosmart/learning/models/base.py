@@ -23,7 +23,7 @@ FRESHNESS_GRACE_DAYS = 14.0
 FRESHNESS_FLOOR_DAYS = 90.0
 FRESHNESS_FLOOR = 0.45
 STALE_THRESHOLD = 0.70
-# PBH4 L7: a model timestamp this far ahead of "now" is clock skew (tolerated, age 0); further
+# A model timestamp this far ahead of "now" is clock skew (tolerated, age 0); further
 # ahead it is invalid evidence (clock jump / corrupt data) and never counts as fresh.
 FUTURE_SKEW_TOLERANCE_S = 300.0
 
@@ -94,7 +94,7 @@ def outlier_z(sample: float, value: float, dispersion: float, *, floor: float = 
     return abs(sample - value) / dispersion
 
 
-# -- persisted conditioned-bucket validation (D2-C1a) -------------------------
+# -- persisted conditioned-bucket validation -------------------------
 #
 # HeatRateModel and HeatLossModel share the EXACT conditioned-bucket dict schema
 # (key/rate_c_per_h/effective_n/dispersion/sample_count[/last_update_ts]) and the
@@ -283,7 +283,7 @@ def freshness_from_age(
     """
     if now is None or last_update_ts is None:
         return 1.0, None
-    # PBH4 L7: a PRESENT but invalid or far-future timestamp is no longer read as "fresh"
+    # A PRESENT but invalid or far-future timestamp is no longer read as "fresh"
     # (it used to: negative age <= grace, and a naive/aware mix raised). Missing stays
     # (1.0, None) as documented above; applicability of missing evidence is decided by
     # ``assess_freshness`` at the control consumer, not by this confidence helper.

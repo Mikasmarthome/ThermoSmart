@@ -28,7 +28,7 @@ from .shadow import (
 
 RUNTIME_SCHEMA_VERSION = 1
 
-# PBH1 (L2): the ONLY restore-error shape that does NOT block writes — the D2-C1a per-bucket
+# the ONLY restore-error shape that does NOT block writes — the per-bucket
 # quarantine, which drops a single corrupt conditioned bucket while PRESERVING the model's
 # general learning (a known-safe fine-grained isolation). Matched by its exact, strict format
 # ``<model>:quarantine:<reason>:<count>`` so no unrelated or future restore-failure string
@@ -127,7 +127,7 @@ class RuntimeHealth:
     restore_errors: int = 0
     restore_schema_mismatch: bool = False
     restore_error_reasons: tuple = ()
-    # PBH1 (L2): persistence-safety observability. ``persistence_writes_blocked`` is True
+    # persistence-safety observability. ``persistence_writes_blocked`` is True
     # when the original payload is being preserved and NO save will occur this session;
     # ``persistence_block_reason`` is a privacy-safe slug (load_failed / schema_incompatible
     # / invalid_zones / restore_malformed) or None; ``storage_load_outcome`` is
@@ -168,15 +168,15 @@ class _ZoneRuntime:
         self.last_preheat_plan: Any = None
         self.last_decision_id: Optional[str] = None
         self.last_regime: Optional[str] = None
-        # AL3a: adaptive parameters of the direct-valve controller (used only for zones whose
+        # Adaptive parameters of the direct-valve controller (used only for zones whose
         # TRVs are all controlled by valve position; see models/valve_tpi.py).
         from ...const import TPI_COEF_INT_DEFAULT
         from ..models.valve_tpi import ValveTpiModel
         self.valve_tpi = ValveTpiModel(TPI_COEF_INT_DEFAULT)
-        # AL3b: the same for zones with setpoint TRVs (models/setpoint_tpi.py).
+        # The same for zones with setpoint TRVs (models/setpoint_tpi.py).
         from ..models.setpoint_tpi import SetpointTpiModel
         self.setpoint_tpi = SetpointTpiModel()
-        # AL6: what the learned pre-heating time lacks, measured at the start of comfort periods.
+        # What the learned pre-heating time lacks, measured at the start of comfort periods.
         from ..models.preheat_timing import PreheatTimingModel
         self.preheat_timing = PreheatTimingModel()
 
@@ -275,7 +275,7 @@ class LearningRuntime:
         # D6: restore-error observability (session-scoped, set once at load).
         self._restore_errors: list[str] = []
         self._restore_schema_mismatch: bool = False
-        # PBH1 (L2): the distinct restore outcome for this session, set once at load.
+        # the distinct restore outcome for this session, set once at load.
         # "none" until setup runs; one of fresh_missing / ok / read_failed /
         # schema_incompatible / malformed afterwards.
         self._restore_outcome: str = "none"
@@ -361,8 +361,8 @@ class LearningRuntime:
 
         if startup_ok and not pipe_result.disturbed and not pipe_result.deduplicated:
             for ce in pipe_result.completed:
-                # D2-B (learning-only): attach an outdoor-conditioning context for
-                # HeatRate/HeatLoss when this episode's D2-A outdoor evidence passes
+                # (learning-only): attach an outdoor-conditioning context for
+                # HeatRate/HeatLoss when this episode's outdoor evidence passes
                 # the acceptance gate. The general bucket updates regardless; a
                 # context only ever ADDS a conditioned bucket. Any builder failure
                 # degrades to an unconditioned update (ctx stays None). Published
@@ -482,7 +482,7 @@ class LearningRuntime:
         from .persistence import LoadOutcome
         outcome = self._persistence.load_outcome
         if outcome is LoadOutcome.READ_FAILED:
-            # PBH1 (L2): a temporary/failed read is NOT a fresh install. Preserve the
+            # a temporary/failed read is NOT a fresh install. Preserve the
             # original payload — block all writes for this session — and keep deterministic
             # heating running on a fresh in-memory runtime (non-persistent this session).
             self._restore_outcome = "read_failed"
@@ -501,10 +501,10 @@ class LearningRuntime:
         # restore/isolation semantics — a schema mismatch still discards the
         # payload, and per-segment restore still isolates/reinitialises.
         #
-        # PBH1 (L2): classify the restore outcome and BLOCK writes for this session whenever
+        # classify the restore outcome and BLOCK writes for this session whenever
         # the original payload could not be safely and fully restored — an incompatible
         # runtime schema, an invalid zones structure, or any genuine per-segment restore
-        # failure. The ONLY restore error that does NOT block is the D2-C1a per-bucket
+        # failure. The ONLY restore error that does NOT block is the per-bucket
         # quarantine (``...:quarantine:...``), a known-safe fine-grained isolation that
         # preserves the model's general learning by design. Returns a privacy-safe outcome
         # slug.
@@ -530,7 +530,7 @@ class LearningRuntime:
             if errs:
                 # Only privacy-safe "segment:op:ExceptionType" / "...:quarantine:..." strings.
                 self._restore_errors.extend(errs)
-        # Any restore error that is NOT a benign D2-C1a bucket quarantine means the original
+        # Any restore error that is NOT a benign bucket quarantine means the original
         # was not fully restored -> preserve it (block writes).
         if any(not _is_benign_quarantine_error(e) for e in self._restore_errors):
             self._block_writes("restore_malformed")
@@ -538,7 +538,7 @@ class LearningRuntime:
         return "ok"
 
     def _block_writes(self, reason: str) -> None:
-        # PBH1 (L2): block persistence for this session when present. A runtime with no
+        # block persistence for this session when present. A runtime with no
         # injected store (``_persistence is None``) has NO save path at all, so there is
         # nothing to block — the preserve-the-original contract is trivially satisfied.
         if self._persistence is not None:

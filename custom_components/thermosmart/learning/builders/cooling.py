@@ -1,4 +1,4 @@
-"""PassiveCoolingEpisodeBuilder (Phase 6, pure Python)."""
+"""PassiveCoolingEpisodeBuilder (pure Python)."""
 from __future__ import annotations
 
 from ..contracts import Regime
@@ -79,7 +79,7 @@ class PassiveCoolingEpisodeBuilder(EpisodeBuilder):
         reasons = (reason,)
         if self._extra.get("relative_only"):
             reasons = reasons + (ReasonCode.RELATIVE_COOLING_ONLY,)
-        # D2-A: finalise outdoor evidence BEFORE _finalize resets episode state.
+        # Finalise outdoor evidence BEFORE _finalize resets episode state.
         outdoor = self._build_outdoor_evidence(inp.ts)
         return self._finalize(episode, reasons, outdoor_evidence=outdoor)
 

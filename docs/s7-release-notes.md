@@ -35,5 +35,4 @@ Applies to v1.4.0-beta.1 (the release after v1.3.5). The version bump is a separ
 ## Not part of this change
 
 No version bump, tag or release. The global 28 °C TPI setpoint cap is
-unchanged and tracked for a later phase. Outstanding private-test work is
-tracked in [private-test-coverage-debt.md](private-test-coverage-debt.md).
+unchanged and tracked for a later phase.

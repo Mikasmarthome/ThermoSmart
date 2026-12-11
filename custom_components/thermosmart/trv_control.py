@@ -80,7 +80,7 @@ class _DispatchStats:
         self.effective_setpoints_by_entity: dict = {}
         # entity_id per failed dispatch attempt (may repeat within one cycle across
         # dispatch paths) — feeds the coordinator's per-entity consecutive-failure
-        # counter (Device Compatibility P1). Not privacy-sensitive: consumed only
+        # counter (Device Compatibility). Not privacy-sensitive: consumed only
         # in-process by the coordinator, never itself exported or stored.
         self.failed_entity_ids: list = []
         # D5a/O1: devices already holding the requested setpoint within tolerance
@@ -525,7 +525,7 @@ class TRVControlMixin:
         if room_temp is None:
             return
 
-        # PB1 defect 1: calibration needs a valid INDEPENDENT room-temperature
+        # defect 1: calibration needs a valid INDEPENDENT room-temperature
         # reference. When no external sensor is available, current_temp is the TRV's
         # own current_temperature fallback (see _compute_recommendation); calibrating a
         # TRV against its own sensor is circular, so skip. room_reference_available is
@@ -624,7 +624,7 @@ class TRVControlMixin:
                 )
                 continue
 
-            # PB1 defect 2: do not calibrate when the existing calibration value cannot
+            # defect 2: do not calibrate when the existing calibration value cannot
             # be reliably read. The change-threshold below compares against this value,
             # so a guessed 0.0 (the previous behaviour on an unreadable state) could
             # write a wrong offset over an unknown real one. Skip instead. A legitimate
@@ -679,7 +679,7 @@ class TRVControlMixin:
             try:
                 await async_device_command(
                     self, "number", "set_value", {"entity_id": cal_entity, "value": clamped})
-            except Exception as err:             # A05-07: a failing write is seen, the next cycle retries
+            except Exception as err:             # A failing write is seen, the next cycle retries
                 _LOGGER.warning(
                     "ThermoSmart '%s': calibration of %s was not accepted: %s",
                     self.zone_name, cal_entity, err)
@@ -751,7 +751,7 @@ class TRVControlMixin:
     def _snap_to_device_step(self, entity_id: str, state, value: float) -> float:
         """Snap value to the TRV's target_temp_step if the attribute is present.
 
-        Known documented limitation (Temperature-Unit audit): unlike
+        Known documented limitation : unlike
         min_temp/max_temp/current_temperature/temperature, HA's climate
         platform does NOT normalize target_temp_step to the system unit —
         it is exposed exactly as the entity itself reports it. A step is an
@@ -955,7 +955,7 @@ class TRVControlMixin:
 
         trv_setpoint = recommendation.get("trv_setpoint", target)
         tolerance = recommendation.get("_setpoint_tolerance", cfg.get("temp_tolerance", 0.5))
-        # H1-P1 (§5) boost-release intent: the controller is in the at-target
+        # (§5) boost-release intent: the controller is in the at-target
         # suppression regime (hysteresis-aware) and therefore commands no positive
         # boost this cycle. Any device setpoint still sitting above the device-resolved
         # control setpoint is leftover boost that must be released even within
@@ -988,7 +988,7 @@ class TRVControlMixin:
                 if self._direct_valve(entity_id) else trv_setpoint, _profile)
             current_setpoint = to_internal_temperature_c(self.hass, state.attributes.get("temperature"))
             if current_setpoint is not None:
-                # H1-P1 (§5) corrective-reduction override: while the controller is in
+                # (§5) corrective-reduction override: while the controller is in
                 # the boost-release regime, a DOWNWARD move to the device-RESOLVED
                 # control setpoint must dispatch even when the drop is smaller than the
                 # configured tolerance. Otherwise a large tolerance (e.g. 2.0°C) leaves
@@ -1103,7 +1103,7 @@ class TRVControlMixin:
 
         Returns _DispatchStats with per-valve write counts.
         The valve write is a bounded blocking device command: a rejected or unanswered write is
-        recorded as a failure in the returned stats (A05-07).
+        recorded as a failure in the returned stats.
         """
         stats = _DispatchStats()
         valve_map = getattr(self, "_auto_valve_map", {})
@@ -1189,7 +1189,7 @@ class TRVControlMixin:
                 "ThermoSmart '%s': Ventil %s → %d%%",
                 self.zone_name, valve_entity, target_pct,
             )
-            # A05-07: a blocking, time-bounded call, so a device that rejects or never answers
+            # A blocking, time-bounded call, so a device that rejects or never answers
             # the write is a failure in the statistics (learning and diagnostics) instead of a
             # successful dispatch. The next cycle compares the reported position and retries.
             _valve_exc = None
@@ -1218,7 +1218,7 @@ class TRVControlMixin:
         Das macht die TRV-eigene Regelung deutlich präziser und vermeidet
         Konflikte zwischen TRV-interner Logik und ThermoSmart-Kalibrierung.
 
-        Schreibt nur wenn Wert sich um mindestens 0.3°C geändert hat (PB3). Geräte, die ohne
+        Schreibt nur wenn Wert sich um mindestens 0.3°C geändert hat. Geräte, die ohne
         neue Werte auf ihren eigenen Sensor zurückfallen, bekommen den aktuellen Wert außerdem
         regelmäßig (``external_temp_refresh_seconds``), aber nur solange die Raumsensoren
         nachweislich noch melden und das Gerät die externe Quelle benutzt.
@@ -1230,7 +1230,7 @@ class TRVControlMixin:
         gesteuert wird. Learning liest die konfigurierten HA-Temperatursensoren,
         nicht diese Entity, und ist davon nicht betroffen.
 
-        H1: the device regulates on the value written here, so it must receive the
+        The device regulates on the value written here, so it must receive the
         validated FAST room signal (``fast_room_temp``) rather than the EMA-smoothed
         ``current_temp`` — otherwise the device's own loop would track a lagging
         room temperature and keep heating past target. Falls back to the smoothed
@@ -1239,7 +1239,7 @@ class TRVControlMixin:
         if not self._active_control:
             return
 
-        # PBH3 (F5): the value written here must come from an INDEPENDENT room sensor.
+        # The value written here must come from an INDEPENDENT room sensor.
         # Without one (sensor missing, rejected, unavailable) current_temp/fast_room_temp
         # are the TRV's own fallback reading; writing that back into the TRV's external
         # input is a feedback loop. Skip and leave the device on its own sensor.
@@ -1280,7 +1280,7 @@ class TRVControlMixin:
             step = finite_float(state.attributes.get("step"))
             self._track_external_supply(climate_id, current_val, step)
 
-            # PB3: transmission threshold reduced 0.5°C → 0.3°C (write when the absolute
+            # Transmission threshold reduced 0.5°C → 0.3°C (write when the absolute
             # difference reaches/exceeds 0.3°C). The `- 1e-9` keeps the inclusive
             # boundary robust against 0.1°C-quantized floating-point deltas (e.g. a
             # genuine 0.3°C change computing as 0.2999…) without rounding arbitrary

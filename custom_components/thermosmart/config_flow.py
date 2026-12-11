@@ -51,7 +51,7 @@ class _NullableEntitySelector(selector.EntitySelector):
         return super().__call__(data)
 
 
-# ── Optional entity pickers can be emptied (R7) ─────────────────────────────
+# ── Optional entity pickers can be emptied ─────────────────────────────
 #
 # An optional picker that carries ``default=<current value>`` brings the old value back as soon as
 # the user clears it (the browser then leaves the key out, and the schema fills the default in).
@@ -85,7 +85,7 @@ def _with_cleared(user_input: dict, schema: vol.Schema) -> dict:
 # ── Validierung ─────────────────────────────────────────────────────────────
 
 def _validate_temps(data: dict) -> dict[str, str]:
-    """Cross-field temperature check for the ordinary presets (U1).
+    """Cross-field temperature check for the ordinary presets.
 
     Comfort, night and away temperatures are INDEPENDENT: every ordering (and equal
     values) is valid, e.g. comfort 20.5 / away 19.0 / night 18.0. The only per-field

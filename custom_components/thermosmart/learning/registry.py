@@ -79,7 +79,7 @@ class EpisodeDefinition:
     """Declaration of one materialised episode type.
 
     ``open_predicate`` / ``close_predicate`` / ``abort_predicate`` are optional
-    and purely declarative here — no builder logic runs in Phase 2.
+    and purely declarative here — no builder logic runs in.
     """
 
     episode_type: EpisodeType

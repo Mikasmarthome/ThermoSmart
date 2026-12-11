@@ -23,7 +23,7 @@ class SaveTrigger(Enum):
 
 
 class LoadOutcome(Enum):
-    """PBH1: the DISTINCT outcomes of a storage load, so a confirmed-missing file (a fresh
+    """The DISTINCT outcomes of a storage load, so a confirmed-missing file (a fresh
     install, safe to persist over) is never conflated with a temporary read failure or an
     incompatible payload (both of which must preserve the original)."""
 
@@ -56,7 +56,7 @@ class _DirtyState:
     save_count: int = 0
     failed_saves: int = 0
     dirty_seq: int = 0
-    # PBH2-P: outcomes that are NOT a confirmed save (the data stays dirty).
+    # Outcomes that are NOT a confirmed save (the data stays dirty).
     queued_saves: int = 0
     unconfirmed_saves: int = 0
     deferred_saves: int = 0
@@ -77,7 +77,7 @@ class PersistenceOrchestrator:
         self._policy = policy or SavePolicy()
         self._s = _DirtyState()
         self._warnings: list[str] = []
-        # PBH1 (L2): session write-safety gate. Once blocked, NO save path (periodic,
+        # session write-safety gate. Once blocked, NO save path (periodic,
         # important, forced flush, unload, shutdown) may persist — the gate is checked in
         # _do_save, which every path funnels through, so ``force`` never bypasses it. This
         # preserves the original on-disk payload after a failed/incompatible load or restore.
@@ -115,7 +115,7 @@ class PersistenceOrchestrator:
         return self._blocked_save_attempts
 
     def block_writes(self, reason: str) -> None:
-        """PBH1 (L2): block all persistence for this session (preserve the original payload).
+        """ block all persistence for this session (preserve the original payload).
         Idempotent — the FIRST reason is kept (the earliest, most-specific cause). Pure flag
         set; never raises, never touches heating control."""
         if not self._writes_blocked:
@@ -178,7 +178,7 @@ class PersistenceOrchestrator:
         return await self._do_save(now_iso, payload_builder, flush=True)
 
     async def _do_save(self, now_iso: str, payload_builder, *, flush: bool = False) -> bool:
-        # PBH1 (L2): the session write gate. Checked BEFORE building or writing the payload,
+        # the session write gate. Checked BEFORE building or writing the payload,
         # so EVERY save path — periodic, important, authoritative, and a forced flush on
         # unload/reload/shutdown — is covered and ``force`` cannot bypass it. The dirty flag
         # is deliberately left set so a later clean session (new orchestrator) still sees
@@ -189,7 +189,7 @@ class PersistenceOrchestrator:
             self._trim_warnings()
             return False
         guarded = getattr(self._store, "async_save_guarded", None)
-        # PBH2-P: a write to this key is already running. Do not build a payload or start a
+        # A write to this key is already running. Do not build a payload or start a
         # second write; the data stays dirty and the next opportunity retries.
         if guarded is not None and not flush and getattr(self._store, "write_in_flight", False):
             self._note_unconfirmed("queued")
@@ -240,7 +240,7 @@ class PersistenceOrchestrator:
             self._trim_warnings()
 
     async def load(self) -> Optional[Mapping[str, Any]]:
-        # PBH1 (L2): distinguish a confirmed-missing file (fresh install, MISSING) from a
+        # distinguish a confirmed-missing file (fresh install, MISSING) from a
         # temporary read failure (READ_FAILED). A read failure must NOT look like "nothing
         # stored yet" — the caller preserves the original and blocks writes in that case.
         try:
@@ -257,12 +257,12 @@ class PersistenceOrchestrator:
         return {"dirty": self._s.dirty, "important": self._s.important,
                 "last_save": self._s.last_save_iso, "save_count": self._s.save_count,
                 "failed_saves": self._s.failed_saves, "policy_version": self._policy.policy_version,
-                # PBH2-P: saves that were not confirmed (the data stayed dirty).
+                # Saves that were not confirmed (the data stayed dirty).
                 "last_save_status": self._s.last_save_status,
                 "queued_saves": self._s.queued_saves,
                 "unconfirmed_saves": self._s.unconfirmed_saves,
                 "deferred_saves": self._s.deferred_saves,
-                # PBH1 (L2) persistence-safety observability (privacy-safe slugs only).
+                # persistence-safety observability (privacy-safe slugs only).
                 "writes_blocked": self._writes_blocked,
                 "block_reason": self._block_reason,
                 "load_outcome": self._load_outcome.value,

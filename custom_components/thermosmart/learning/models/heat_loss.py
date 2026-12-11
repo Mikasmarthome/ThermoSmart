@@ -240,7 +240,7 @@ class HeatLossDiagnostics:
     missing_optional_evidence: tuple[str, ...]
     model_version: int
     parameter_version: int
-    # D2-C1a: conditioned buckets dropped at the last restore (fail-closed quarantine).
+    # Conditioned buckets dropped at the last restore (fail-closed quarantine).
     # Privacy-safe: a count and a reason-slug tally only (no keys, no stored values).
     quarantined_bucket_count: int = 0
     quarantined_bucket_reasons: Mapping[str, int] = field(default_factory=dict)
@@ -292,7 +292,7 @@ class HeatLossModel:
         self._device_prior = device_prior
         self._extractor = extractor or FeatureExtractor()
         self._state = self._empty_state()
-        # D2-C1a: key -> reason slug for conditioned buckets quarantined at the last
+        # Key -> reason slug for conditioned buckets quarantined at the last
         # deserialize_state. Session-scoped restore metadata, not persisted state.
         self._last_restore_quarantine: dict[str, str] = {}
 
@@ -522,7 +522,7 @@ class HeatLossModel:
     def _loss_prediction(self, rate, sample_count, *, learned, fallback, bucket, reasons,
                          missing, relative_only, cap=None) -> Prediction:
         rate = float(rate)
-        # D2-C1a: defensive plausibility guard. No malformed, non-finite or out-of-range
+        # Defensive plausibility guard. No malformed, non-finite or out-of-range
         # loss rate may reach an active prediction (a concern once conditioned buckets
         # become selectable). A valid learned/general/prior loss rate is a finite positive
         # magnitude within [0, max_rate], so this never changes an existing valid value.
@@ -614,7 +614,7 @@ class HeatLossModel:
     # -- diagnostics / export -------------------------------------------
 
     def restore_quarantine_summary(self) -> Mapping[str, int]:
-        """D2-C1a: privacy-safe tally (reason slug -> count) of conditioned buckets
+        """Privacy-safe tally (reason slug -> count) of conditioned buckets
         dropped at the last ``deserialize_state``. Empty when nothing was quarantined.
         Distinct from an ENTIRE-model restore failure, which raises in deserialize and
         is surfaced by the orchestrator as a ``heat_loss:restore:<ExcType>`` entry."""
@@ -750,7 +750,7 @@ class HeatLossModel:
         errors = self.validate_state(state)
         if errors:
             raise ValueError(f"invalid heat-loss state: {errors}")
-        # D2-C1a: load conditioned buckets one at a time, quarantining any that fail
+        # Load conditioned buckets one at a time, quarantining any that fail
         # validation. The general and normalized buckets (validated above) and every
         # VALID conditioned bucket are preserved even when a sibling bucket is corrupt.
         buckets, quarantine = quarantine_buckets(

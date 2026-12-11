@@ -1,4 +1,4 @@
-"""Serialised, bounded and honest storage writes for the Learning stores (PBH2-P).
+"""Serialised, bounded and honest storage writes for the Learning stores (P).
 
 Home Assistant's ``Store.async_save`` has three properties the Learning code must
 not ignore:

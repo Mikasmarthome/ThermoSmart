@@ -34,10 +34,7 @@ from .const import (
     DOMAIN,
     ROOM_SENSOR_MAX_REPORT_AGE_SECONDS,
     ROOM_SENSOR_DEMAND_MARGIN_C,
-    ROOM_SENSOR_COOLING_MAX_SILENCE_SECONDS,
-    ROOM_SENSOR_COOLING_MIN_GAP_C,
     ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS,
-    ROOM_SENSOR_IDLE_DUTY_PCT,
     ROOM_SENSOR_UNCAPPED_SETPOINT_C,
     PRESENCE_UNKNOWN_RETENTION_SECONDS,
     DEFAULT_SCAN_INTERVAL,
@@ -400,9 +397,7 @@ class ThermoSmartCoordinator(
         # in a small dedicated store (independent of Learning) so a restart cannot replay a dead
         # sensor into a new trusted heating period.
         self._silence_ref_target: float | None = None
-        # Previous cycle's own heat demand (percent), outdoor temperature and control mode.
-        self._silence_ref_duty: float | None = None
-        self._silence_ref_outdoor: float | None = None
+        # Previous cycle: did ThermoSmart drive the thermostat past its own cap (valve or boost)?
         self._silence_ref_uncapped: bool = False
         # Source of current_temp in the previous cycle ("room" sensor or "trv" fallback): a switch
         # is a step between two sensors, not a temperature trend.
@@ -1522,8 +1517,6 @@ class ThermoSmartCoordinator(
                 recommendation["tpi_coef_int"] = round(coef_int, 3)
                 recommendation["tpi_coef_ext"] = round(coef_ext, 5)
                 recommendation["tpi_valve_direct"] = has_valve
-                self._silence_ref_duty = recommendation["tpi_duty_cycle"]
-                self._silence_ref_outdoor = weather_data.get("temperature")
                 _sp = recommendation.get("trv_setpoint")
                 self._silence_ref_uncapped = bool(has_valve) or (
                     isinstance(_sp, (int, float)) and target is not None
@@ -2722,7 +2715,7 @@ class ThermoSmartCoordinator(
         # The next cycle judges report silence against this cycle's heating target.
         self._silence_ref_target = effective_target
         self._silence_ref_known = True
-        self._silence_ref_duty = None          # set below once this cycle's demand is known
+        self._silence_ref_uncapped = False     # set below once this cycle's command is known
         return {
             "zone_name": self.zone_name,
             "mode": mode,
@@ -3138,15 +3131,14 @@ class ThermoSmartCoordinator(
         (MQTT/Zigbee2MQTT without force_update, ZHA) do not write an unchanged value, so a healthy
         sensor at a steady temperature looks exactly like a dead one that stays available. Report
         age alone is therefore not evidence of a failure. Silence only counts while the reading
-        makes control heat (below the previous cycle's effective target) or while the room should
-        cool (see below). No heating target (summer, window open, frost/off) never counts.
+        makes control heat (below the previous cycle's effective target). A room at or above its
+        target, or no heating target (summer, window open, frost/off) never count.
 
-        Three checks (Audit 06 D1): ``ROOM_SENSOR_MAX_REPORT_AGE_SECONDS`` while the value is more
-        than ``ROOM_SENSOR_DEMAND_MARGIN_C`` below the target (elevated demand); any smaller deficit
-        (control still adds heat on it) for the same limit under direct valve control, else the
-        longer ``ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS``; and expected cooling - ThermoSmart's own
-        demand idle while it is clearly colder outside - for
-        ``ROOM_SENSOR_COOLING_MAX_SILENCE_SECONDS``. After any of them, without a new report, the sensor is suspected and LATCHED:
+        Two checks (Audit 06 D1): ``ROOM_SENSOR_MAX_REPORT_AGE_SECONDS`` while the value is more
+        than ``ROOM_SENSOR_DEMAND_MARGIN_C`` below the target (elevated demand), and
+        ``ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS`` for a smaller deficit while ThermoSmart drives the
+        thermostat past its own cap (valve control or a setpoint well above the target). After
+        either, without a new report, the sensor is suspected and LATCHED:
         it stays suspected until it reports again (a new ``last_reported``/``last_updated``), even
         when the demand ends, so a dead sensor never gets a new trusted heating period at the next
         target step. Explicit unavailable/unknown or
@@ -3177,7 +3169,7 @@ class ThermoSmartCoordinator(
             # First sight of this sensor, or a NEW report: it is current, any suspicion ends.
             changed = rec is not None and (rec.get("since") is not None or rec.get("suspect"))
             rec = {"token": token, "value": value, "since": None, "since_hold": None,
-                   "since_cool": None, "suspect": False}
+                   "suspect": False}
             self._sensor_silence[key] = rec
             if changed:
                 self._freshness_dirty()
@@ -3191,21 +3183,17 @@ class ThermoSmartCoordinator(
         known = ref is not None and value is not None
         now = self._clock.now_utc()
         dirty = False
-        duty, outdoor = self._silence_ref_duty, self._silence_ref_outdoor
+        # Two silent-reading checks (Audit 06 D1): elevated demand (more than the margin below the
+        # target) for ROOM_SENSOR_MAX_REPORT_AGE_SECONDS; a smaller deficit only while ThermoSmart
+        # drives the thermostat past its own cap, for ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS.
         # Uncapped drive at any point of the current holding period counts for the whole period.
         if known and value < ref:
             rec["uncapped"] = bool(rec.get("uncapped")) or self._silence_ref_uncapped
         else:
             rec["uncapped"] = False
-        uncapped = rec["uncapped"]
         tiers = (("since", ROOM_SENSOR_MAX_REPORT_AGE_SECONDS, "demand",
                   known and value < ref - ROOM_SENSOR_DEMAND_MARGIN_C),
-                 ("since_hold", ROOM_SENSOR_MAX_REPORT_AGE_SECONDS if uncapped
-                  else ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS, "hold", known and value < ref),
-                 ("since_cool", ROOM_SENSOR_COOLING_MAX_SILENCE_SECONDS, "cooling",
-                  known and duty is not None and outdoor is not None
-                  and duty < ROOM_SENSOR_IDLE_DUTY_PCT
-                  and outdoor <= value - ROOM_SENSOR_COOLING_MIN_GAP_C))
+                 ("since_hold", ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS, "hold", rec["uncapped"]))
         for field, _limit, _tier, active in tiers:
             if not active:
                 if rec.get(field) is not None:
@@ -3242,10 +3230,10 @@ class ThermoSmartCoordinator(
         out = {}
         for sid, rec in self._sensor_silence.items():
             if rec.get("since") is None and rec.get("since_hold") is None \
-                    and rec.get("since_cool") is None and not rec.get("suspect"):
+                    and not rec.get("suspect"):
                 continue                       # nothing to carry over
             iso = {f: (rec[f].isoformat() if isinstance(rec.get(f), datetime) else None)
-                   for f in ("since", "since_hold", "since_cool", "suspect_at")}
+                   for f in ("since", "since_hold", "suspect_at")}
             out[sid] = {"value": rec.get("value"), **iso,
                         "suspect": bool(rec.get("suspect")), "tier": rec.get("tier")}
         return {"sensors": out}
@@ -3279,7 +3267,7 @@ class ThermoSmartCoordinator(
             if not isinstance(raw, dict) or sid in self._sensor_silence:
                 continue                       # a reload keeps the live in-memory record
             stamps = {}
-            for f in ("since", "since_hold", "since_cool", "suspect_at"):
+            for f in ("since", "since_hold", "suspect_at"):
                 try:
                     stamps[f] = datetime.fromisoformat(raw[f]) if isinstance(raw.get(f), str) else None
                 except ValueError:
@@ -3288,7 +3276,7 @@ class ThermoSmartCoordinator(
             self._sensor_silence[sid] = {
                 "token": None, "value": float(value) if isinstance(value, (int, float)) else None,
                 **stamps, "suspect": raw.get("suspect") is True,
-                "tier": raw.get("tier") if raw.get("tier") in ("demand", "hold", "cooling") else None,
+                "tier": raw.get("tier") if raw.get("tier") in ("demand", "hold") else None,
                 "restored": True}
 
     def _room_stale_notice(self, state: str) -> None:
@@ -3298,8 +3286,8 @@ class ThermoSmartCoordinator(
             self._room_stale_notified = True
             _LOGGER.warning(
                 "ThermoSmart '%s': the room temperature sensor is available but has not reported a "
-                "new value for at least %d minutes although heating was regulated on it. It is "
-                "suspected silent (not confirmed failed); its last value is not used and "
+                "new value for at least %d minutes while it was below its target and being heated. It "
+                "is suspected silent (not confirmed failed); its last value is not used and "
                 "the zone regulates on the thermostat's own temperature until it reports again.",
                 self.zone_name, ROOM_SENSOR_MAX_REPORT_AGE_SECONDS // 60)
             self.hass.async_create_task(self.hass.services.async_call(
@@ -3308,10 +3296,9 @@ class ThermoSmartCoordinator(
                  "message": (f"**{self.zone_name}**: the room temperature sensor is still available, "
                              f"but its value has not changed for at least "
                              f"{ROOM_SENSOR_MAX_REPORT_AGE_SECONDS // 60} minutes while ThermoSmart "
-                             f"regulated on it (heating towards its target, or holding back heat so "
-                             f"that the room should have cooled). The sensor may have stopped "
-                             f"reporting (empty battery or lost connection), or the room temperature "
-                             f"is not changing (heating supply, radiator size, other heat sources). As a precaution ThermoSmart no "
+                             f"was heating towards the target on it. The sensor may have stopped "
+                             f"reporting (empty battery or lost connection), or the room is not "
+                             f"warming (heating supply, radiator size). As a precaution ThermoSmart no "
                              f"longer uses its last value and regulates on the thermostat's own "
                              f"temperature until the sensor reports a new value."),
                  "notification_id": notification_id}, blocking=False))

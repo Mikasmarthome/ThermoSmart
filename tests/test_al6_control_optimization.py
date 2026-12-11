@@ -779,6 +779,21 @@ def test_a_step_is_judged_only_once_the_room_could_show_it():
         assert m.last_end == expected
 
 
+def test_a_smooth_step_is_compared_with_pulses_only_once_the_room_could_show_it():
+    """A06-R: right after a step, an error left by a change in the room is no case for pulses."""
+    for n, expected in ((st.EFFECT_MIN_WINDOWS - 1, ""), (st.EFFECT_MIN_WINDOWS, "no_benefit")):
+        m = SetpointTpiModel()
+        m.may_pulse = True
+        m.phase, m.mode, m.trial = "active", st.SMOOTH, None
+        m.started, m.changed_at = T0 - timedelta(days=10), T0 - timedelta(hours=n + 1)
+        m.base = {"rms": 0.225, "overshoot": 0.1, "commands": 50.0, "delta": 16.0}
+        m.results = [(T0 - timedelta(hours=k), 0.18, None) for k in range(st.BENEFIT_WINDOWS)][::-1]
+        m.windows = [st._Window(T0 - timedelta(hours=k), 0.05, 0.0, 0.0) for k in range(n)][::-1]
+        m._judge(T0)
+        assert m.last_end == expected
+        assert (m.mode == PULSE) is (expected == "no_benefit")
+
+
 def test_without_heat_the_same_kind_of_command_starts_again():
     """A06-R: no_effect says nothing about the kind of command; a restart keeps it."""
     m = SetpointTpiModel()

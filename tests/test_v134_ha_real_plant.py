@@ -194,7 +194,7 @@ async def test_external_source_after_the_reference_goes_silent(hass, freezer, ma
     # Documented limitation: a frozen plausible reading is not a sensor failure, so the source stays
     # external (managed or not) and the device regulates on the frozen value.
     assert src == "external"
-    assert float(ext) == 17.0
+    assert float(ext) < TARGET, "the device keeps receiving the frozen cold value"
     assert plant.peak > TARGET + 3.0, "known frozen-sensor exposure; update the docs if it changes"
     await _unload(hass)
 

@@ -473,8 +473,9 @@ class TestHoldTier:
         return c
 
     def test_uncapped_once_counts_for_the_whole_holding_period(self):
+        # The clock starts at the first uncapped cycle (cycle 1) and keeps running when capped.
         c, log = run(HOLD_H + 1, lambda h: 20.8, lambda h: 21.0, coord=self._drive(lambda i: i == 1))
-        assert first_suspect(log) == pytest.approx(HOLD_H + 1 / 12, abs=1 / 12 + 1e-9)
+        assert first_suspect(log) == pytest.approx(HOLD_H + 2 / 12, abs=1 / 12 + 1e-9)
 
     def test_uncapped_latch_ends_with_the_holding_period(self):
         # Uncapped while below target for 1 h, then at target, then a capped holding period.

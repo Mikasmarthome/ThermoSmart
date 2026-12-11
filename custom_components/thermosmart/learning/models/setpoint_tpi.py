@@ -542,8 +542,9 @@ class SetpointTpiModel(RoomResponse):
         if (_days(ts, self.started) >= (BENEFIT_AFTER_PULSES_D if pulse else BENEFIT_AFTER_D)
                 and not self._beneficial(ts)):
             return self._end(ts, "no_benefit")
+        # A smooth step is not compared with pulses before the room could show it.
         if (_days(ts, self.started) >= (BACK_EARLY_D if pulse else CHANGE_AFTER_D)
-                and self._change(ts)):
+                and (pulse or len(self.windows) >= EFFECT_MIN_WINDOWS) and self._change(ts)):
             return self._end(ts, "no_benefit", change=True)
         commands = self.commands_per_day()
         if commands is not None and commands > self._command_budget(ts) and (

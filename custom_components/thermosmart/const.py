@@ -208,21 +208,14 @@ ROOM_SENSOR_MAX_REPORT_AGE_SECONDS = 7200
 # heating target (elevated demand). Within it the zone is holding, and a change-only sensor
 # (MQTT/Zigbee2MQTT, ZHA) legitimately stays silent at a steady temperature.
 ROOM_SENSOR_DEMAND_MARGIN_C = 0.3
-# Within that margin control still heats on any deficit (Audit 06 D1b: a value frozen 0.2 K below
-# target drove the valve open until the room reached 26 C). While ThermoSmart drives the thermostat
+# Within that margin control still heats on any deficit. While ThermoSmart drives the thermostat
 # past what its own sensor would cap - direct valve control, or a setpoint at least
-# ROOM_SENSOR_UNCAPPED_SETPOINT_C above the target - any deficit therefore uses the 2 h limit. A
-# thermostat given a setpoint near the target caps the room itself; a healthy sensor sitting just
-# below target is common there, so a deficit inside the margin uses this longer limit.
+# ROOM_SENSOR_UNCAPPED_SETPOINT_C above the target - a reading frozen there opens the valve on the
+# stale value (Audit 06 D1b: 26 C). Silence inside the margin therefore counts only under such
+# uncapped drive, with this longer limit (healthy sensors in an undersized room were silent up to
+# 160 min there). A thermostat given a setpoint near the target caps the room itself: no check.
 ROOM_SENSOR_UNCAPPED_SETPOINT_C = 1.0
-ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS = 4 * 3600
-# Expected cooling (Audit 06 D1a: a value frozen at or above target withheld heat all night). When
-# ThermoSmart's own heat demand stays below ROOM_SENSOR_IDLE_DUTY_PCT and it is at least
-# ROOM_SENSOR_COOLING_MIN_GAP_C colder outside than the reading, a real room cools and a healthy
-# sensor reports; silence for ROOM_SENSOR_COOLING_MAX_SILENCE_SECONDS is then suspicious.
-ROOM_SENSOR_COOLING_MAX_SILENCE_SECONDS = 3 * 3600
-ROOM_SENSOR_COOLING_MIN_GAP_C = 5.0
-ROOM_SENSOR_IDLE_DUTY_PCT = 5.0
+ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS = 3 * 3600
 
 # Icons
 ICON_ZONE = "mdi:home-thermometer"

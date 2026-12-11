@@ -72,15 +72,13 @@ async def test_unavailable_room_sensor_returns_the_device_to_its_own_sensor(worl
 
 
 @pytest.mark.parametrize("kind", KINDS)
-async def test_a_silent_numeric_sensor_counts_as_an_outage(world, kind):
+async def test_a_quiet_numeric_sensor_is_no_outage(world, kind):
+    """A valid reading that does not change is trusted however long (owner decision 2026-12-11)."""
     w = build(world, kind)
     await settle(w)
-    for _ in range(24):                               # stays below the age limit: still trusted
+    for _ in range(72):                               # 6 h without a report
         await step(w, report=False)
-    assert source_of(w, kind) == kind[1]
-    for _ in range(4):
-        await step(w, report=False)
-    assert source_of(w, kind) == kind[2] and outage(w)["state"] == so.STATE_FALLBACK
+    assert source_of(w, kind) == kind[1] and outage(w)["state"] == so.STATE_NORMAL
 
 
 async def test_a_stale_value_is_never_refreshed_while_the_reference_is_unusable(world):

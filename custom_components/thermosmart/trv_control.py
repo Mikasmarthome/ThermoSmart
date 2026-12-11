@@ -537,10 +537,10 @@ class TRVControlMixin:
                 "reference (TRV fallback in use)", self.zone_name,
             )
             return
-        # AL6-R2: a reading no room sensor has refreshed for hours is not a reference either.
-        if self._room_reference_silent(recommendation):
+        # The room sensors exist but none is currently usable for a device (see sensor_outage).
+        if self._room_reference_unusable(recommendation):
             _LOGGER.debug(
-                "ThermoSmart '%s': calibration skipped – the room sensors are silent",
+                "ThermoSmart '%s': calibration skipped – no usable room sensor reading",
                 self.zone_name,
             )
             return
@@ -1333,21 +1333,20 @@ class TRVControlMixin:
         return sent is None or (self._clock.now_utc() - sent).total_seconds() >= interval
 
     @staticmethod
-    def _room_reference_silent(recommendation: dict) -> bool:
-        """The room sensors are available but silent (A05-01/02), for every zone with room sensors.
-
-        Judged from the zone's own report-age state, so it also holds for devices without a source
-        selector; the outage state (selector devices) is a second witness."""
-        return recommendation.get("room_reference_state") == "stale"             or (recommendation.get("sensor_outage") or {}).get("reference_usable") is False
+    def _room_reference_unusable(recommendation: dict) -> bool:
+        """No independent room reading is usable: none of the configured sensors gives a valid
+        reading, or (sensor_outage) none has a usable numeric state and report time. How long a
+        valid value has stayed unchanged plays no part."""
+        return not recommendation.get("room_reference_available", True) \
+            or (recommendation.get("sensor_outage") or {}).get("reference_usable") is False
 
     def _room_sensors_fresh(self, cfg: dict, any_sensor: bool = False) -> bool:
         """True when every room sensor in use is usable (``any_sensor``: one is enough).
 
-        Usable = a numeric state with a report timestamp that is not in the future, and NOT
-        suspected silent by the shared classifier (``_report_is_stale``). A change-only sensor at a
-        steady temperature does not write and stays usable; one that has stayed silent through
-        2 h of elevated heating demand is suspected and is not supplied to a device. A missing
-        timestamp is not usable here (device supply stays conservative)."""
+        Usable = a numeric state with a report timestamp that is not in the future. How long ago
+        the sensor last reported plays no part: a change-only sensor at a steady temperature does
+        not write and stays usable. A missing timestamp is not usable here (device supply stays
+        conservative)."""
         now, fresh = self._clock.now_utc(), False
         for entity_id in cfg.get("temp_sensors", []):
             state = self.hass.states.get(entity_id) if entity_id else None
@@ -1358,7 +1357,7 @@ class TRVControlMixin:
                 current = now - reported >= timedelta(minutes=-5)
             except TypeError:
                 current = False
-            if not current or self._sensor_suspected(entity_id):
+            if not current:
                 if any_sensor:
                     continue
                 return False

@@ -1,7 +1,7 @@
 """Safe fallback when the room temperature supplied to a TRV stops being trustworthy.
 
 A TRV that regulates on an externally supplied temperature keeps using the last value it was given
-if the supply stops. When the room sensor behind that value is unavailable or silent the device can
+if the supply stops. When the room sensor behind that value is unavailable or invalid the device can
 keep heating a room that is already warm. Devices differ in how long they hold such a value and most
 do not document it, so no device timeout is assumed here.
 
@@ -15,7 +15,8 @@ What ThermoSmart does, and only when all of it applies:
     value and no other writer was seen). A source another integration or the user supplies is never
     touched;
   * the room reference has been unusable for ``SENSOR_OUTAGE_CONFIRM_SECONDS``: no independent room
-    sensor reports a usable value, or none has reported recently (``EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS``).
+    sensor gives a usable value (unavailable, unknown, invalid or rejected). How long a valid value
+    has stayed unchanged plays no part.
 
 Then the device is returned to its own sensor. Nothing is invented: no temperature is written, no
 setpoint is lowered, no stale value is refreshed and nothing is calibrated against it.

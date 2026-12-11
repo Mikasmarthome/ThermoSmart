@@ -1,0 +1,902 @@
+"""Command and lifecycle safety with real config entries and services."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+
+import pytest
+from homeassistant.components.climate import HVACMode
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import State
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    mock_restore_cache,
+)
+
+from custom_components.thermosmart import device_commands
+from custom_components.thermosmart.const import (
+    DOMAIN,
+    DOMAIN_GLOBAL_SUMMER,
+    DOMAIN_GLOBAL_VACATION,
+    TEMP_FROST_PROTECTION,
+)
+from tests.helpers_real_ha import (
+    add_trvs,
+    advance,
+    call,
+    coordinator_of,
+    entity_id,
+    setup_entry,
+    spin,
+    zone_entry,
+)
+
+WINDOW = "binary_sensor.window_a"
+WINDOW_FROST = 5.0
+SHORT = 0.2
+_RUNTIME_KEY = re.compile(r"^thermosmart_learning__[0-9a-f]{16}$")
+
+
+@pytest.fixture(autouse=True)
+def _custom(enable_custom_integrations):
+    yield
+
+
+@pytest.fixture
+def short_timeout(monkeypatch):
+    monkeypatch.setattr(device_commands, "DEVICE_COMMAND_TIMEOUT_SECONDS", SHORT)
+
+
+async def _unload_all(hass, *trvs):
+    for trv in trvs:
+        trv.hang = False
+        trv.release.set()
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED:
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+def _switch(hass, entry):
+    return entity_id(hass, "switch", f"{entry.entry_id}_active_control")
+
+
+def _climate(hass, entry):
+    return entity_id(hass, "climate", f"{entry.entry_id}_climate")
+
+
+async def _activate(hass, entry):
+    """Active Control on, comfort mode, one settled cycle, debouncer idle."""
+    await call(hass, "switch", "turn_on", _switch(hass, entry))
+    coordinator = coordinator_of(hass, entry)
+    coordinator.set_mode("comfort")
+    await coordinator.async_refresh()
+    # Drain the refresh debouncer (a fired cooldown can start another one).
+    await advance(hass, 15)
+    await advance(hass, 30)
+    await spin()
+    return coordinator
+
+
+def _stale(trv, temperature=15.0):
+    trv._attr_target_temperature = temperature
+    trv.async_write_ha_state()
+
+
+def _new_target(coordinator):
+    """Make a write due in the next explicit refresh without starting a cycle.
+
+    A device state change (``_stale``) starts the manual-change correction, which
+    on some Home Assistant versions runs as its own cycle before that refresh.
+    """
+    coordinator.set_mode("night")
+
+
+def _window_zone(hass, **overrides):
+    hass.states.async_set(WINDOW, "off")
+    values = {"window_sensors": [WINDOW], "window_open_delay": 0,
+              "window_close_delay": 0}
+    values.update(overrides)
+    return zone_entry(hass, "a", **values)
+
+
+class _SlowCycle:
+    """Hold one real cycle open after its dispatch; count concurrent cycles."""
+
+    def __init__(self, coordinator):
+        self.gate = asyncio.Event()
+        self.entered = 0
+        self.running = 0
+        self.max_running = 0
+        self._block = True
+        real_update = coordinator._async_run_cycle   # runs under the cycle lock
+
+        async def slow_maintenance(cfg, recommendation):
+            if self._block:
+                self._block = False
+                await self.gate.wait()
+            await real_maintenance(cfg, recommendation)
+
+        async def counted():
+            self.entered += 1
+            self.running += 1
+            self.max_running = max(self.max_running, self.running)
+            try:
+                return await real_update()
+            finally:
+                self.running -= 1
+
+        real_maintenance = coordinator._async_valve_maintenance
+        coordinator._async_valve_maintenance = slow_maintenance
+        coordinator._async_run_cycle = counted
+
+
+# ── bounded device commands ─────────────────────────────────────
+
+async def test_default_timeout_is_ten_seconds():
+    assert device_commands.DEVICE_COMMAND_TIMEOUT_SECONDS == 10
+
+
+async def test_hanging_device_does_not_stop_its_zone(hass, short_timeout):
+    bad, good = await add_trvs(hass, "trv_a", "trv_a2")
+    entry = zone_entry(hass, "a", trvs=["trv_a", "trv_a2"])
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    previous = coordinator._last_written_setpoints["climate.trv_a"]
+    coordinator.set_mode("night")  # a new target, so both devices are written
+    bad.hang = True
+    before_bad, before_good = len(bad.calls), len(good.calls)
+
+    await asyncio.wait_for(coordinator.async_refresh(), 5)
+
+    assert coordinator.last_update_success
+    assert len(bad.calls) == before_bad + 1 and len(good.calls) == before_good + 1
+    assert bad.cancelled == 1
+    assert coordinator._dispatch_consecutive_failures["climate.trv_a"] == 1
+    assert coordinator._dispatch_consecutive_failures.get("climate.trv_a2", 0) == 0
+    # A timed-out write is not remembered as delivered.
+    assert coordinator._last_written_setpoints["climate.trv_a"] == previous
+    assert good.target_temperature != previous
+
+    # Still eligible on the next cycle, and reconciled once the device answers.
+    await asyncio.wait_for(coordinator.async_refresh(), 5)
+    assert len(bad.calls) == before_bad + 2
+    assert coordinator._dispatch_consecutive_failures["climate.trv_a"] == 2
+    bad.hang = False
+    await coordinator.async_refresh()
+    assert bad.target_temperature == good.target_temperature
+    assert coordinator._dispatch_consecutive_failures["climate.trv_a"] == 0
+    await _unload_all(hass, bad, good)
+
+
+async def test_handler_ignoring_cancellation_cannot_block(hass, short_timeout):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    release = asyncio.Event()
+    entered = []
+
+    async def stubborn(**kwargs):
+        entered.append(kwargs)
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                pass
+
+    trv.async_set_temperature = stubborn
+    _new_target(coordinator)
+    try:
+        await asyncio.wait_for(coordinator.async_refresh(), 5)
+        assert len(entered) == 1
+        assert coordinator._dispatch_consecutive_failures["climate.trv_a"] == 1
+    finally:
+        release.set()  # a failed assertion must not hang the teardown
+    await _unload_all(hass, trv)
+
+
+async def test_task_cancellation_is_not_swallowed(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    trv.hang = True
+    _new_target(coordinator)
+    task = hass.async_create_task(coordinator.async_refresh())
+    await spin()
+    assert not task.done()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await spin()
+    assert trv.cancelled == 1
+    await _unload_all(hass, trv)
+
+
+async def test_cancelling_a_single_command_raises(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    trv.hang = True
+    task = hass.async_create_task(device_commands.async_device_command(
+        coordinator_of(hass, entry), "climate", "set_temperature",
+        {"entity_id": "climate.trv_a", "temperature": 20}))
+    await spin()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await spin()
+    assert trv.cancelled == 1
+    await _unload_all(hass, trv)
+
+
+async def test_hvac_first_sequence_is_bounded_per_step(hass, short_timeout):
+    from custom_components.thermosmart.device_profiles.capabilities import (
+        SETPOINT_HVAC_FIRST,
+        DeviceProfile,
+    )
+
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    coordinator._device_profiles["climate.trv_a"] = DeviceProfile(
+        identifier="t", display_name="t", setpoint_method=SETPOINT_HVAC_FIRST,
+        hvac_mode_before_write="heat", hvac_watchdog=False)
+    modes = []
+
+    async def hang_mode(hvac_mode):
+        modes.append(hvac_mode)
+        await asyncio.Event().wait()
+
+    trv.async_set_hvac_mode = hang_mode
+    trv._attr_hvac_mode = HVACMode.OFF
+    trv.hang = True
+    _new_target(coordinator)
+    trv.async_write_ha_state()  # report "off"; the unchanged setpoint starts no correction
+    writes = len(trv.calls)
+    await asyncio.wait_for(coordinator.async_refresh(), 5)
+    assert modes == ["heat"] and len(trv.calls) == writes + 1
+    assert coordinator._dispatch_consecutive_failures["climate.trv_a"] == 1
+    await _unload_all(hass, trv)
+
+
+async def test_valve_maintenance_writes_are_bounded(hass, short_timeout, monkeypatch):
+    from datetime import datetime
+
+    from custom_components.thermosmart import maintenance
+
+    monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_DURATION_SUMMER_SEC", 0)
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    sunday = datetime(2026, 1, 4, maintenance.VALVE_MAINTENANCE_HOUR)
+    assert sunday.weekday() == maintenance.VALVE_MAINTENANCE_WEEKDAY
+    coordinator._now_local = lambda: sunday
+    coordinator._is_summer = True
+    trv.hang = True
+    writes = len(trv.calls)
+    await coordinator._async_valve_maintenance(
+        coordinator.zone_cfg, {"adjusted_target": 12.0})
+    await asyncio.wait_for(coordinator._maintenance_task, 5)
+    assert len(trv.calls) == writes + 2 and trv.cancelled == 2
+    assert not coordinator._maintenance_running
+    await _unload_all(hass, trv)
+
+
+async def test_summer_frost_write_is_bounded(hass, short_timeout):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    trv.hang = True
+    coordinator.set_summer_override(True)
+    await asyncio.wait_for(coordinator.async_refresh(), 5)
+    assert trv.calls[-1] == TEMP_FROST_PROTECTION and trv.cancelled == 1
+    assert coordinator.last_update_success
+    await _unload_all(hass, trv)
+
+
+async def test_window_action_applies_despite_hanging_neighbour(hass, short_timeout):
+    bad, good = await add_trvs(hass, "trv_a", "trv_a2")
+    hass.states.async_set(WINDOW, "off")
+    entry = zone_entry(hass, "a", trvs=["trv_a", "trv_a2"], window_sensors=[WINDOW],
+                       window_open_delay=0, window_close_delay=0)
+    await setup_entry(hass, entry)
+    await _activate(hass, entry)
+    bad.hang = True
+    hass.states.async_set(WINDOW, "on")
+    await advance(hass, 1)
+    await asyncio.sleep(SHORT * 3)
+    await spin()
+    assert good.target_temperature == WINDOW_FROST
+    assert bad.calls[-1] == WINDOW_FROST
+    await _unload_all(hass, bad, good)
+
+
+async def test_unload_with_hanging_temp_source_restore_is_bounded(hass, short_timeout):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    coordinator = coordinator_of(hass, entry)
+    asked = []
+
+    async def hang(service_call):
+        asked.append(service_call.data["option"])
+        await asyncio.Event().wait()
+
+    hass.services.async_register("select", "select_option", hang)
+    hass.states.async_set("select.sensor_a", "external",
+                          {"options": ["internal", "external"]})
+    coordinator._auto_temp_source_map = {"climate.trv_a": "select.sensor_a"}
+    coordinator._temp_source_owned["select.sensor_a"] = "external"
+
+    assert await asyncio.wait_for(
+        hass.config_entries.async_unload(entry.entry_id), 5)
+    assert asked == ["internal"]
+
+
+# ── Global propagation ──────────────────────────────────────────────
+
+async def _two_zones(hass):
+    trv_a, trv_b = await add_trvs(hass, "trv_a", "trv_b")
+    a, b = zone_entry(hass, "a"), zone_entry(hass, "b")
+    await setup_entry(hass, a)
+    await setup_entry(hass, b)
+    ca = await _activate(hass, a)
+    cb = await _activate(hass, b)
+    await advance(hass, 45)
+    await spin()
+    return trv_a, trv_b, ca, cb
+
+
+async def test_global_vacation_reaches_all_zones_before_slow_device(hass):
+    # Real timeout (10 s): everything asserted here happens while zone A hangs.
+    trv_a, trv_b, ca, cb = await _two_zones(hass)
+    trv_a.hang = True
+    vacation = entity_id(hass, "switch", DOMAIN_GLOBAL_VACATION)
+    task = hass.async_create_task(call(hass, "switch", "turn_on", vacation))
+    await spin()
+
+    assert not task.done()
+    assert ca._mode == cb._mode == "vacation"
+    assert trv_b.target_temperature == 12.0
+    trv_a.hang = False
+    trv_a.release.set()
+    await asyncio.wait_for(task, 5)
+    assert trv_a.target_temperature == 12.0
+
+    await advance(hass, 15)
+    await call(hass, "switch", "turn_off", vacation)
+    await hass.async_block_till_done()
+    assert ca._mode == cb._mode == "comfort"
+    assert trv_a.target_temperature == trv_b.target_temperature != 12.0
+    await _unload_all(hass, trv_a, trv_b)
+
+
+async def test_global_summer_reaches_all_zones_and_failures_are_isolated(
+        hass, short_timeout):
+    trv_a, trv_b, ca, cb = await _two_zones(hass)
+    trv_a.hang = True
+    summer = entity_id(hass, "select", DOMAIN_GLOBAL_SUMMER)
+    await asyncio.wait_for(
+        call(hass, "select", "select_option", summer, option="on"), 5)
+    assert ca._is_summer and cb._is_summer
+    assert trv_b.target_temperature == TEMP_FROST_PROTECTION
+    assert trv_a.calls[-1] == TEMP_FROST_PROTECTION
+    assert hass.states.get(summer).state == "on"
+    await _unload_all(hass, trv_a, trv_b)
+
+
+async def test_global_change_during_running_cycle_is_not_lost(hass):
+    trv_a, trv_b, ca, cb = await _two_zones(hass)
+    slow = _SlowCycle(ca)
+    running = hass.async_create_task(ca.async_refresh())
+    await spin()
+    vacation = entity_id(hass, "switch", DOMAIN_GLOBAL_VACATION)
+    await asyncio.wait_for(call(hass, "switch", "turn_on", vacation), 5)
+    await advance(hass, 12)
+    slow.gate.set()
+    await asyncio.wait_for(running, 5)
+    await hass.async_block_till_done()
+    assert trv_a.target_temperature == 12.0
+    assert slow.max_running == 1 and slow.entered == 2
+    await _unload_all(hass, trv_a, trv_b)
+
+
+# ── one control-enabled state ───────────────────────────────────
+
+async def test_climate_and_switch_share_one_state_across_reload(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    await _activate(hass, entry)
+    switch, climate = _switch(hass, entry), _climate(hass, entry)
+
+    async def check(expected_on):
+        await hass.async_block_till_done()
+        assert hass.states.get(switch).state == ("on" if expected_on else "off")
+        assert hass.states.get(climate).state == (
+            HVACMode.HEAT if expected_on else HVACMode.OFF)
+        assert coordinator_of(hass, entry)._active_control is expected_on
+
+    async def reload_():
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    await call(hass, "climate", "set_hvac_mode", climate, hvac_mode="off")
+    await check(False)
+    writes = len(trv.calls)
+    _stale(trv)
+    await reload_()
+    await check(False)
+    assert len(trv.calls) == writes, "a restored OFF zone must not command"
+
+    await call(hass, "climate", "turn_on", climate)
+    await check(True)
+    await reload_()
+    await check(True)
+
+    await call(hass, "climate", "turn_off", climate)
+    await check(False)
+    await call(hass, "switch", "turn_on", switch)
+    await check(True)
+    await call(hass, "switch", "turn_off", switch)
+    await check(False)
+    await reload_()
+    await check(False)
+    await call(hass, "climate", "set_hvac_mode", climate, hvac_mode="heat")
+    await check(True)
+    await _unload_all(hass, trv)
+
+
+@pytest.mark.parametrize("stored", ["on", "off"])
+async def test_restart_restore_uses_the_persisted_state(hass, stored):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    er.async_get(hass).async_get_or_create(
+        "switch", DOMAIN, f"{entry.entry_id}_active_control",
+        suggested_object_id="a_active", config_entry=entry)
+    mock_restore_cache(hass, [State("switch.a_active", stored)])
+    await setup_entry(hass, entry)
+    coordinator = coordinator_of(hass, entry)
+    assert coordinator._active_control is (stored == "on")
+    assert coordinator._active_control_initialized
+    assert hass.states.get(_climate(hass, entry)).state == (
+        "heat" if stored == "on" else "off")
+    if stored == "off":
+        await coordinator.async_refresh()
+        assert trv.calls == []
+    await _unload_all(hass, trv)
+
+
+# ── shutdown ────────────────────────────────────────────────────
+
+async def test_no_command_after_unload_of_a_cycle_in_flight(hass):
+    trv_a, trv_b, ca, cb = await _two_zones(hass)
+    gate = asyncio.Event()
+    real = ca.weather_engine.async_get_data
+
+    async def slow_weather():
+        await gate.wait()
+        return await real()
+
+    ca.weather_engine.async_get_data = slow_weather
+    observed = []
+    shadow = hass.data[DOMAIN]["zone_a"]["learning_shadow"]
+    shadow.observe_safe = lambda *a, **k: observed.append(1)
+    _stale(trv_a)
+    cycle = hass.async_create_task(ca.async_refresh())
+    await spin()
+    writes = len(trv_a.calls)
+
+    assert await asyncio.wait_for(hass.config_entries.async_unload("zone_a"), 5)
+    assert not cycle.done()
+    gate.set()
+    await asyncio.wait_for(cycle, 5)
+    await hass.async_block_till_done()
+    assert len(trv_a.calls) == writes and observed == []
+
+    # The other zone keeps controlling, and a reload starts a fresh lifecycle.
+    _stale(trv_b)
+    await cb.async_refresh()
+    assert trv_b.target_temperature != 15.0
+    entry = hass.config_entries.async_get_entry("zone_a")
+    await setup_entry(hass, entry)
+    fresh = coordinator_of(hass, entry)
+    assert fresh is not ca and not fresh._shutting_down
+    await _activate(hass, entry)
+    assert trv_a.target_temperature != 15.0
+    await _unload_all(hass, trv_a, trv_b)
+
+
+async def test_unload_during_dispatch_stops_the_remaining_commands(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    valve = []
+
+    async def set_value(service_call):
+        valve.append(dict(service_call.data))
+
+    hass.services.async_register("number", "set_value", set_value)
+    hass.states.async_set("number.valve_a", "3", {"min": 0, "max": 100, "step": 1})
+    coordinator._auto_valve_map = {"climate.trv_a": "number.valve_a"}
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert valve, "precondition: the direct valve path is active"
+    valve.clear()
+
+    trv.hang = True
+    _stale(trv)
+    cycle = hass.async_create_task(coordinator.async_refresh())
+    await spin()
+    assert await asyncio.wait_for(
+        hass.config_entries.async_unload(entry.entry_id), 5)
+    # The command already handed to the device is not recalled ...
+    assert not cycle.done() and trv.cancelled == 0
+    trv.hang = False
+    trv.release.set()
+    await asyncio.wait_for(cycle, 5)
+    await hass.async_block_till_done()
+    # ... but nothing further is sent.
+    assert valve == []
+
+
+async def test_no_command_helper_after_shutdown(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    writes = len(trv.calls)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with pytest.raises(device_commands.DeviceCommandRefused):
+        await device_commands.async_device_command(
+            coordinator, "climate", "set_temperature",
+            {"entity_id": "climate.trv_a", "temperature": 20})
+    _stale(trv)
+    await coordinator._apply_temperature(
+        coordinator.zone_cfg, {"adjusted_target": 21.0, "trv_setpoint": 21.0})
+    await coordinator.async_refresh()
+    assert len(trv.calls) == writes
+
+
+async def test_failed_unload_resumes_control(hass, monkeypatch):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    real = hass.config_entries.async_unload_platforms
+
+    async def refuse(*args):
+        return False
+
+    monkeypatch.setattr(hass.config_entries, "async_unload_platforms", refuse)
+    from custom_components.thermosmart import async_unload_entry
+
+    assert not await async_unload_entry(hass, entry)
+    assert not coordinator._shutting_down
+    monkeypatch.setattr(hass.config_entries, "async_unload_platforms", real)
+    await _unload_all(hass, trv)
+
+
+# ── window events during a slow cycle ───────────────────────────
+
+async def test_window_open_and_close_during_slow_cycle(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = _window_zone(hass)
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    heating = trv.target_temperature
+    assert heating != WINDOW_FROST
+
+    for state, expected in (("on", WINDOW_FROST), ("off", heating)):
+        await advance(hass, 15)
+        slow = _SlowCycle(coordinator)
+        running = hass.async_create_task(coordinator.async_refresh())
+        await spin()
+        before = len(trv.calls)
+        hass.states.async_set(WINDOW, state)
+        await spin()
+        await advance(hass, 1)
+        await advance(hass, 12)
+        assert len(trv.calls) == before
+        slow.gate.set()
+        await asyncio.wait_for(running, 5)
+        await hass.async_block_till_done()
+        # No timer advance past the periodic interval: the follow-up did this.
+        assert trv.target_temperature == expected
+        assert trv.calls[before:] == [expected]
+        assert slow.max_running == 1 and slow.entered == 2
+    await _unload_all(hass, trv)
+
+
+async def test_window_events_are_coalesced_and_latest_state_wins(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = _window_zone(hass)
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    slow = _SlowCycle(coordinator)
+    running = hass.async_create_task(coordinator.async_refresh())
+    await spin()
+    before = len(trv.calls)
+    for state in ("on", "off", "on", "off"):
+        hass.states.async_set(WINDOW, state)
+        await advance(hass, 1)
+    slow.gate.set()
+    await asyncio.wait_for(running, 5)
+    await hass.async_block_till_done()
+    assert slow.entered == 2 and slow.max_running == 1
+    assert WINDOW_FROST not in trv.calls[before:], "obsolete window command"
+    await _unload_all(hass, trv)
+
+
+async def test_window_delay_is_respected_by_the_follow_up(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = _window_zone(hass, window_open_delay=5)
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    slow = _SlowCycle(coordinator)
+    running = hass.async_create_task(coordinator.async_refresh())
+    await spin()
+    hass.states.async_set(WINDOW, "on")
+    await spin()
+    slow.gate.set()
+    await asyncio.wait_for(running, 5)
+    await hass.async_block_till_done()
+    assert slow.entered == 2
+    assert trv.target_temperature != WINDOW_FROST
+    await _unload_all(hass, trv)
+
+
+async def test_no_follow_up_after_unload_and_timers_cancelled(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = _window_zone(hass, window_open_delay=5)
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    slow = _SlowCycle(coordinator)
+    running = hass.async_create_task(coordinator.async_refresh())
+    await spin()
+    hass.states.async_set(WINDOW, "on")
+    await spin()
+    assert coordinator._window_delay_cancel
+    writes = len(trv.calls)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert not coordinator._window_delay_cancel
+    fired = []
+    coordinator._request_window_refresh = lambda: fired.append(1)
+    slow.gate.set()
+    await asyncio.wait_for(running, 5)
+    await advance(hass, 301)
+    await hass.async_block_till_done()
+    assert slow.entered == 1 and len(trv.calls) == writes
+    assert fired == [], "the window delay timer outlived its zone"
+
+
+# ── global entity ownership ─────────────────────────────────────
+
+def _global_ids(hass):
+    return (entity_id(hass, "switch", DOMAIN_GLOBAL_VACATION),
+            entity_id(hass, "select", DOMAIN_GLOBAL_SUMMER))
+
+
+def _available(hass):
+    return all(
+        (state := hass.states.get(e)) is not None and state.state != "unavailable"
+        for e in _global_ids(hass))
+
+
+async def test_global_entities_survive_owner_reload_without_system_entry(hass):
+    trv_a, trv_b = await add_trvs(hass, "trv_a", "trv_b")
+    a, b = zone_entry(hass, "a"), zone_entry(hass, "b")
+    await setup_entry(hass, a)
+    await setup_entry(hass, b)
+    coordinator_b = coordinator_of(hass, b)
+    assert _available(hass)
+
+    for _ in range(3):
+        assert await hass.config_entries.async_reload(a.entry_id)
+        await hass.async_block_till_done()
+        assert _available(hass)
+    registry = er.async_get(hass)
+    owned = [e for e in registry.entities.values()
+             if e.unique_id in (DOMAIN_GLOBAL_VACATION, DOMAIN_GLOBAL_SUMMER)]
+    assert len(owned) == 2
+    listeners_after_three = len(coordinator_b._listeners)
+    assert await hass.config_entries.async_reload(a.entry_id)
+    await hass.async_block_till_done()
+    assert len(coordinator_b._listeners) == listeners_after_three
+
+    # Reloading a zone that does not own them leaves them alone.
+    assert await hass.config_entries.async_reload(b.entry_id)
+    await hass.async_block_till_done()
+    assert _available(hass)
+
+    # Removing the owner hands the entities to the remaining zone at once.
+    await hass.config_entries.async_remove(a.entry_id)
+    await hass.async_block_till_done()
+    assert _available(hass)
+    assert coordinator_of(hass, b) is not coordinator_b  # only the explicit reload
+    # Removing the last zone leaves no stale marker behind.
+    await hass.config_entries.async_remove(b.entry_id)
+    await hass.async_block_till_done()
+    assert "global_switches_created" not in hass.data[DOMAIN]
+    assert "global_summer_select_created" not in hass.data[DOMAIN]
+    await _unload_all(hass, trv_a, trv_b)
+
+
+async def test_system_entry_owns_global_entities_once(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    system = MockConfigEntry(
+        domain=DOMAIN, data={"entry_type": "system"}, entry_id="system")
+    system.add_to_hass(hass)
+    a = zone_entry(hass, "a")
+    await setup_entry(hass, system)
+    await setup_entry(hass, a)
+    registry = er.async_get(hass)
+    for platform, unique_id in (("switch", DOMAIN_GLOBAL_VACATION),
+                                ("select", DOMAIN_GLOBAL_SUMMER)):
+        assert registry.async_get(
+            entity_id(hass, platform, unique_id)).config_entry_id == "system"
+    assert "global_switches_created" not in hass.data[DOMAIN]
+    assert await hass.config_entries.async_reload("system")
+    await hass.async_block_till_done()
+    assert _available(hass)
+    await _unload_all(hass, trv)
+
+
+# ── Setup, removal, options reload ──────────────────────────────────
+
+async def test_setup_removal_recreation_and_options_reload(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    first = coordinator_of(hass, entry)
+    hass.config_entries.async_update_entry(entry, options={"comfort_temp": 22.0})
+    await hass.async_block_till_done()
+    second = coordinator_of(hass, entry)
+    assert second is not first and first._shutting_down
+    assert second.zone_cfg["comfort_temp"] == 22.0
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.entry_id not in hass.data[DOMAIN]
+    again = zone_entry(hass, "a")
+    await setup_entry(hass, again)
+    assert again.state is ConfigEntryState.LOADED
+    await _activate(hass, again)
+    await _unload_all(hass, trv)
+
+
+async def test_failed_setup_leaves_no_listeners(hass, monkeypatch):
+    await add_trvs(hass, "trv_a")
+    entry = _window_zone(hass)
+    from custom_components.thermosmart.coordinator import ThermoSmartCoordinator
+
+    async def boom(self):
+        raise RuntimeError("detect failed")
+
+    monkeypatch.setattr(ThermoSmartCoordinator, "async_detect_device_entities", boom)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert _stop_listeners(hass) == 0
+
+
+# ── stop flush lifecycle ───────────────────────────────────
+
+def _stop_listeners(hass) -> int:
+    return sum(
+        "_listen_stop" in repr(job)              # Learning flush and valve release
+        for job in hass.bus._listeners.get(EVENT_HOMEASSISTANT_STOP, []))
+
+
+def _runtime_keys(hass_storage):
+    return [k for k in hass_storage if _RUNTIME_KEY.match(k)]
+
+
+async def test_stop_listeners_once_per_runtime_and_none_after_unload(hass, caplog):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    assert _stop_listeners(hass) == 2
+    for _ in range(3):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert _stop_listeners(hass) == 2
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert _stop_listeners(hass) == 0
+
+
+async def test_stop_flushes_dirty_state_and_later_unload_is_clean(
+        hass, hass_storage, caplog):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    shadow = hass.data[DOMAIN][entry.entry_id]["learning_shadow"]
+    for key in _runtime_keys(hass_storage):
+        del hass_storage[key]
+    shadow.runtime.mark_dirty(important=True)
+    caplog.set_level(logging.ERROR)
+    caplog.clear()
+
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    assert len(_runtime_keys(hass_storage)) == 1
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not [r for r in caplog.records
+                if r.levelno >= logging.ERROR and "listener" in r.getMessage()]
+
+
+async def test_stop_does_not_overwrite_blocked_state(hass, hass_storage):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    shadow = hass.data[DOMAIN][entry.entry_id]["learning_shadow"]
+    shadow.runtime.mark_dirty(important=True)
+    await shadow.async_flush()
+    (key,) = _runtime_keys(hass_storage)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    incompatible = {"runtime_schema_version": 999, "zones": {"z1": {"keep": 1}}}
+    hass_storage[key]["data"] = dict(incompatible)
+
+    await setup_entry(hass, entry)
+    shadow = hass.data[DOMAIN][entry.entry_id]["learning_shadow"]
+    assert shadow.runtime.health().persistence_writes_blocked
+    shadow.runtime.mark_dirty(important=True)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    assert hass_storage[key]["data"] == incompatible
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert hass_storage[key]["data"] == incompatible
+
+
+# ── State and listeners across unload (lifecycle coverage) ──────────
+
+async def test_override_survives_reload(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    await setup_entry(hass, entry)
+    await _activate(hass, entry)
+    await call(hass, "climate", "set_temperature", _climate(hass, entry),
+               temperature=23.0)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert coordinator_of(hass, entry)._override == 23.0
+    await coordinator_of(hass, entry).async_refresh()
+    await hass.async_block_till_done()
+    attributes = hass.states.get(_climate(hass, entry)).attributes
+    assert attributes["override_active"] is True
+    assert attributes["override_temp"] == 23.0
+    await _unload_all(hass, trv)
+
+
+async def test_unload_removes_listeners_and_flushes_learning(hass, hass_storage):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = _window_zone(hass)
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    shadow = hass.data[DOMAIN][entry.entry_id]["learning_shadow"]
+    for key in _runtime_keys(hass_storage):
+        del hass_storage[key]
+    shadow.runtime.mark_dirty(important=True)
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert len(_runtime_keys(hass_storage)) == 1
+
+    assert coordinator._event_unsub == []
+    live = coordinator._live_temp
+    hass.states.async_set("sensor.temp_a", "24.5", {"unit_of_measurement": "°C"})
+    hass.states.async_set(WINDOW, "on")
+    await hass.async_block_till_done()
+    assert coordinator._live_temp == live
+    assert coordinator._window_open_at == {}

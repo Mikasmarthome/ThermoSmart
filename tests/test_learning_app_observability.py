@@ -1,5 +1,5 @@
-"""Phase A — read-only learning APPLICATION observability, restore-error
-reporting (D6) and the authoritative TPI coef_source diagnostic (D7).
+"""Read-only learning APPLICATION observability, restore-error
+reporting and the authoritative TPI coef_source diagnostic.
 
 All diagnostics are pure reads of already-computed coordinator/runtime state
 (the recommendation zone data and the id-free LiveDecisionRecord). These tests
@@ -37,7 +37,7 @@ def _coord(*, zone=None, ldr=None):
     return c
 
 
-# ── D7: authoritative TPI coef_source ────────────────────────────────────────
+# ── authoritative TPI coef_source ────────────────────────────────────────
 
 def _tpi_attrs(coef_int, coef_ext, source):
     c = make_coordinator()
@@ -102,7 +102,7 @@ class TestPreheatApplication:
         assert ph["active_window"] is False
 
     def test_learned_preheat_with_tpi_cold_start_has_no_heat_rate_source(self):
-        # R1 regression: the LiveDecisionRecord.heat_rate_source is populated from
+        # regression: the LiveDecisionRecord.heat_rate_source is populated from
         # tpi_coef_source (coordinator.py), so a learned preheat while TPI is still
         # in cold-start would previously expose heat_rate_source="cold_start" —
         # contradicting source="learned". The field is removed; no such
@@ -118,7 +118,7 @@ class TestPreheatApplication:
         assert set(ph) == {
             "available", "source", "status", "selected_minutes", "baseline_minutes",
             "onset_delay_source", "calculated", "active_window",
-            "conditioned",   # D2-C1c-A: additive conditioned-Preheat observability block
+            "conditioned",   # Additive conditioned-Preheat observability block
         }
 
 
@@ -235,7 +235,7 @@ class TestObservabilityProperties:
         assert c._last_live_decision is ldr                 # LDR unchanged
 
 
-# ── D6: restore-error observability ───────────────────────────────────────────
+# ── restore-error observability ───────────────────────────────────────────
 
 class TestD6RestoreErrors:
     def test_clean_restore_reports_zero(self):

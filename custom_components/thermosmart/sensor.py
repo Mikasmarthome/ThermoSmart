@@ -429,7 +429,7 @@ class ThermoSmartTpiSensor(_Base):
         coef_int = z.get("tpi_coef_int")
         coef_ext = z.get("tpi_coef_ext")
         valve_direct = z.get("tpi_valve_direct", False)
-        # D7: use the coordinator's authoritative TPI coefficient source rather
+        # Use the coordinator's authoritative TPI coefficient source rather
         # than guessing from whether the coefficients equal the static defaults
         # (which both false-positives a learned coef that happens to equal 0.6/
         # 0.01 and false-negatives a deterministic coef that differs). The

@@ -1,4 +1,4 @@
-"""Diagnostics-only learning-effectiveness surface (Phase 2 + review fixes).
+"""Diagnostics-only learning-effectiveness surface ( + review fixes).
 
 Covers the read-only diagnostics blocks and the assembled
 ``learning_effectiveness`` export: empty-state shape, learning-disabled and

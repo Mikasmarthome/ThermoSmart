@@ -1,4 +1,4 @@
-"""Phase — outdoor-temperature freshness observability (pure, no HA, no I/O).
+"""Outdoor-temperature freshness observability (pure, no HA, no I/O).
 
 Exposes what is KNOWN about the recency of the live outdoor-temperature reading,
 without ever inventing certainty. This is strictly observational: it feeds no

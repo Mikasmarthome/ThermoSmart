@@ -368,7 +368,7 @@ class TestRestoreMatrixUnit:
 
     @pytest.mark.asyncio
     async def test_shadow_only_restart_stays_paused(self):
-        """D1 SHADOW_ONLY → restart → SHADOW_ONLY: Learning stays paused after restart."""
+        """SHADOW_ONLY → restart → SHADOW_ONLY: Learning stays paused after restart."""
         coord, shadow, store = await _coord_with_shadow(True, False)
         await _cycle(coord)
         # Restart: create new coordinator with same store (persisted state)

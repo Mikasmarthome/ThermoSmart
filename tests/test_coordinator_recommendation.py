@@ -228,7 +228,7 @@ class TestRecommendationWindowOpen:
 
 
 class TestRecommendationWeatherOffset:
-    """PB2: the outdoor-temperature offset no longer modifies the desired room target.
+    """The outdoor-temperature offset no longer modifies the desired room target.
 
     compute_temperature_offset may return any value — it is ignored for the target:
     weather_offset is always 0.0 and effective_target equals the base target (comfort

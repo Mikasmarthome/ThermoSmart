@@ -2,7 +2,7 @@
 
 async_unload_entry() pops the per-entry data for the zone being unloaded and
 leaves session-wide flags (e.g. the bundled-card registration state) in place.
-(The legacy LearningEngine release logic that used to live here is gone — LE v1
+(The legacy LearningEngine release logic that used to live here is gone — legacy learning engine
 was removed; the integration no longer keeps an engine in hass.data.)
 """
 from __future__ import annotations

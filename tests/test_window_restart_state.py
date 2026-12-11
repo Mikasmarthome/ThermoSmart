@@ -300,7 +300,7 @@ class TestMultipleContacts:
     def test_contacts_becoming_available_at_different_times(self):
         z = _Zone(CoreState.starting, sensors=(W1, W2, W3))
         z.listener()
-        z.set(W1, "off", z.ago(seconds=5))               # W2 missing, W3 unavailable
+        z.set(W1, "off", z.ago(seconds=5))               # missing unavailable
         z.set(W3, "unavailable", z.ago(seconds=5))
         assert z.open() is False
         z.running()
@@ -308,7 +308,7 @@ class TestMultipleContacts:
         z.event(W3, "unavailable", "off")
         assert z.open() is False
         z.advance(seconds=30)
-        z.event(W2, None, "off")                         # W2 created late
+        z.event(W2, None, "off")                         # created late
         assert z.open() is False
         z.advance(seconds=30)
         assert z.open() is False
@@ -318,13 +318,13 @@ class TestMultipleContacts:
         z.set(W1, "off", z.ago(seconds=10))
         z.set(W2, "on", z.ago(hours=2))
         assert z.open() is True
-        z.set(W2, "off", z.now)                          # genuine close seen by the poll first (W2)
+        z.set(W2, "off", z.now)                          # genuine close seen by the poll first
         assert z.open() is True                          # configured close delay
         z.advance(minutes=2, seconds=1)
         assert z.open() is False
 
 
-# ───────────────────────── W2: shared close transition ─────────────────────────
+# ───────────────────────── shared close transition ─────────────────────────
 
 class TestW2SharedTransition:
     """A genuine open -> closed transition starts the configured close delay exactly once, whether

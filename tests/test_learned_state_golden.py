@@ -86,7 +86,7 @@ def _rounded(value, ndigits=3):
     return value
 
 
-# ── B1  learned heat rate / heat loss drive TPI ──────────────────────────────
+# ──  learned heat rate / heat loss drive TPI ──────────────────────────────
 
 async def run_tpi_case(*, learned: bool) -> dict:
     coord, shadow, clock, _ = await _zone(20.4, learned=learned)
@@ -104,7 +104,7 @@ async def run_tpi_case(*, learned: bool) -> dict:
     }
 
 
-# ── B2  learned preheat ──────────────────────────────────────────────────────
+# ──  learned preheat ──────────────────────────────────────────────────────
 
 _PREHEAT_CASES = {
     "learned_transition_inside_window": dict(learned=True, minutes=45.0),
@@ -133,7 +133,7 @@ async def run_preheat_case(name: str) -> dict:
     }
 
 
-# ── B3  learned afterheat does not lower the target early ────────────────────
+# ──  learned afterheat does not lower the target early ────────────────────
 
 async def run_early_cutoff_case() -> list:
     coord, shadow, clock, room = await _zone(
@@ -151,7 +151,7 @@ async def run_early_cutoff_case() -> list:
 
 # ── expected values ──────────────────────────────────────────────────────────
 
-# PB4: the learned TPI coef_int OVERRIDE is disabled for control. TPI no longer "follows"
+# The learned TPI coef_int OVERRIDE is disabled for control. TPI no longer "follows"
 # the learned heat state — the configured/default coefficient (0.6) is authoritative on
 # EVERY cycle regardless of Learning maturity, so the control tuple
 # (source, coef_int, coef_ext, duty, setpoint) is identical for learned=True and False:
@@ -165,7 +165,7 @@ _EXPECTED_TPI = {True: {'cycles': [('deterministic_baseline', 0.6, 0.01, 47.0, 2
  False: {'cycles': [('deterministic_baseline', 0.6, 0.01, 47.0, 24.8)] * 8,
          'heat_rate': (0.0, 'cold_start'),
          'heat_loss': (0.0, 'cold_start')}}
-# D3: preheat durations below are the CORRECTED values — HeatRate is the observed NET
+# Preheat durations below are the CORRECTED values — HeatRate is the observed NET
 # rise, so passive heat loss is no longer subtracted a second time. The learned rate is
 # 4.0 C/h (not 4.0-0.8=3.2), which shortens the predicted preheat: inside/outside window
 # 62.4 -> 51.5 min, without-afterheat 73.6 -> 60.5 min (3.5/4.0*60 + 8.0 onset).
@@ -211,13 +211,13 @@ _EXPECTED_EARLY_CUTOFF = [(18.4, 'active_heating', 21.0),
 
 @pytest.mark.parametrize("learned", [True, False])
 async def test_tpi_follows_the_learned_heat_state(learned):
-    # PB4: despite the name, TPI control no longer follows the learned state — the override
+    # Despite the name, TPI control no longer follows the learned state — the override
     # is disabled, so the control tuple matches the default on every cycle.
     assert await run_tpi_case(learned=learned) == _EXPECTED_TPI[learned]
 
 
-async def test_pb4_learned_tpi_override_does_not_change_control():
-    # PB4 regression: the learned heat state must NOT change the applied TPI control. The
+async def test_learned_tpi_override_does_not_change_control():
+    # regression: the learned heat state must NOT change the applied TPI control. The
     # per-cycle control tuple (source, coef_int, coef_ext, duty, setpoint) is identical
     # whether or not the models are trained, even though the learned predictions differ.
     trained = await run_tpi_case(learned=True)

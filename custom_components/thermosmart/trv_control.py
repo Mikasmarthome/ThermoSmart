@@ -57,7 +57,7 @@ class _DispatchStats:
     """Accumulates per-entity dispatch results without exposing entity IDs.
 
     ``targets_total`` counts devices where a NEW service call was attempted this
-    cycle (succeeded + failed). D5a/O1: a device already holding the requested
+    cycle (succeeded + failed). A device already holding the requested
     setpoint within tolerance is a distinct, authoritative category — recorded
     via ``record_held()`` into ``targets_held`` (NOT ``targets_total``), so it is
     never mistaken for a new successful write nor for "not attempted". Devices
@@ -83,10 +83,10 @@ class _DispatchStats:
         # counter (Device Compatibility). Not privacy-sensitive: consumed only
         # in-process by the coordinator, never itself exported or stored.
         self.failed_entity_ids: list = []
-        # D5a/O1: devices already holding the requested setpoint within tolerance
+        # Devices already holding the requested setpoint within tolerance
         # (no new service call issued). Tracked separately from writes.
         self.targets_held: int = 0
-        # O1: devices excluded before the write decision, with privacy-safe enum
+        # Devices excluded before the write decision, with privacy-safe enum
         # reasons only (no entity ids): "profile_inactive"|"unsupported"|"no_state".
         self.targets_excluded: int = 0
         self.excluded_reasons: list = []
@@ -525,7 +525,7 @@ class TRVControlMixin:
         if room_temp is None:
             return
 
-        # defect 1: calibration needs a valid INDEPENDENT room-temperature
+        # Defect 1: calibration needs a valid INDEPENDENT room-temperature
         # reference. When no external sensor is available, current_temp is the TRV's
         # own current_temperature fallback (see _compute_recommendation); calibrating a
         # TRV against its own sensor is circular, so skip. room_reference_available is
@@ -624,7 +624,7 @@ class TRVControlMixin:
                 )
                 continue
 
-            # defect 2: do not calibrate when the existing calibration value cannot
+            # Defect 2: do not calibrate when the existing calibration value cannot
             # be reliably read. The change-threshold below compares against this value,
             # so a guessed 0.0 (the previous behaviour on an unreadable state) could
             # write a wrong offset over an unknown real one. Skip instead. A legitimate
@@ -1006,7 +1006,7 @@ class TRVControlMixin:
                 )
                 if (not _corrective_release
                         and abs(current_setpoint - effective_setpoint) < tolerance):
-                    # D5a: the device already holds the requested setpoint within
+                    # The device already holds the requested setpoint within
                     # tolerance — the requested control state is already satisfied,
                     # so no new write is issued.
                     stats.record_held()

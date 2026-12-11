@@ -53,8 +53,9 @@ frost protection during such a fault.**
 
 ## Validation status (recorded as it is)
 
-* The Audit 06 verdict is **FAIL** (freshness finding D1) and the freshness re-check on candidate cdfae21 is
-  **FAIL**. Both verdicts stand; they were not re-run to a pass.
+* An independent review of the earlier room-sensor freshness design (silence detection) **failed**, and a later
+  re-check of a revised version of that design **also failed**. Both results stand and were not re-run to a pass.
+  This release replaces that design with the simpler sensor-trust behaviour described above.
 * The simplified sensor-trust design was then validated as an implementation by the regression, mutation and
   plant tests, which passed in three environments. The acknowledged residual risk is the frozen plausible
   reading described above; its acceptance is the owner's decision.

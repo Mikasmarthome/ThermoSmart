@@ -352,7 +352,7 @@ class ThermoSmartHeatingPowerSensor(_Base):
     """Average heating rate (K/min) — Learning source, compatibility unit kept.
 
     Value is Learning HEAT_RATE (°C/h) divided by 60 for backwards-compatible
-    K/min display.  LE v1 is no longer read for this value.
+    K/min display.  Legacy learning engine is no longer read for this value.
     """
     _attr_entity_registry_enabled_default = False
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -373,7 +373,7 @@ class ThermoSmartHeatingPowerSensor(_Base):
             if status == "valid" and rate_c_per_h > 0:
                 return round(rate_c_per_h / 60.0, 5)
         # No shadow or no valid rate: entity shows "unavailable".
-        # LE v1 is NOT read — its heat rate is historical data only.
+        # Legacy learning engine is NOT read — its heat rate is historical data only.
         return None
 
     @property
@@ -433,7 +433,7 @@ class ThermoSmartHeatLossRateSensor(_Base):
     """Learned heat loss rate (K/min) — Learning source, compatibility unit kept.
 
     Value is Learning HEAT_LOSS_RATE (°C/h) divided by 60 for backwards-compatible
-    K/min display.  LE v1 is no longer read for this value when shadow is attached.
+    K/min display.  Legacy learning engine is no longer read for this value when shadow is attached.
     """
     _attr_entity_registry_enabled_default = False
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -454,7 +454,7 @@ class ThermoSmartHeatLossRateSensor(_Base):
             if status == "valid" and rate_c_per_h >= 0:
                 return round(rate_c_per_h / 60.0, 5)
         # No shadow or no valid rate: entity shows "unavailable".
-        # LE v1 is NOT read — its heat loss rate is historical data only.
+        # Legacy learning engine is NOT read — its heat loss rate is historical data only.
         return None
 
     @property

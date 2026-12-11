@@ -1,4 +1,4 @@
-"""Learning decision architecture (Phase 19A).
+"""Learning decision architecture.
 
 Typed, pure-Python internal pipeline that unifies the deterministic baseline and
 Learning predictions behind a single resolver, guard layer, device adapter and

@@ -1,4 +1,4 @@
-"""Device adapter (Phase 19A, pure Python).
+"""Device adapter (pure Python).
 
 Turns a guarded final setpoint into the single typed ``DeviceControlCommand`` the
 dispatcher accepts, applying device semantics (min/max/step/round/frost). Existing

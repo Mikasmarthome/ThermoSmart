@@ -5,7 +5,7 @@ so lazily (HA is imported inside the methods) so the pure runtime stays importab
 on plain Python. It adapts HA's ``Store`` to the injected ``AsyncStore`` protocol
 used by :class:`PersistenceOrchestrator`. Store keys never embed entity names.
 
-Neutral naming migration (Learning Naming / Storage-Key audit): new saves go
+Neutral naming migration : new saves go
 under ``NEW_STORE_KEY_PREFIX`` (``thermosmart_learning__``).
 ``HomeAssistantStoreAdapter`` reads that key first and falls back to the
 legacy ``STORE_KEY_PREFIX`` (``thermosmart_le2__``) key on a lazy, one-time

@@ -1,4 +1,4 @@
-"""PassiveCoolingEpisodeBuilder (Phase 6, pure Python)."""
+"""PassiveCoolingEpisodeBuilder (pure Python)."""
 from __future__ import annotations
 
 from ..contracts import Regime

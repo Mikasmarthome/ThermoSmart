@@ -817,7 +817,7 @@ def boost_offset_c_to_compat_factor(offset_c: float,
                                     max_boost_c: float = _MAX_BOOST_OFFSET_C) -> float:
     """Convert internal additive °C offset to legacy 1.0-neutral multiplier for public attribute.
 
-    The historical LE v1 boost_factor was a decorative multiplier (1.0 = neutral, range [1.0, 2.0])
+    The historical legacy learning engine boost_factor was a decorative multiplier (1.0 = neutral, range [1.0, 2.0])
     that was never applied to TRV control. This adapter keeps the public attribute backward-compatible:
     automations that relied on 1.0 = neutral continue to work correctly.
 

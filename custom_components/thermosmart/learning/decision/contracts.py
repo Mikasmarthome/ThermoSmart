@@ -1,4 +1,4 @@
-"""Typed core contracts for the Learning decision architecture (Phase 19A, pure Python).
+"""Typed core contracts for the Learning decision architecture (pure Python).
 
 These replace free-form recommendation dictionaries as the *internal* architecture
 boundary. Existing HA-facing dicts are adapted at the edges (see baseline.py); the

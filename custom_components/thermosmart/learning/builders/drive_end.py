@@ -1,4 +1,4 @@
-"""Pure detection / normalisation of HeatingDriveEndEvent (Phase 6).
+"""Pure detection / normalisation of HeatingDriveEndEvent.
 
 Direct signals (valve closing, HVAC off, TPI off, setpoint reduction) carry
 higher source confidence than an inferred heat-input end. Near-simultaneous

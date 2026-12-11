@@ -1,4 +1,4 @@
-"""Decision pipeline entry point (Phase 19A, pure Python).
+"""Decision pipeline entry point (pure Python).
 
 Ties the typed contracts together end-to-end:
 

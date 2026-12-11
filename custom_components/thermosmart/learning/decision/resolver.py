@@ -1,4 +1,4 @@
-"""Final decision resolver (Phase 19A, pure Python).
+"""Final decision resolver (pure Python).
 
 Single authority that merges the deterministic baseline with released Learning
 predictions through the Phase-18 ``ControlPolicy`` (the one confidence gate), then

@@ -171,7 +171,7 @@ class LearningEngine:
     def __init__(self, hass: HomeAssistant, *, clock: "Clock | None" = None) -> None:
         self._hass = hass
         self._clock: Clock = clock if clock is not None else _SystemClock()
-        # Phase 19A-B: Learning is the single active learning engine. When frozen, this
+        # Learning is the single active learning engine. When frozen, this
         # legacy engine performs NO state mutation and NO store write — it is read-only.
         # Its persisted store is never deleted or migrated. Off by default so the engine
         # remains usable in isolation tests; production wiring calls freeze().
@@ -450,7 +450,7 @@ class LearningEngine:
                 # unrealistisch für ein Gebäude; Ausreißer durch Sensor-Fehler abfangen
                 if raw_cool <= 0.5:
                     cool_rate = round(raw_cool, 5)
-                    # Phase 19D: _heat_loss_ema mutations silenced.
+                    # _heat_loss_ema mutations silenced.
                     # Learning HeatLossModel (PassiveCoolingEpisode) is now the sole
                     # authority for heat loss. The EMA dict is retained read-only
                     # for backward-compat display; no new values are written here.
@@ -1167,7 +1167,7 @@ class LearningEngine:
             self._hass.async_create_task(self.async_save())
 
     def update_boost_factor(self, zone_id: str, overshot: bool, slow: bool = False) -> None:
-        """No-op: LE v1 boost factor superseded by Learning BoostModel."""
+        """No-op: Legacy learning engine boost factor superseded by Learning BoostModel."""
 
     def get_stats(self, zone_id: str) -> dict:
         obs = self._observations[zone_id]
@@ -1450,10 +1450,10 @@ class LearningEngine:
     def get_cold_start_phase(self, zone_id: str) -> str:
         """Gibt die aktuelle Lernphase zurück.
 
-        Phase 1 (0-5 Beob.):   Reine Physik-Formel, kein Lernen aktiv
-        Phase 2 (5-50 Beob.):  Erste Muster sichtbar, gemischter Betrieb
-        Phase 3 (50+ Beob.):   Lernalgorithmus dominiert
-        Phase 4 (150+ Beob.):  Vollständig personalisiert
+        (0-5 Beob.):   Reine Physik-Formel, kein Lernen aktiv
+        (5-50 Beob.):  Erste Muster sichtbar, gemischter Betrieb
+        (50+ Beob.):   Lernalgorithmus dominiert
+        (150+ Beob.):  Vollständig personalisiert
         """
         n = len(self._observations.get(zone_id, []))
         trv_n = len(self._trv_observations.get(zone_id, []))

@@ -1,4 +1,4 @@
-"""Baseline adapter (Phase 19A, pure Python).
+"""Baseline adapter (pure Python).
 
 Adapts the existing controller's recommendation dictionary into a typed
 ``ControllerBaselineDecision`` at the architecture boundary, WITHOUT changing how

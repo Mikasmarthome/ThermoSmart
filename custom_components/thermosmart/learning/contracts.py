@@ -338,7 +338,7 @@ class ConfidenceContribution:
     """A single model's contribution to the authoritative confidence.
 
     The trailing optional fields exist so the :class:`ConfidenceAggregator`
-    (Phase 12) can combine contributions without re-deriving model internals.
+    can combine contributions without re-deriving model internals.
     They default to backwards-compatible values, so a model that only sets
     ``value``/``evidence_count``/``reasons`` keeps working unchanged. The
     aggregator is the single authoritative place that combines these.

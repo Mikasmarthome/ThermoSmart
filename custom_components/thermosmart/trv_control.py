@@ -51,7 +51,7 @@ class _DispatchStats:
         self.effective_setpoints_by_entity: dict = {}
         # entity_id per failed dispatch attempt (may repeat within one cycle across
         # dispatch paths) — feeds the coordinator's per-entity consecutive-failure
-        # counter (Device Compatibility P1). Not privacy-sensitive: consumed only
+        # counter (Device Compatibility). Not privacy-sensitive: consumed only
         # in-process by the coordinator, never itself exported or stored.
         self.failed_entity_ids: list = []
 
@@ -534,7 +534,7 @@ class TRVControlMixin:
     def _snap_to_device_step(self, entity_id: str, state, value: float) -> float:
         """Snap value to the TRV's target_temp_step if the attribute is present.
 
-        Known documented limitation (Temperature-Unit audit): unlike
+        Known documented limitation : unlike
         min_temp/max_temp/current_temperature/temperature, HA's climate
         platform does NOT normalize target_temp_step to the system unit —
         it is exposed exactly as the entity itself reports it. A step is an

@@ -211,7 +211,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if "learning_engine" not in hass.data[DOMAIN]:
         learning_engine = LearningEngine(hass)
         await learning_engine.async_load()
-        # Phase 19A-B: Learning is the single active learning engine. The legacy engine
+        # Learning is the single active learning engine. The legacy engine
         # is frozen immediately after load — read-only, no further state mutation and no
         # store write (store is never deleted or migrated). Its loaded values may still
         # be READ by not-yet-transferred truths until each read is transferred to Learning.

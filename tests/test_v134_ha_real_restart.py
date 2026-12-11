@@ -1,9 +1,8 @@
-"""v1.3.4: reload and restart behaviour of stale-reference detection (Docker only).
+"""Reload and restart behaviour of the room reference (Docker only).
 
-A reload of the ThermoSmart entry keeps the sensor's own report time (it belongs to the Home Assistant state
-machine) and therefore keeps detecting a silent sensor. A Home Assistant *restart* re-creates every state; an
-integration that republishes a cached value at start-up makes a dead sensor look freshly reported, so detection
-restarts its 2 h clock. That is a limit of what Home Assistant knows, measured here, not corrected.
+v1.3.5: a valid reading is trusted however long it stays unchanged, across reloads and restarts. A sensor
+that does not come back after a restart is unavailable: the zone falls back to the thermostat's own
+temperature without elevated heating.
 """
 from __future__ import annotations
 
@@ -69,37 +68,24 @@ async def _start(hass):
     return trv, entry, c
 
 
-async def test_reload_of_the_integration_keeps_detecting_the_silent_sensor(hass, freezer):
+async def test_reload_and_restarts_keep_trusting_a_steady_sensor(hass, freezer):
     trv, entry, c = await _start(hass)
     await _minutes(hass, freezer, c, 3 * 60)
-    assert trv._attr_target_temperature == 21.0
+    assert trv._attr_target_temperature == 28.0
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     c = await _arm(hass, entry)
     await c.async_refresh()
     await hass.async_block_till_done()
-    assert c.data["zone"]["room_reference_state"] == "stale"
-    assert trv._attr_target_temperature == 21.0, "a reload must not hand the old value another 2 hours"
-    await _unload(hass)
-
-
-async def test_restart_with_a_cached_replay_restarts_the_clock_and_each_restart_postpones(hass, freezer):
-    trv, entry, c = await _start(hass)
-    await _minutes(hass, freezer, c, 3 * 60)
-    assert trv._attr_target_temperature == 21.0, "detected before the restart"
-    seen = []
-    for restart in range(3):                               # a restart every 90 minutes
+    assert c.data["zone"]["room_reference_state"] == "fresh"
+    for _ in range(2):
         await _unload(hass)
         set_sensor(hass, "temp_a", 19.0)                   # cached value republished at start-up
         await setup_entry(hass, entry)
         c = await _arm(hass, entry)
         await _minutes(hass, freezer, c, 90)
-        seen.append(trv._attr_target_temperature)
-    print(f"PLANT restart_every_90min setpoints_after_each={seen}")
-    assert seen == [28.0, 28.0, 28.0], "each replay is a fresh report: detection is postponed"
-    await _minutes(hass, freezer, c, 60)                   # no further restart: 2 h after the last replay
-    assert c.data["zone"]["room_reference_state"] == "stale"
-    assert trv._attr_target_temperature == 21.0
+        assert c.data["zone"]["room_reference_state"] == "fresh"
+        assert trv._attr_target_temperature == 28.0
     await _unload(hass)
 
 

@@ -1,7 +1,8 @@
-"""A05-01 reproduction on a real Home Assistant core: the original 12-hour failure.
+"""A05-01 scenario on a real Home Assistant core: a sensor that stops reporting for 12 hours.
 
-Behavioural only (device setpoint and notifications), so the same file runs against the frozen
-Audit 05 candidate (fails: 28 degC held for 12 h, no notification) and against the corrected code.
+v1.3.4 withdrew the elevated setpoint after 2 h of silence. v1.3.5 (owner decision 2026-12-11)
+trusts a valid, plausible reading however long it stays unchanged: the 12-hour hold is the
+documented limitation, pinned here so that it is a decision, not an accident.
 """
 from __future__ import annotations
 
@@ -63,10 +64,10 @@ async def _twelve_hours(hass, freezer, *, report_every_minutes):
     return result
 
 
-async def test_silent_sensor_does_not_hold_the_setpoint_for_twelve_hours(hass, freezer):
+async def test_silent_sensor_holds_the_setpoint_for_twelve_hours_documented_limitation(hass, freezer):
     setpoint, notifications = await _twelve_hours(hass, freezer, report_every_minutes=None)
-    assert setpoint == 21.0, f"still {setpoint} degC after 12 h of silence"
-    assert notifications >= 1, "nobody was told"
+    assert setpoint == 28.0, "an unchanged plausible reading is trusted (documented limitation)"
+    assert notifications == 0
 
 
 async def test_healthy_control_keeps_heating_when_the_sensor_keeps_reporting(hass, freezer):

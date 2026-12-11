@@ -198,26 +198,6 @@ STORAGE_KEY = f"{DOMAIN}_learning_data"
 # Platforms
 PLATFORMS = ["climate", "sensor", "switch", "select"]
 
-# A room temperature sensor that stays "available" but has not reported for longer than this is not a
-# measurement any more (empty battery, lost link, an integration that keeps the last state). Its last
-# value is then no longer used: it counts like an unavailable sensor. 2 hours exceeds the usual maximum
-# reporting interval of battery sensors (about 1 h) so a healthy, slowly reporting sensor is not
-# mistaken for a dead one; the fallback is the thermostat's own temperature.
-ROOM_SENSOR_MAX_REPORT_AGE_SECONDS = 7200
-# v1.3.5: report silence only counts while the room reading is more than this far below the
-# heating target (elevated demand). Within it the zone is holding, and a change-only sensor
-# (MQTT/Zigbee2MQTT, ZHA) legitimately stays silent at a steady temperature.
-ROOM_SENSOR_DEMAND_MARGIN_C = 0.3
-# Within that margin control still heats on any deficit. While ThermoSmart drives the thermostat
-# past what its own sensor would cap - direct valve control, or a setpoint more than
-# ROOM_SENSOR_UNCAPPED_SETPOINT_C above the target (a thermostat capped within it cannot overheat the
-# room by more than that) - a reading frozen there opens the valve on the stale value (Audit 06 D1b:
-# 26 C). Silence inside the margin therefore counts only under such
-# uncapped drive, with this longer limit (healthy sensors in an undersized room were silent up to
-# 160 min there). A thermostat given a setpoint near the target caps the room itself: no check.
-ROOM_SENSOR_UNCAPPED_SETPOINT_C = 1.0
-ROOM_SENSOR_HOLD_MAX_SILENCE_SECONDS = 3 * 3600
-
 # Icons
 ICON_ZONE = "mdi:home-thermometer"
 ICON_LEARNING = "mdi:brain"

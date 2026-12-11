@@ -79,9 +79,10 @@ ROOM_SENSOR_MAX_REPORT_AGE_SECONDS = EXTERNAL_TEMP_MAX_SENSOR_AGE_SECONDS
 # (MQTT/Zigbee2MQTT, ZHA) legitimately stays silent at a steady temperature.
 ROOM_SENSOR_DEMAND_MARGIN_C = 0.3
 # Within that margin control still heats on any deficit. While ThermoSmart drives the thermostat
-# past what its own sensor would cap - direct valve control, or a setpoint at least
-# ROOM_SENSOR_UNCAPPED_SETPOINT_C above the target - a reading frozen there opens the valve on the
-# stale value (Audit 06 D1b: 26 C). Silence inside the margin therefore counts only under such
+# past what its own sensor would cap - direct valve control, or a setpoint more than
+# ROOM_SENSOR_UNCAPPED_SETPOINT_C above the target (a thermostat capped within it cannot overheat the
+# room by more than that) - a reading frozen there opens the valve on the stale value (Audit 06 D1b:
+# 26 C). Silence inside the margin therefore counts only under such
 # uncapped drive, with this longer limit (healthy sensors in an undersized room were silent up to
 # 160 min there). A thermostat given a setpoint near the target caps the room itself: no check.
 ROOM_SENSOR_UNCAPPED_SETPOINT_C = 1.0

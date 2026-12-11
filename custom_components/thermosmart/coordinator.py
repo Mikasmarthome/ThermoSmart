@@ -1520,7 +1520,7 @@ class ThermoSmartCoordinator(
                 _sp = recommendation.get("trv_setpoint")
                 self._silence_ref_uncapped = bool(has_valve) or (
                     isinstance(_sp, (int, float)) and target is not None
-                    and _sp >= target + ROOM_SENSOR_UNCAPPED_SETPOINT_C)
+                    and _sp > target + ROOM_SENSOR_UNCAPPED_SETPOINT_C)
                 # Enrich tpi_coef_diag with duty-level trace for transition audit.
                 # duty_candidate: duty that would result from using candidate coef_int directly.
                 # duty_previous: duty from the previous cycle (for delta/stability verification).

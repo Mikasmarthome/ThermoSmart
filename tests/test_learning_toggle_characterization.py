@@ -1,4 +1,4 @@
-"""The learning ON/OFF semantics, with the coordinator as the single owner (S7.2).
+"""The learning ON/OFF semantics, with the coordinator as the single owner.
 
 Effective learning = config ``learning_enabled`` AND the user's Learning
 switch. The coordinator owns the switch state (``set_learning_switch`` /
@@ -7,7 +7,7 @@ sensor all read it through the coordinator — no legacy engine flag.
 
 The status sensor now reflects the *effective* state: with config OFF and the
 switch ON it reports learning as not controlling, matching
-``_learning_mode_enabled`` (this corrects the pre-S7.2 mismatch).
+``_learning_mode_enabled`` (this corrects an earlier mismatch).
 
 Restore ordering (switch restored before the first refresh, active control
 after) is covered by test_learning_switch_restore_ordering.py.
@@ -80,7 +80,7 @@ class TestStatusSensorLearningGate:
         assert _status_sensor(c).native_value == "disabled"
 
     def test_config_off_switch_on_reports_controlling_no_learning(self):
-        # S7.2 fix: the sensor reads the effective state, so config OFF +
+        # The sensor reads the effective state, so config OFF +
         # switch ON controlling → 'controlling_no_learning', matching
         # _learning_mode_enabled (which is False).
         c = make_coordinator({"learning_enabled": False})

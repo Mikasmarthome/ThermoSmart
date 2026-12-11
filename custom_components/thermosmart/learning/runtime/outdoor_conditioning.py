@@ -1,4 +1,4 @@
-"""Phase — pure outdoor-conditioning gate (no HA, no I/O, no control).
+"""Pure outdoor-conditioning gate (no HA, no I/O, no control).
 
 Turns a completed HeatRate / HeatLoss episode's ``OutdoorEvidence`` sidecar
 into a typed, episode-bound ``HeatRateUpdateContext`` / ``HeatLossUpdateContext``

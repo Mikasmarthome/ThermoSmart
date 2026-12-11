@@ -1,9 +1,9 @@
 """Schedule semantics across the three call sites.
 
-Originally the S7.0 characterization of current behaviour; the schedule-off,
-midnight-wrap and midnight-continuity assertions (marked S7.8 A/B/C) now assert
-the *fixed* behaviour from the S7.8 schedule behaviour-fix commit, while the
-rest still pin the long-standing semantics that the S7.1 extraction preserved:
+Originally a characterization of the earlier behaviour; the schedule-off,
+midnight-wrap and midnight-continuity assertions now assert the *fixed*
+behaviour, while the rest still pin the long-standing semantics preserved by
+the schedule extraction:
 
   * coordinator._current_schedule_period()     – wd/we comfort-vs-night label
   * coordinator._minutes_until_next_comfort()  – minutes to next comfort window
@@ -53,7 +53,7 @@ class TestCurrentSchedulePeriod:
         assert _coord_at(MON.replace(hour=23))._current_schedule_period() == "wd_night"
 
     def test_weekday_early_morning_night_inherits_previous_day(self):
-        # S7.8(C): Monday 05:00 is the tail of Sunday's (weekend) night → we_night,
+        # Monday 05:00 is the tail of Sunday's (weekend) night → we_night,
         # not a fresh wd_night that would wrongly expire an evening override.
         assert _coord_at(MON.replace(hour=5))._current_schedule_period() == "we_night"
 
@@ -61,7 +61,7 @@ class TestCurrentSchedulePeriod:
         assert _coord_at(SAT.replace(hour=9))._current_schedule_period() == "we_comfort"
 
     def test_weekend_early_morning_night_inherits_previous_day(self):
-        # S7.8(C): Saturday 07:00 is the tail of Friday's (weekday) night → wd_night.
+        # Saturday 07:00 is the tail of Friday's (weekday) night → wd_night.
         assert _coord_at(SAT.replace(hour=7))._current_schedule_period() == "wd_night"
 
     def test_exact_morning_boundary_weekday_is_comfort(self):
@@ -73,12 +73,12 @@ class TestCurrentSchedulePeriod:
         assert _coord_at(MON.replace(hour=22, minute=0))._current_schedule_period() == "wd_night"
 
     def test_schedule_disabled_is_always_comfort(self):
-        # S7.8(A): with the schedule off the zone is always in comfort.
+        # with the schedule off the zone is always in comfort.
         c = _coord_at(MON.replace(hour=5), schedule_enabled=False)
         assert c._current_schedule_period() == "always_comfort"
 
     def test_night_label_is_stable_across_midnight(self):
-        # S7.8(C): the night Fri 22:00 → Sat 08:00 keeps one label across midnight,
+        # the night Fri 22:00 → Sat 08:00 keeps one label across midnight,
         # so an evening override does not expire at 00:00.
         assert _coord_at(FRI.replace(hour=23))._current_schedule_period() == "wd_night"
         assert _coord_at(SAT.replace(hour=0, minute=30))._current_schedule_period() == "wd_night"
@@ -102,17 +102,17 @@ class TestMinutesUntilNextComfort:
         assert self._m(_coord_at(MON.replace(hour=23, minute=0))) == 420
 
     def test_sunday_night_wraps_to_monday_weekday_morning(self):
-        # S7.8(B): Sunday 23:30 wraps to MONDAY's weekday morning (06:00), not the
+        # Sunday 23:30 wraps to MONDAY's weekday morning (06:00), not the
         # weekend morning. 1410 → (1440-1410)+360 = 390.
         assert self._m(_coord_at(SUN.replace(hour=23, minute=30))) == 390
 
     def test_friday_night_wraps_to_saturday_weekend_morning(self):
-        # S7.8(B): Friday 22:30 wraps to SATURDAY's weekend morning (08:00), not the
+        # Friday 22:30 wraps to SATURDAY's weekend morning (08:00), not the
         # weekday morning. 1350 → (1440-1350)+480 = 570.
         assert self._m(_coord_at(FRI.replace(hour=22, minute=30))) == 570
 
     def test_schedule_disabled_returns_none(self):
-        # S7.8(A): schedule off → comfort always active → no upcoming transition.
+        # schedule off → comfort always active → no upcoming transition.
         c = _coord_at(MON.replace(hour=5, minute=0), schedule_enabled=False)
         assert self._m(c) is None
 

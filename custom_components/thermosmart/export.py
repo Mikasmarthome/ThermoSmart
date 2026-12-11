@@ -338,7 +338,7 @@ def _preheat_conditioned_block(raw) -> dict:
 
 
 def _learning_application_export(coord) -> dict:
-    """Read-only per-room learned-value APPLICATION diagnostics (Phase A).
+    """Read-only per-room learned-value APPLICATION diagnostics.
 
     Sourced entirely from already-computed state — the recommendation (zone
     data) and the authoritative, id-free ``LiveDecisionRecord``
@@ -467,7 +467,7 @@ def _learning_application_export(coord) -> dict:
                 "dispatch_targets_succeeded": int(_g("dispatch_targets_succeeded", 0) or 0),
                 "dispatch_targets_failed": int(_g("dispatch_targets_failed", 0) or 0),
                 "dispatch_failure_reasons": list(_g("dispatch_failure_reasons", ()) or ()),
-                # ── D5a/O1 multi-device accounting (authoritative counts, no IDs) ──
+                # ── multi-device accounting (authoritative counts, no IDs) ──
                 "dispatch_targets_considered": int(_g("dispatch_targets_considered", 0) or 0),
                 "dispatch_targets_held": _targets_held,          # already holding requested setpoint (no new write)
                 "dispatch_targets_excluded": int(_g("dispatch_targets_excluded", 0) or 0),
@@ -476,7 +476,7 @@ def _learning_application_export(coord) -> dict:
                 "service_call_succeeded": _svc,
                 # A NEW service call was issued this cycle.
                 "dispatch_write_issued": _targets_total > 0,
-                # D5a: AUTHORITATIVE (not inferred) — every considered device already
+                # AUTHORITATIVE (not inferred) — every considered device already
                 # held the requested setpoint within tolerance, so the requested
                 # control state is satisfied with no new write this cycle.
                 "requested_state_already_satisfied": _dispatch_status == "already_satisfied",

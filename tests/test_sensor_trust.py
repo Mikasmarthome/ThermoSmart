@@ -319,7 +319,7 @@ class TestDevicePaths:
         assert (c.hass.services.async_call.await_count > 0) == writes
 
     # Beta: an unusable reference hands the source back through sensor_outage.py
-    # (tests/test_al6r_sensor_outage.py); here only the quiet valid sensor.
+    # (tests/test_sensor_outage.py); here only the quiet valid sensor.
     @pytest.mark.parametrize("sensor_state, handed_back", [("19.0", False)])
     async def test_owned_external_source_handback(self, sensor_state, handed_back):
         c = _device_coord(manage_temp_source=True)

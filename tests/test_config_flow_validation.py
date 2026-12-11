@@ -31,7 +31,7 @@ class TestValidateTemps:
         assert errors == {}
 
     def test_night_above_comfort_is_valid(self):
-        """U1: presets are independent — night may exceed comfort."""
+        """Presets are independent — night may exceed comfort."""
         assert _validate_temps({"comfort_temp": 21.0, "night_temp": 22.0, "away_temp": 17.0}) == {}
 
     def test_away_equal_to_night_is_valid(self):
@@ -41,7 +41,7 @@ class TestValidateTemps:
         assert _validate_temps({"comfort_temp": 21.0, "night_temp": 18.0, "away_temp": 15.0}) == {}
 
     def test_away_above_night_is_valid(self):
-        """U1: away may exceed night (owner example 20.5 / 19.0 / 18.0)."""
+        """Away may exceed night (owner example 20.5 / 19.0 / 18.0)."""
         assert _validate_temps({"comfort_temp": 20.5, "night_temp": 18.0, "away_temp": 19.0}) == {}
 
     def test_all_orderings_and_equal_values_are_valid(self):

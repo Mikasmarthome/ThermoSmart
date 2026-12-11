@@ -1,4 +1,4 @@
-"""Phase A — I4: REAL coordinator-cycle integration tests for the learning
+"""I4: REAL coordinator-cycle integration tests for the learning
 APPLICATION observability diagnostic and the restore/health path.
 
 Unlike test_learning_app_observability.py (which feeds manually constructed
@@ -97,14 +97,14 @@ class TestRealDispatch:
         assert b["dispatch_targets_failed"] == 1
 
     async def test_already_held_setpoint_no_write(self):
-        # D5a: the device already holds exactly the requested setpoint (28.0 °C), so no
+        # The device already holds exactly the requested setpoint (28.0 °C), so no
         # new service call is issued and the device is accounted as held.
         coord, out = await _run_cycle(
             climate_states={"climate.trv_test": {"temperature": 28.0}})
         b = out["dispatch"]
         assert b["requested_setpoint_c"] == 28.0              # guards the held-value premise
         assert b["dispatch_attempted"] is True               # the dispatch path DID run
-        assert b["dispatch_status"] == "already_satisfied"   # D5a: distinct from not_attempted
+        assert b["dispatch_status"] == "already_satisfied"   # Distinct from not_attempted
         assert b["dispatch_targets_total"] == 0              # no NEW per-device command was queued
         assert b["dispatch_targets_held"] == 1               # ...the device is accounted as held
         assert b["dispatch_targets_considered"] == 1
@@ -178,7 +178,7 @@ class TestRealPreheat:
         assert ph["selected_minutes"] == ph["baseline_minutes"]
 
     async def test_learned_preheat_exposes_no_heat_rate_source(self):
-        # R1: a learned preheat must never carry a heat-rate *source* field — the
+        # A learned preheat must never carry a heat-rate *source* field — the
         # only candidate (LiveDecisionRecord.heat_rate_source) is the TPI
         # coefficient source, not the heat-rate model's, and exposing it risks a
         # self-contradictory block. Assert the field is gone and the remaining
@@ -190,7 +190,7 @@ class TestRealPreheat:
         assert set(ph) == {
             "available", "source", "status", "selected_minutes", "baseline_minutes",
             "onset_delay_source", "calculated", "active_window",
-            "conditioned",   # D2-C1c-A: additive conditioned-Preheat observability block
+            "conditioned",   # Additive conditioned-Preheat observability block
         }
 
 
@@ -206,7 +206,7 @@ class TestRealTpi:
         assert tpi["is_selection_only"] is True
 
     async def test_coef_step_limit_progression_across_cycles(self):
-        # PB4: the learned TPI coef_int override is disabled for control. A trained zone's
+        # The learned TPI coef_int override is disabled for control. A trained zone's
         # SELECTED coefficient stays at the configured/default value on every cycle (no
         # learned convergence), the control source is always the deterministic baseline, and
         # the diagnostic never claims the learned override was applied — while the learned
@@ -369,9 +369,9 @@ class TestRestoreHealthPath:
         assert scan_payload(hd) == []
 
 
-# ── R4: the three previously swallowed pending-entry restore error paths ──────
+# ── the three previously swallowed pending-entry restore error paths ──────
 
-# ── R4: calculated preheat duration vs actual active preheat window ───────────
+# ── calculated preheat duration vs actual active preheat window ───────────
 
 class TestCalculatedVsActiveWindow:
     async def test_calculated_duration_does_not_imply_active_window(self):

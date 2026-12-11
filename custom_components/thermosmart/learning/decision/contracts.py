@@ -193,7 +193,7 @@ class LiveDecisionRecord:
     dispatch_targets_succeeded: int = 0         # commands that completed without exception
     dispatch_targets_failed: int = 0            # commands that raised
     dispatch_failure_reasons: tuple = ()        # privacy-safe normalized error labels (no entity IDs)
-    # D5a/O1: multi-device dispatch accounting (counts only, no entity IDs).
+    # Multi-device dispatch accounting (counts only, no entity IDs).
     # "already holding the requested setpoint within tolerance" is a distinct
     # category — never a new write, never "not attempted".
     dispatch_targets_held: int = 0              # devices already holding the requested setpoint (no new write)

@@ -595,7 +595,7 @@ class TestOptionsHubPresenceDelays:
         assert departure_key.default() == 20
 
 
-# ── R7: an optional picker can be emptied ─────────────────────────────────────
+# ── an optional picker can be emptied ─────────────────────────────────────
 
 class TestOptionalPickersCanBeRemoved:
     """The form leaves a cleared optional picker out. That must clear the stored value."""

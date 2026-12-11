@@ -470,7 +470,7 @@ class TestZoneFlowWeatherDefaults:
 
         with patch(_PATCH, return_value=True):
             result = await _navigate_to_weather(hass)
-            # The form suggests the values of the existing zone; the user keeps them (R7: they are
+            # The form suggests the values of the existing zone; the user keeps them (they are
             # suggestions, not defaults, so that a cleared field stays cleared)
             suggested = {str(k): k.description["suggested_value"]
                          for k in result["data_schema"].schema

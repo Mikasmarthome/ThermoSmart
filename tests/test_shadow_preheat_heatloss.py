@@ -1,11 +1,11 @@
-"""Phase D3 follow-up — diagnostic shadow preheat heat-loss double-subtraction.
+"""Diagnostic shadow preheat heat-loss double-subtraction.
 
 ``shadow.compute_preheat_plan`` used ``net_rate = heat_rate - heat_loss`` for the shadow
 heating duration. HeatRate is already the OBSERVED NET temperature rise (deg C/h over the
 active heating phase, see HeatRateModel) — the rise that remained AFTER the room's
 simultaneous passive heat loss. Subtracting HEAT_LOSS_RATE again double-counted the loss
 and inflated the shadow duration. The follow-up uses the net rate as-is, mirroring the
-active planner corrected in Phase D3 (``read_preheat_minutes_safe``):
+active planner corrected in (``read_preheat_minutes_safe``):
 
     effective_rate    = max(net learned heat rate, min_net_rate floor)   # no HL subtraction
     effective_deficit = max(0, deficit - afterheat)

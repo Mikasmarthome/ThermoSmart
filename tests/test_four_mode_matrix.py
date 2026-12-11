@@ -4,7 +4,7 @@ Proves that the two public switches (Learning / Active Control) produce exactly
 four deterministic operating modes across all subsystems:
 
   INACTIVE      — Learning OFF + Active OFF  → no influence, no dispatch, no learning
-  SHADOW_ONLY   — Learning ON  + Active OFF  → monitoring only, Learning paused (D1)
+  SHADOW_ONLY   — Learning ON  + Active OFF  → monitoring only, Learning paused
   DETERMINISTIC — Learning OFF + Active ON   → real dispatch, static defaults only
   ADAPTIVE      — Learning ON  + Active ON   → real dispatch + Learning adaptive values
 
@@ -171,7 +171,7 @@ class TestTPIAuthorityPerMode:
 
     @pytest.mark.asyncio
     async def test_shadow_only_reads_no_learned_coefficients(self):
-        """D1 SHADOW_ONLY: no learned read at all while Active Control is off."""
+        """SHADOW_ONLY: no learned read at all while Active Control is off."""
         coord, _ = await _coord_with_shadow(True, False)
         zone = await _cycle(coord)
         assert zone.get("tpi_coef_source") == "deterministic_baseline"
@@ -179,7 +179,7 @@ class TestTPIAuthorityPerMode:
 
     @pytest.mark.asyncio
     async def test_adaptive_reads_le2_coefficients(self):
-        """PB4 ADAPTIVE: learned TPI override disabled — control source is the deterministic
+        """ADAPTIVE: learned TPI override disabled — control source is the deterministic
         baseline, with the override-disabled marker present (learning still read)."""
         coord, _ = await _coord_with_shadow(True, True)
         zone = await _cycle(coord)
@@ -273,7 +273,7 @@ class TestObservationStoragePerMode:
 
     @pytest.mark.asyncio
     async def test_shadow_only_observe_safe_not_called(self):
-        """D1 SHADOW_ONLY: no training observation while Active Control is off."""
+        """SHADOW_ONLY: no training observation while Active Control is off."""
         coord, shadow = await _coord_with_shadow(True, False)
         with _patch.object(shadow, "observe_safe", wraps=shadow.observe_safe) as spy:
             await _cycle(coord)
@@ -376,7 +376,7 @@ class TestModeTransitions:
         _, zone_b, coord, _ = await self._transition(True, False, True, True)
         assert zone_b.get("adaptation_mode") == ControlAdaptationMode.ADAPTIVE
         assert coord.control_calls
-        # PB4: control still dispatches in ADAPTIVE, but the TPI coef is the deterministic
+        # Control still dispatches in ADAPTIVE, but the TPI coef is the deterministic
         # baseline (learned override disabled), not a learned source.
         assert zone_b.get("tpi_coef_source") == "deterministic_baseline"
         assert (zone_b.get("tpi_coef_diag") or {}).get("learned_tpi_override_disabled") is True
@@ -532,7 +532,7 @@ class TestDiagnosticsPerMode:
 
     @pytest.mark.asyncio
     async def test_adaptive_diagnostics_shows_le2_source(self):
-        """PB4 ADAPTIVE: mode is 'adaptive' and control still dispatches, but the TPI coef
+        """ADAPTIVE: mode is 'adaptive' and control still dispatches, but the TPI coef
         source is the deterministic baseline (learned override disabled), with the
         override-disabled marker present so the learned read is still observable."""
         coord, shadow = await _coord_with_shadow(True, True)

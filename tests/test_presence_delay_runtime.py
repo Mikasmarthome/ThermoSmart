@@ -264,7 +264,7 @@ class TestReloadUnloadAndRestart:
         coord, clock, timers, patcher = _rig(arrival=5, states={})
         try:
             set_hass_states(coord, {})                                # entity not there yet
-            assert coord._get_presence_state()["all_away"] is False   # A05-12: regular schedule, not "away"
+            assert coord._get_presence_state()["all_away"] is False   # Regular schedule, not "away"
             assert coord._presence_all_away_confirmed is None
             _state(coord, a="unavailable")
             assert coord._get_presence_state()["all_away"] is False
@@ -313,7 +313,7 @@ class TestOptionsOverrideData:
 
 
 class TestDelayValueSanitising:
-    """U2: a malformed / out-of-range stored delay never crashes the cycle."""
+    """A malformed / out-of-range stored delay never crashes the cycle."""
 
     @pytest.mark.parametrize("raw, expected", [
         (0, 0.0), (30, 30.0), ("30", 30.0), (30.5, 30.5), (-5, 0.0), (999, 60.0), (60, 60.0),

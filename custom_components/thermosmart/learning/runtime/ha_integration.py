@@ -250,7 +250,7 @@ class LearningShadowController:
         self._episode_history: dict = {}  # episode_id -> flat serialized episode entry
         self._episode_save_needed: bool = False
         self._episode_last_error: Optional[str] = None
-        # a FAILED READ of this store blocks its saves for the
+        # A FAILED READ of this store blocks its saves for the
         # session, so a later append does not overwrite the original with a near-empty
         # buffer. A confirmed-missing (None) or a malformed-entry-skip load does NOT block.
         self._episode_store_blocked: bool = False
@@ -263,7 +263,7 @@ class LearningShadowController:
         # record_support_critical_event_safe() below every cycle.
         self._support_critical_events: dict = {}  # event_id -> flat serialized support event entry
         self._support_critical_events_save_needed: bool = False
-        # read-failure save block (see episode store above).
+        # Read-failure save block (see episode store above).
         self._support_events_store_blocked: bool = False
         # First time this dirty streak began (ISO ts); gates the debounce in
         # _async_save_support_critical_events_safe() so a bare setup-time
@@ -287,7 +287,7 @@ class LearningShadowController:
         # still no runtime/control path involved.
         self._research_daily_buckets: dict = {}  # bucket_date -> flat serialized bucket entry
         self._research_daily_save_needed: bool = False
-        # read-failure save block (see episode store above).
+        # Read-failure save block (see episode store above).
         self._research_store_blocked: bool = False
         # First time this dirty streak began (ISO ts); gates the debounce in
         # _async_save_research_daily_safe() — same rationale as the support
@@ -381,7 +381,7 @@ class LearningShadowController:
         except Exception as err:
             self._episode_last_error = str(err)
             return
-        # isolate the READ so a read failure blocks this store's saves for the
+        # Isolate the READ so a read failure blocks this store's saves for the
         # session (preventing a later append from overwriting the original) — distinct from a
         # confirmed-missing (None) or a malformed-entry-skip load, neither of which blocks.
         try:
@@ -431,7 +431,7 @@ class LearningShadowController:
         if self._capture_stores is None or not self._episode_save_needed:
             return
         if self._episode_store_blocked:
-            # a failed read preserves the original — never overwrite it with the
+            # A failed read preserves the original — never overwrite it with the
             # (near-empty) in-memory buffer this session.
             if self._episode_last_error != "invalid_structure":
                 self._episode_last_error = "writes_blocked:load_failed"
@@ -712,7 +712,7 @@ class LearningShadowController:
         load_error: Optional[Exception] = None
         try:
             store = self._capture_stores.support_critical_events_store()
-            # isolate the READ — a read failure blocks this store's saves for the
+            # Isolate the READ — a read failure blocks this store's saves for the
             # session so a later append cannot overwrite the original with a near-empty buffer.
             try:
                 raw = await store.load()
@@ -786,7 +786,7 @@ class LearningShadowController:
         if self._capture_stores is None or not self._support_critical_events_save_needed:
             return
         if self._support_events_store_blocked:
-            # a failed read preserves the original — never overwrite it (even on a
+            # A failed read preserves the original — never overwrite it (even on a
             # forced unload/shutdown flush) with the near-empty in-memory buffer this session.
             if self._support_critical_events_last_error != "invalid_structure":
                 self._support_critical_events_last_error = "writes_blocked:load_failed"
@@ -1025,7 +1025,7 @@ class LearningShadowController:
         except Exception as err:
             self._research_daily_last_error = str(err)
             return
-        # isolate the READ — a read failure blocks this store's saves for the
+        # Isolate the READ — a read failure blocks this store's saves for the
         # session so a later aggregation cannot overwrite the original with a near-empty buffer.
         try:
             raw = await store.load()
@@ -1070,7 +1070,7 @@ class LearningShadowController:
         if self._capture_stores is None or not self._research_daily_save_needed:
             return
         if self._research_store_blocked:
-            # a failed read preserves the original — never overwrite it (even on a
+            # A failed read preserves the original — never overwrite it (even on a
             # forced flush) with the near-empty in-memory buffer this session.
             if self._research_daily_last_error != "invalid_structure":
                 self._research_daily_last_error = "writes_blocked:load_failed"
@@ -1172,7 +1172,7 @@ class LearningShadowController:
         return self._enabled and self._runtime.control_enabled
 
     def evidence_applicable(self, model_key: str) -> tuple:
-        """ control gate: may ``model_key``'s learned evidence DRIVE ACTIVE CONTROL now?
+        """Control gate: may ``model_key``'s learned evidence DRIVE ACTIVE CONTROL now?
 
         Returns ``(applicable, reason)``. Applicable only when the model's own
         ``last_update_ts`` is valid, not in the future and not past the model's STALE
@@ -1578,7 +1578,7 @@ class LearningShadowController:
                     "preheat_conditioned_band": _cp.get("band"),
                     "preheat_conditioned_raw_duration_diff_min": _cp.get("raw_duration_diff_min"),
                     "preheat_conditioned_applied_bound": _cp.get("applied_bound"),
-                    # additive decision observability (same recommendation source)
+                    # Additive decision observability (same recommendation source)
                     "preheat_conditioned_available": _cp.get("available"),
                     "preheat_general_minutes": _cp.get("general_preheat_minutes"),
                     "preheat_conditioned_minutes_before_blend":
@@ -1735,7 +1735,7 @@ class LearningShadowController:
     # warm ON TIME even for sluggish systems.  More aggressive than 0 (legacy learning engine cold
     # start), but NEVER invented — it's a principled physical prior.
     _DETERMINISTIC_HEAT_RATE_C_PER_H: float = 1.5
-    # (The former _HEAT_LOSS_PRIOR_C_PER_H was removed in the D3 follow-up: since
+    # (The former _HEAT_LOSS_PRIOR_C_PER_H was removed in the follow-up: since
     # HeatRate is the observed NET rise, preheat duration no longer subtracts a
     # heat-loss term, so a heat-loss prior is no longer needed. HEAT_LOSS_RATE is
     # still surfaced as a diagnostic value; it just never enters the duration math.)
@@ -1752,7 +1752,7 @@ class LearningShadowController:
     # nudge the Preheat DURATION. The conditioned prediction is computed locally and
     # NEVER written into zr.last_predictions, so published predictions / TPI /
     # TRV / shadow planning are unaffected (they all read the general-only published
-    # HEAT_RATE). D3 is preserved: the conditioned rate is a NET rate and enters the
+    # HEAT_RATE). is preserved: the conditioned rate is a NET rate and enters the
     # SAME duration arithmetic (no second HeatLoss subtraction).
     _CP_MIN_EVIDENCE: int = 10            # min conditioned bucket sample_count (gate 2)
     _CP_MIN_CONFIDENCE: float = 0.35      # min conditioned confidence, absolute (gate 2)
@@ -1881,7 +1881,7 @@ class LearningShadowController:
         DURATION only, bounded tightly around the general duration. The returned ``status``
         string is unchanged ("valid"/"valid_hl_prior"); activation detail is exposed
         additively via ``read_conditioned_preheat_diag()``. Published predictions, TPI,
-        TRV and shadow planning are unaffected; D3 (no second HeatLoss subtraction)
+        TRV and shadow planning are unaffected (no second HeatLoss subtraction)
         is preserved.
 
         Three semantically distinct durations are kept separate (A = B + C):
@@ -1944,7 +1944,7 @@ class LearningShadowController:
                 return self.compute_deterministic_preheat_baseline(current_temp, comfort_temp)
 
             # HEAT_LOSS_RATE gate: whether the HL prediction is a learned, confident value
-            # (vs the safe prior). D3: this now ONLY drives the diagnostic status
+            # (vs the safe prior). This now ONLY drives the diagnostic status
             # ("valid" vs "valid_hl_prior") — it does NOT enter the duration calculation,
             # because HeatRate is already the OBSERVED NET temperature rise (deg C/h over the
             # active heating phase, see HeatRateModel), i.e. the rise that remained AFTER the
@@ -1978,7 +1978,7 @@ class LearningShadowController:
             #   effective_deficit = deficit − afterheat (afterheat covers part of the rise)
             #   C = effective_deficit / effective_rate × 60, then the existing
             #       confidence-proportional cap (0.35–0.6 band) and the 180-min clamp.
-            # D3: no second HEAT_LOSS subtraction and no new outdoor adjustment.
+            # No second HEAT_LOSS subtraction and no new outdoor adjustment.
             def _room_heating(rate: float, conf: float) -> float:
                 effective_rate = max(rate, 0.2)
                 effective_deficit = max(0.0, deficit - max(0.0, afterheat_c))
@@ -2003,7 +2003,7 @@ class LearningShadowController:
 
             # Diagnostic status (public, backward-compatible — field VALUES unchanged):
             # "valid" when HR AND HL are both learned, "valid_hl_prior" when HR is learned
-            # but HL uses the safe prior. D3 NOTE: HL no longer affects the computed preheat
+            # but HL uses the safe prior. NOTE: HL no longer affects the computed preheat
             # duration, so this distinction now reflects HL-prediction PROVENANCE only, not a
             # duration effect; it is retained unchanged to preserve compatibility for existing
             # consumers. A fallback must never be labelled "valid".
@@ -2147,7 +2147,7 @@ class LearningShadowController:
             "conditioned_evidence": None,
             # shared keys (public + legacy name identical)
             "applied_bound": None, "conditioned_confidence": None,
-            # additive public fields
+            # Additive public fields
             "available": False,
             "selected_outdoor_band": None,
             "general_preheat_minutes": None,
@@ -3134,7 +3134,7 @@ class LearningShadowController:
                 "failed_saves": int(h.get("failed_saves", 0) or 0),
                 "last_save_age_s": self._iso_age_s(h.get("last_save"), now_iso),
                 "warnings_count": len(warnings) if warnings is not None else 0,
-                # persistence-safety gate (privacy-safe slugs only).
+                # Persistence-safety gate (privacy-safe slugs only).
                 "writes_blocked": bool(h.get("writes_blocked", False)),
                 "block_reason": h.get("block_reason"),
                 "load_outcome": h.get("load_outcome", "not_loaded"),

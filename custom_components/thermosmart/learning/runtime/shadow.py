@@ -162,7 +162,7 @@ def compute_preheat_plan(*, comfort_time_utc: str, comfort_temperature_c: float,
             fallback_used=True, reason_codes=tuple(reasons))
 
     deficit = max(0.0, comfort_temperature_c - current_temperature_c)
-    # D3 follow-up: HeatRate is already the OBSERVED NET rise (deg C/h over the active
+    # follow-up: HeatRate is already the OBSERVED NET rise (deg C/h over the active
     # heating phase, see HeatRateModel) — the rise that remained AFTER the room's
     # simultaneous passive heat loss. Subtracting HEAT_LOSS_RATE again (the previous
     # ``heat_rate − heat_loss``) double-counted the loss and inflated the shadow duration.

@@ -328,7 +328,7 @@ class ThermoSmartCoordinator(
         # Sensor-Filterung
         self._sensor_ema: dict[str, float] = {}
         self._sensor_noise_count: dict[str, int] = {}
-        # per-sensor recovery state (isolated per sensor id):
+        # Per-sensor recovery state (isolated per sensor id):
         #   _sensor_candidate    — rejected-but-consistent readings gathered as evidence.
         #   _sensor_last_seen_at — last time the sensor delivered ANY valid reading.
         # _sensor_reseeded is set when a baseline was re-seeded; the next cycle then
@@ -339,13 +339,13 @@ class ThermoSmartCoordinator(
         # Sensors that formed the room temperature last time (Learning continuity only).
         self._room_sources: frozenset = frozenset()
         self._room_sources_changed: bool = False
-        # fast-signal transient guard state (per sensor):
+        # Fast-signal transient guard state (per sensor):
         #   _sensor_fast_prev_raw   — last accepted raw reading (genuine-change ref).
         #   _sensor_fast_dip_pending — True while an unconfirmed large downward step
         #                              is being held for one-cycle confirmation.
         self._sensor_fast_prev_raw: dict[str, float] = {}
         self._sensor_fast_dip_pending: dict[str, bool] = {}
-        # near-target boost suppression hold (per zone — one coordinator per zone).
+        # Near-target boost suppression hold (per zone — one coordinator per zone).
         # True while the fast signal is in the at/above-target regime (with
         # NEAR_TARGET_BOOST_HYSTERESIS_C hysteresis on the way back down).
         # _boost_hold_target is the effective target the hold was last evaluated
@@ -391,7 +391,7 @@ class ThermoSmartCoordinator(
         # and Active Control switches; with Active Control off, it remains
         # shadow-only.
         self._learning_shadow = None
-        # Authoritative live decision record for the last completed cycle (Phase B1).
+        # Authoritative live decision record for the last completed cycle.
         # Built pre-dispatch and completed post-dispatch; consumed by compute_decision_trace_safe().
         self._last_live_decision: object = None
 
@@ -925,7 +925,7 @@ class ThermoSmartCoordinator(
 
     @staticmethod
     def _presence_delay_minutes(raw) -> float:
-        """Configured delay in minutes, sanitised (U2): the options selector allows 0-60
+        """Configured delay in minutes, sanitised: the options selector allows 0-60
         min, but a stored value may be malformed (string, NaN, negative, huge). Anything
         that is not a finite number is 0 (= immediate, the pre-feature behaviour); the
         value is clamped to the supported 0-60 range. Never raises."""
@@ -1246,10 +1246,10 @@ class ThermoSmartCoordinator(
                 # Heating demand is a time-critical decision → drive TPI with the
                 # validated FAST room signal (no EMA lag), falling back to the smoothed
                 # value only when no fast signal exists. This removes the ~20–25 min
-                # setpoint-reduction lag identified in HEATING_CONTROL_AUDIT.md.
+                # setpoint-reduction lag seen in simulation.
                 # The fast signal is used for the SETPOINT-BOOST path (overshoot
                 # prevention) and external-temperature sync. The DIRECT-VALVE path
-                # keeps the production baseline EMA signal (see B2 below).
+                # keeps the production baseline EMA signal (see below).
                 tpi_room = recommendation.get("fast_room_temp")
                 if tpi_room is None:
                     tpi_room = current_temp
@@ -1377,7 +1377,7 @@ class ThermoSmartCoordinator(
                     if not has_valve:
                         dispatch_duty = duty_cycle
                         diag_src = tpi_room
-                    # overshoot guard: once the validated fast room signal has
+                    # Overshoot guard: once the validated fast room signal has
                     # REACHED OR EXCEEDED the effective target, no positive boost is
                     # appropriate — the only remaining boost would be TPI residual
                     # (EMA rounding) or the outdoor feed-forward term, both of which
@@ -1393,7 +1393,7 @@ class ThermoSmartCoordinator(
                     #   • This is the single dispatched-setpoint computation; no later
                     #     stage re-inflates recommendation["trv_setpoint"].
                     #
-                    # near-target hysteresis: the suppression regime latches once
+                    # Near-target hysteresis: the suppression regime latches once
                     # the fast signal reaches target and only releases when it falls
                     # NEAR_TARGET_BOOST_HYSTERESIS_C below target again. This prevents
                     # boost/setpoint chatter from minor noise around target (e.g.
@@ -1474,7 +1474,7 @@ class ThermoSmartCoordinator(
                 recommendation["trv_setpoint"] = trv_setpoint
                 # tpi_duty_cycle reflects the DISPATCHED duty for this zone: the fast
                 # signal for the setpoint-boost path, the baseline EMA signal for the
-                # direct-valve path (B2). _async_set_valve_percent reads this value.
+                # direct-valve path. _async_set_valve_percent reads this value.
                 recommendation["tpi_duty_cycle"] = round(dispatch_duty, 1)
                 recommendation["tpi_coef_int"] = round(coef_int, 3)
                 recommendation["tpi_coef_ext"] = round(coef_ext, 5)
@@ -1553,7 +1553,7 @@ class ThermoSmartCoordinator(
             if self.cycle_obsolete:
                 return self._obsolete_cycle_result(weather_data, recommendation, presence)
 
-            # ── Authoritative Live Decision Record (Phase B1b) ────────────────────
+            # ── Authoritative Live Decision Record ────────────────────
             # Baseline record is always built from coordinator-owned data, regardless of
             # whether Learning is attached.  The shadow optionally enriches with decision_id
             # and onset_delay from Learning predictions.  Neither build nor enrichment may
@@ -1660,7 +1660,7 @@ class ThermoSmartCoordinator(
                         dispatch_targets_succeeded=_combined.targets_succeeded,
                         dispatch_targets_failed=_combined.targets_failed,
                         dispatch_failure_reasons=tuple(_combined.failure_reasons),
-                        # D5a/O1/M3: multi-device accounting (counts only, no entity IDs),
+                        #/M3: multi-device accounting (counts only, no entity IDs),
                         # scoped to the SETPOINT dispatch path where "held" and "excluded"
                         # are defined. It is NOT merged with the direct-valve path, which
                         # iterates the same climate_entities and would double-count the
@@ -2193,7 +2193,7 @@ class ThermoSmartCoordinator(
                 summary = "TRV setpoint command blocked: already at target"
                 details = {"requested_setpoint": requested_rounded}
             elif sp_stats.status == "already_satisfied":
-                # L1: D5a introduced "already_satisfied" — every considered device
+                # L1: introduced "already_satisfied" — every considered device
                 # already holds the requested setpoint within tolerance. Semantically
                 # this IS "already at target", so it maps to the existing
                 # SAME_SETPOINT_BLOCK event even when no prior write by us matched (the
@@ -2358,7 +2358,7 @@ class ThermoSmartCoordinator(
 
     async def _compute_recommendation(self, cfg: dict, weather_data: dict, mode: str) -> dict:
         _learning_mode_on = self._learning_effective(cfg)
-        # dual room-temperature signal:
+        # Dual room-temperature signal:
         #   ema  — EMA-smoothed; preserves the historical ``current_temp`` used for
         #          slope/trend/learning (identical to the prior
         #          _read_avg_sensor(..., is_temperature=True) result).
@@ -2430,7 +2430,7 @@ class ThermoSmartCoordinator(
         weather_offset = 0.0
 
         # ── Preheat duration: Learning is the sole adaptive source ────────────
-        # Legacy learning engine is NEVER read for preheat; the frozen legacy learning engine store is historical.
+        # The legacy learning engine is NEVER read for preheat; its frozen store is historical.
         # When Learning has no evidence, or Learning Mode is OFF, the deterministic
         # baseline is used. Learning OFF → no adaptive preheat, no onset delay.
         # Onset delay is separate from HeatRate learning (never folded in).
@@ -2461,7 +2461,7 @@ class ThermoSmartCoordinator(
         preheat_latched = False
         _preheat_event_id: str | None = None
         if mode == HEATING_MODE_AUTO and base_target < comfort_temp:
-            # lifecycle: START when the (re)calculated heat-up time reaches the time
+            # Lifecycle: START when the (re)calculated heat-up time reaches the time
             # left to the upcoming comfort event; once started HOLD the comfort target
             # until that same event is reached or the context legitimately ends. The
             # recalculated duration shrinks as the room warms and must not end a started
@@ -2965,7 +2965,7 @@ class ThermoSmartCoordinator(
         return (now - cand["since"]).total_seconds() >= SENSOR_RECOVERY_HOLD_S
 
     def _guard_fast_transient(self, sensor_id: str, raw: float) -> float:
-        """ asymmetric transient guard for the FAST control signal.
+        """Asymmetric transient guard for the FAST control signal.
 
         The fast signal carries only the ±``NOISE_FILTER_SPIKE_THRESHOLD`` (4°C)
         spike guard, which is tuned for the EMA and lets smaller isolated

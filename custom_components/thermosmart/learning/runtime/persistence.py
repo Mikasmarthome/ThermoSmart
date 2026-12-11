@@ -77,7 +77,7 @@ class PersistenceOrchestrator:
         self._policy = policy or SavePolicy()
         self._s = _DirtyState()
         self._warnings: list[str] = []
-        # session write-safety gate. Once blocked, NO save path (periodic,
+        # Session write-safety gate. Once blocked, NO save path (periodic,
         # important, forced flush, unload, shutdown) may persist — the gate is checked in
         # _do_save, which every path funnels through, so ``force`` never bypasses it. This
         # preserves the original on-disk payload after a failed/incompatible load or restore.
@@ -115,7 +115,7 @@ class PersistenceOrchestrator:
         return self._blocked_save_attempts
 
     def block_writes(self, reason: str) -> None:
-        """ block all persistence for this session (preserve the original payload).
+        """Block all persistence for this session (preserve the original payload).
         Idempotent — the FIRST reason is kept (the earliest, most-specific cause). Pure flag
         set; never raises, never touches heating control."""
         if not self._writes_blocked:
@@ -178,7 +178,7 @@ class PersistenceOrchestrator:
         return await self._do_save(now_iso, payload_builder, flush=True)
 
     async def _do_save(self, now_iso: str, payload_builder, *, flush: bool = False) -> bool:
-        # the session write gate. Checked BEFORE building or writing the payload,
+        # The session write gate. Checked BEFORE building or writing the payload,
         # so EVERY save path — periodic, important, authoritative, and a forced flush on
         # unload/reload/shutdown — is covered and ``force`` cannot bypass it. The dirty flag
         # is deliberately left set so a later clean session (new orchestrator) still sees
@@ -240,7 +240,7 @@ class PersistenceOrchestrator:
             self._trim_warnings()
 
     async def load(self) -> Optional[Mapping[str, Any]]:
-        # distinguish a confirmed-missing file (fresh install, MISSING) from a
+        # Distinguish a confirmed-missing file (fresh install, MISSING) from a
         # temporary read failure (READ_FAILED). A read failure must NOT look like "nothing
         # stored yet" — the caller preserves the original and blocks writes in that case.
         try:
@@ -262,7 +262,7 @@ class PersistenceOrchestrator:
                 "queued_saves": self._s.queued_saves,
                 "unconfirmed_saves": self._s.unconfirmed_saves,
                 "deferred_saves": self._s.deferred_saves,
-                # persistence-safety observability (privacy-safe slugs only).
+                # Persistence-safety observability (privacy-safe slugs only).
                 "writes_blocked": self._writes_blocked,
                 "block_reason": self._block_reason,
                 "load_outcome": self._load_outcome.value,

@@ -28,7 +28,7 @@ from .shadow import (
 
 RUNTIME_SCHEMA_VERSION = 1
 
-# the ONLY restore-error shape that does NOT block writes — the per-bucket
+# The ONLY restore-error shape that does NOT block writes — the per-bucket
 # quarantine, which drops a single corrupt conditioned bucket while PRESERVING the model's
 # general learning (a known-safe fine-grained isolation). Matched by its exact, strict format
 # ``<model>:quarantine:<reason>:<count>`` so no unrelated or future restore-failure string
@@ -119,7 +119,7 @@ class RuntimeHealth:
     model_update_counts: Mapping[str, int] = field(default_factory=dict)
     control_enabled: bool = False
     reversion_count: int = 0
-    # D6: restore-error observability. Session-scoped (set once at load): a
+    # Restore-error observability. Session-scoped (set once at load): a
     # non-zero count or a schema mismatch means some persisted learned state
     # could not be restored and was reinitialised empty — so an empty model is
     # NOT silently presented as healthy. Reasons are "segment:op:ExceptionType"
@@ -127,7 +127,7 @@ class RuntimeHealth:
     restore_errors: int = 0
     restore_schema_mismatch: bool = False
     restore_error_reasons: tuple = ()
-    # persistence-safety observability. ``persistence_writes_blocked`` is True
+    # Persistence-safety observability. ``persistence_writes_blocked`` is True
     # when the original payload is being preserved and NO save will occur this session;
     # ``persistence_block_reason`` is a privacy-safe slug (load_failed / schema_incompatible
     # / invalid_zones / restore_malformed) or None; ``storage_load_outcome`` is
@@ -272,10 +272,10 @@ class LearningRuntime:
         self._last_cycle_ts: Optional[str] = None
         self._mode = self._config.mode
         self._reversion_count = 0
-        # D6: restore-error observability (session-scoped, set once at load).
+        # Restore-error observability (session-scoped, set once at load).
         self._restore_errors: list[str] = []
         self._restore_schema_mismatch: bool = False
-        # the distinct restore outcome for this session, set once at load.
+        # The distinct restore outcome for this session, set once at load.
         # "none" until setup runs; one of fresh_missing / ok / read_failed /
         # schema_incompatible / malformed afterwards.
         self._restore_outcome: str = "none"
@@ -482,7 +482,7 @@ class LearningRuntime:
         from .persistence import LoadOutcome
         outcome = self._persistence.load_outcome
         if outcome is LoadOutcome.READ_FAILED:
-            # a temporary/failed read is NOT a fresh install. Preserve the
+            # A temporary/failed read is NOT a fresh install. Preserve the
             # original payload — block all writes for this session — and keep deterministic
             # heating running on a fresh in-memory runtime (non-persistent this session).
             self._restore_outcome = "read_failed"
@@ -497,11 +497,11 @@ class LearningRuntime:
         return True
 
     def _restore_payload(self, data: Mapping[str, Any]) -> str:
-        # D6: record restore problems for observability WITHOUT changing the
+        # Record restore problems for observability WITHOUT changing the
         # restore/isolation semantics — a schema mismatch still discards the
         # payload, and per-segment restore still isolates/reinitialises.
         #
-        # classify the restore outcome and BLOCK writes for this session whenever
+        # Classify the restore outcome and BLOCK writes for this session whenever
         # the original payload could not be safely and fully restored — an incompatible
         # runtime schema, an invalid zones structure, or any genuine per-segment restore
         # failure. The ONLY restore error that does NOT block is the per-bucket
@@ -538,7 +538,7 @@ class LearningRuntime:
         return "ok"
 
     def _block_writes(self, reason: str) -> None:
-        # block persistence for this session when present. A runtime with no
+        # Block persistence for this session when present. A runtime with no
         # injected store (``_persistence is None``) has NO save path at all, so there is
         # nothing to block — the preserve-the-original contract is trivially satisfied.
         if self._persistence is not None:

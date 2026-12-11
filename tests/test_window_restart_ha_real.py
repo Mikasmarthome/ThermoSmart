@@ -14,7 +14,7 @@ from custom_components.thermosmart.const import DOMAIN
 try:  # stable v1.3.x
     from tests.helpers_ha_real import add_trvs, coordinator_of, setup_entry, zone_entry
 except ImportError:  # v1.4.0 beta line
-    from tests.helpers_pbh2_ha import add_trvs, coordinator_of, setup_entry, zone_entry
+    from tests.helpers_real_ha import add_trvs, coordinator_of, setup_entry, zone_entry
 
 W1, W2 = "binary_sensor.win1", "binary_sensor.win2"
 
@@ -68,7 +68,7 @@ async def test_restart_with_all_windows_closed_is_not_open(hass, freezer):
 
 
 async def test_contact_created_only_after_start_is_not_open(hass, freezer):
-    trv, _, c = await _start(hass, CoreState.starting)      # W1 does not exist yet
+    trv, _, c = await _start(hass, CoreState.starting)      # does not exist yet
     assert await _window_open(hass, c) is False
     hass.set_state(CoreState.running)
     freezer.tick(60)
@@ -142,7 +142,7 @@ async def test_live_close_after_confirmed_open_keeps_the_close_delay(hass, freez
     hass.states.async_set(W1, "off")
     await hass.async_block_till_done()
     try:
-        assert await _window_open(hass, c) is True         # configured close delay (W2)
+        assert await _window_open(hass, c) is True         # configured close delay
         freezer.tick(60)
         assert await _window_open(hass, c) is True
         freezer.tick(65)

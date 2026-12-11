@@ -97,6 +97,7 @@ HARM_OVERSHOOT_MIN_K = 0.55
 EFFECT_MIN_K = 0.15               # less cannot be told from noise
 EFFECT_SHARE = 0.25
 EFFECT_WITHIN_D = 3.0              # a room that gets cold later is no result of that step
+EFFECT_MIN_WINDOWS = 12            # a room takes most of a day to show the effect of a step
 BENEFIT_AFTER_D = 6.0
 BENEFIT_AFTER_PULSES_D = 10.0     # they start from defaults, not from what was observed
 BENEFIT_WINDOWS = 12
@@ -467,7 +468,9 @@ class SetpointTpiModel(RoomResponse):
             self.trust.fail(ts)
             return self._to_baseline(why)
         recent = self._recent_error(ts)
-        self.tried[self.mode] = (ts, recent)
+        if why != "no_effect":
+            # Without heat to be had neither kind of command can do better: not a verdict on this one.
+            self.tried[self.mode] = (ts, recent)
         other = PULSE if self.mode == SMOOTH else SMOOTH
         before = self.tried.get(other)
         if why != "no_effect" and self.may_pulse and self.may_smooth:
@@ -600,7 +603,7 @@ class SetpointTpiModel(RoomResponse):
     def _trial_without_effect(self, ts: datetime) -> bool:
         """A higher trim must warm the room. If it does not, there is no heat to be had."""
         t = self.trial
-        if (t is None or t["effect"] < EFFECT_MIN_K or len(self.windows) < TRIM_MIN_WINDOWS
+        if (t is None or t["effect"] < EFFECT_MIN_K or len(self.windows) < EFFECT_MIN_WINDOWS
                 or _days(ts, self.changed_at) > EFFECT_WITHIN_D):
             return False
         error = median([x.error for x in self.windows[-TRIM_MIN_WINDOWS:]])

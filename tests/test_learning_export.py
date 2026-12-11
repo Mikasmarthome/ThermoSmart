@@ -1,4 +1,4 @@
-"""Phase 16 Learning Export tests (models populated so research samples exist)."""
+"""Learning Export tests (models populated so research samples exist)."""
 from __future__ import annotations
 
 import pytest

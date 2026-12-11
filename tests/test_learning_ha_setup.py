@@ -1,4 +1,4 @@
-"""Phase 17C: shadow controller setup lifecycle (attach to real coordinator)."""
+"""Shadow controller setup lifecycle (attach to real coordinator)."""
 from __future__ import annotations
 
 import pytest

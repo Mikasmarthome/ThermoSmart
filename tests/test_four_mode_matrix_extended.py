@@ -123,10 +123,10 @@ class TestLE1FrozenSemantics:
     async def test_coordinator_does_not_call_frozen_le1_observe_paths(self):
         """P2-1: frozen LE1 observe/update paths are no longer called, in ANY mode.
 
-        LE v1 is frozen (learning_engine.freeze() in __init__.py) — its
+        Legacy learning engine is frozen (learning_engine.freeze() in __init__.py) — its
         async_observe/update_heating_session/async_observe_trv_setpoint calls
         were dead no-ops (the frozen check always short-circuited them) and
-        have since been removed from the coordinator's real cycle. LE v1
+        have since been removed from the coordinator's real cycle. Legacy learning engine
         continues to serve exactly one live purpose: the schedule lookup via
         async_get_base_target(), which must still be called every cycle in
         all four modes — this removal does not gate or disable any Learning path.

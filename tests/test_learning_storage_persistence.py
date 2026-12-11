@@ -1,4 +1,4 @@
-"""Phase 3 tests for dirty tracking, flush policy, and snapshot/concurrency."""
+"""Tests for dirty tracking, flush policy, and snapshot/concurrency."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone

@@ -1,4 +1,4 @@
-"""A05-01 scenario on a real Home Assistant core: a sensor that stops reporting for 12 hours.
+"""Twelve-hour silent-sensor scenario on a real Home Assistant core: a sensor that stops reporting for 12 hours.
 
 v1.3.4 withdrew the elevated setpoint after 2 h of silence. v1.3.5 (owner decision 2026-12-11)
 trusts a valid, plausible reading however long it stays unchanged: the 12-hour hold is the

@@ -1,14 +1,14 @@
-"""Device Compatibility / TRV Quirk Audit — P0/P1/P2-small fix block regression tests.
+"""Device Compatibility / TRV Quirk Audit —/P2-small fix block regression tests.
 
 Covers:
-  - P0: is_plausible_temperature_c() helper + its application in
+  - is_plausible_temperature_c() helper + its application in
     coordinator._filter_sensor_value() (EMA baseline garbage guard) and
     coordinator._read_trv_avg_temp() (TRV-only fallback garbage guard).
-  - P1: maintenance.py valve exercise routed through the same
+  - maintenance.py valve exercise routed through the same
     resolve_device_effective_setpoint() clamp/step logic as regular dispatch.
-  - P1: per-entity consecutive dispatch-failure counter + rate-limited
+  - per-entity consecutive dispatch-failure counter + rate-limited
     Support Critical Event after DISPATCH_FAILURE_SUPPORT_EVENT_THRESHOLD.
-  - P2 (small): dual-setpoint / HEAT_COOL-only entities get a one-time
+  - (small): dual-setpoint / HEAT_COOL-only entities get a one-time
     warning and are skipped, never a silent per-cycle failure loop.
   - Heating-Failure-Confounder verification: recommendation["heating_failure"]
     reaches ZoneRuntimeInput.heating_failure (the shared input contract feeding
@@ -62,7 +62,7 @@ def _trv_state(setpoint: float = 19.0, *, supported_features: int = 1) -> object
     )
 
 
-# ── P0: is_plausible_temperature_c() helper ──────────────────────────────────
+# ── is_plausible_temperature_c() helper ──────────────────────────────────
 
 class TestIsPlausibleTemperatureC:
     def test_none_is_implausible(self):
@@ -111,7 +111,7 @@ class TestIsPlausibleTemperatureC:
         assert is_plausible_temperature_c([1, 2, 3]) is False
 
 
-# ── P0: coordinator._filter_sensor_value() garbage-baseline guard ───────────
+# ── coordinator._filter_sensor_value() garbage-baseline guard ───────────
 
 class TestFilterSensorValueGarbageGuard:
     def test_first_garbage_value_not_stored_as_baseline(self):
@@ -158,7 +158,7 @@ class TestFilterSensorValueGarbageGuard:
         assert result is None
 
 
-# ── P0: coordinator._read_trv_avg_temp() TRV-only fallback guard ───────────
+# ── coordinator._read_trv_avg_temp() TRV-only fallback guard ───────────
 
 class TestReadTrvAvgTempGarbageGuard:
     def test_garbage_trv_fallback_ignored(self):
@@ -191,7 +191,7 @@ class TestReadTrvAvgTempGarbageGuard:
         assert coord._read_trv_avg_temp(["climate.trv1", "climate.trv2"]) == pytest.approx(20.0)
 
 
-# ── P0: Fahrenheit-unit-fix + plausibility-guard interplay ──────────────────
+# ── Fahrenheit-unit-fix + plausibility-guard interplay ──────────────────
 
 class TestFahrenheitPlausibilityInterplay:
     def test_normal_fahrenheit_room_temp_converts_and_is_plausible(self):
@@ -211,7 +211,7 @@ class TestFahrenheitPlausibilityInterplay:
         assert is_plausible_temperature_c(c) is False
 
 
-# ── P1: Maintenance routed through resolve_device_effective_setpoint() ──────
+# ── Maintenance routed through resolve_device_effective_setpoint() ──────
 
 class TestMaintenanceClampedDispatch:
     async def _run_and_capture(self, coord, *, min_temp, max_temp, step, boost_temp,
@@ -294,7 +294,7 @@ class TestMaintenanceClampedDispatch:
         assert 80.0 <= boost_call["temperature"] <= 90.0
 
 
-# ── P1: per-entity consecutive dispatch-failure counter + Support Event ────
+# ── per-entity consecutive dispatch-failure counter + Support Event ────
 
 class TestDispatchFailureCounter:
     def test_failed_entity_ids_populated_on_failure(self):
@@ -406,7 +406,7 @@ class TestDispatchFailureCounter:
         coord._maybe_record_dispatch_failure_event(True)  # must not raise
 
 
-# ── P2 (small): dual-setpoint / HEAT_COOL-only detection ────────────────────
+# ── (small): dual-setpoint / HEAT_COOL-only detection ────────────────────
 
 class TestDualSetpointDetection:
     async def test_entity_without_target_temperature_is_skipped_and_warned(self, caplog):

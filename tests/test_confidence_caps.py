@@ -1,4 +1,4 @@
-"""Phase 12 caps, gates, disturbed/unknown, disagreement tests."""
+"""Caps, gates, disturbed/unknown, disagreement tests."""
 from __future__ import annotations
 
 import pytest

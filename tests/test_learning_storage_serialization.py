@@ -1,4 +1,4 @@
-"""Phase 3 tests for the authoritative Learning raw serializer."""
+"""Tests for the authoritative Learning raw serializer."""
 from __future__ import annotations
 
 from datetime import datetime, timezone

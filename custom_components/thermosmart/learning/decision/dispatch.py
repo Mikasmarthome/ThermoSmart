@@ -4,7 +4,7 @@ Records what a ``DeviceControlCommand`` would send without calling Home Assistan
 Used by the trace pipeline (``compute_decision_trace_safe``) to validate the
 resolved command in SHADOW mode.
 
-NOTE (Phase B1): The live coordinator dispatches via
+NOTE: The live coordinator dispatches via
 ``trv_control._apply_temperature`` and ``_async_set_valve_percent`` directly —
 not through this class. ``SingleDispatcher`` has no sink in the trace pipeline
 and never performs a real HA service call. ``shadow_only`` commands are never sent.

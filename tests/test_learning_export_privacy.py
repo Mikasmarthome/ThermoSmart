@@ -1,4 +1,4 @@
-"""Phase 16 privacy: pseudonymizer, scanner, allowlist, classes."""
+"""Privacy: pseudonymizer, scanner, allowlist, classes."""
 from __future__ import annotations
 
 import pytest

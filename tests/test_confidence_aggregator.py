@@ -1,4 +1,4 @@
-"""Phase 12 ConfidenceAggregator basic contract / numeric-guard tests."""
+"""ConfidenceAggregator basic contract / numeric-guard tests."""
 from __future__ import annotations
 
 import math

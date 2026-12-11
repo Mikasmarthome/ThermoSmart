@@ -958,7 +958,7 @@ class TRVControlMixin:
 
         room_temp = recommendation.get("current_temp")
         if room_temp is None or not recommendation.get("room_reference_available", True):
-            return                       # never refresh a stale value or feed the thermostat its own reading
+            return                       # never supply an unusable value or feed the thermostat its own reading
 
         ext_map = getattr(self, "_auto_ext_temp_map", {})
         if not ext_map:

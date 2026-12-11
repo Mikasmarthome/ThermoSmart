@@ -1303,7 +1303,7 @@ class ThermoSmartCoordinator(
             # Only when Learning Mode is ON — Learning OFF → no shadow observation.
             # Purely passive (diagnostics only); doubly guarded so a learning
             # failure can never become a heating failure or an UpdateFailed.
-            # Not while the room reference is unusable (unavailable or silent): the temperature then is the
+            # Not while the room reference is unusable (unavailable or invalid): the temperature then is the
             # thermostat's own, radiator-biased reading, which must not become learning evidence.
             if _learning_mode_on and self._learning_shadow is not None \
                     and recommendation.get("room_reference_available", True):

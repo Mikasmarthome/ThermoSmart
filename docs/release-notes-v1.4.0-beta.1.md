@@ -28,7 +28,7 @@ unattended heating protection matters.
   re-check of a revised version of that design **also failed**. Both results stand and were not re-run to a pass.
   This beta replaces that design with the simpler sensor-trust behaviour described in this document.
 * The simplified sensor-trust design (the final design in this beta) was validated as an implementation: the
-  regression passed in three environments, and an independent benchmark check of the final beta candidate
+  regression passed in three environments, and an independent benchmark check of the sensor-trust beta candidate (25b7cc4)
   (14 simulated runs) found no implementation defects. Its acknowledged
   residual risk is the frozen plausible reading above; accepting that risk is the owner's decision.
 * Final candidate tests: 2929 passed, 1 skipped on Python 3.12 / Home Assistant 2024.12, Python 3.13 and

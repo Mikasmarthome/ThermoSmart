@@ -1334,11 +1334,10 @@ class TRVControlMixin:
 
     @staticmethod
     def _room_reference_unusable(recommendation: dict) -> bool:
-        """No independent room reading is usable: none of the configured sensors gives a valid
-        reading, or (sensor_outage) none has a usable numeric state and report time. How long a
-        valid value has stayed unchanged plays no part."""
-        return not recommendation.get("room_reference_available", True) \
-            or (recommendation.get("sensor_outage") or {}).get("reference_usable") is False
+        """The sensor-outage witness (selector devices): no room sensor has a usable numeric state
+        and report time. A second witness next to ``room_reference_available``; how long a valid
+        value has stayed unchanged plays no part."""
+        return (recommendation.get("sensor_outage") or {}).get("reference_usable") is False
 
     def _room_sensors_fresh(self, cfg: dict, any_sensor: bool = False) -> bool:
         """True when every room sensor in use is usable (``any_sensor``: one is enough).

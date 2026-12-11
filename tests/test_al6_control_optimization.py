@@ -487,7 +487,9 @@ def test_a_proven_control_is_suspended_for_days_not_given_up(why):
         m = pulsing(SetpointTpiModel(), T0, days_ago=days)
         m.may_smooth = False
         m._end(T0, why)
-        assert m.phase == "baseline" and m.last_end == why and (PULSE in m.tried) is not proven
+        # Without heat to be had no kind of command is to blame (A06-R).
+        assert m.phase == "baseline" and m.last_end == why and (PULSE in m.tried) is (
+            not proven and why != "no_effect")
         pause = (m.trust.pause_until - T0).days
         assert pause == (3 if proven or why in ("worse", "no_effect") else st.PAUSE_NO_BENEFIT_D)
     assert m._next_mode(T0) == PULSE
@@ -520,7 +522,8 @@ def test_a_step_is_not_blamed_for_what_happens_later():
         m.phase, m.started, m.changed_at = "active", T0 - timedelta(days=5), T0 - timedelta(days=days)
         m.base = {"rms": 0.3, "overshoot": 0.4, "commands": 50.0, "delta": 16.0}
         m.trial = {"error": 0.2, "effect": 0.4}
-        m.windows = [st._Window(T0 - timedelta(hours=k), None, 0.25, 0.25) for k in range(8)][::-1]
+        m.windows = [st._Window(T0 - timedelta(hours=k), None, 0.25, 0.25)
+                     for k in range(st.EFFECT_MIN_WINDOWS)][::-1]
         m._judge(T0)
         assert m.last_end == expected
 
@@ -761,3 +764,30 @@ async def test_without_an_outdoor_temperature_a_valve_still_gets_its_holding_par
     w.c.weather_engine.async_get_data = weather
     z = await w.cycle()
     assert z["tpi_duty_cycle"] == 11.0 and z["outdoor_temp"] is None, "used for the demand, never shown"
+
+
+def test_a_step_is_judged_only_once_the_room_could_show_it():
+    """A06-R: a slow room shows a higher trim within most of a day, not within six hours."""
+    for n, expected in ((st.EFFECT_MIN_WINDOWS - 1, ""), (st.EFFECT_MIN_WINDOWS, "no_effect")):
+        m = SetpointTpiModel()
+        m.may_pulse = False
+        m.phase, m.started, m.changed_at = "active", T0 - timedelta(days=5), T0 - timedelta(days=1)
+        m.base = {"rms": 0.3, "overshoot": 0.4, "commands": 50.0, "delta": 16.0}
+        m.trial = {"error": 0.2, "effect": 0.4}
+        m.windows = [st._Window(T0 - timedelta(hours=k), None, 0.25, 0.25) for k in range(n)][::-1]
+        m._judge(T0)
+        assert m.last_end == expected
+
+
+def test_without_heat_the_same_kind_of_command_starts_again():
+    """A06-R: no_effect says nothing about the kind of command; a restart keeps it."""
+    m = SetpointTpiModel()
+    m.phase, m.mode, m.started, m.changed_at = "active", st.SMOOTH, T0 - timedelta(days=5), T0
+    m.base = {"rms": 0.3, "overshoot": 0.4, "commands": 50.0, "delta": 16.0}
+    m._end(T0, "no_effect")
+    assert m.phase == "baseline" and st.SMOOTH not in m.tried
+    assert m._next_mode(T0 + timedelta(days=4)) == st.SMOOTH
+    m.phase, m.started = "active", T0 - timedelta(days=5)
+    m._end(T0, "worse")
+    assert st.SMOOTH in m.tried and m._next_mode(T0 + timedelta(days=4)) == PULSE
+

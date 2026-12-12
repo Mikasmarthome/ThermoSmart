@@ -133,7 +133,7 @@ def world():
         made.append(w)
         return w
     yield make
-    for w in made:
+    for w in reversed(made):  # stacked patches must be undone last-in, first-out
         w.close()
 
 

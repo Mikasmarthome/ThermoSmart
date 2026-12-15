@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-orange.svg" alt="HACS Custom"/></a>
-  <a href="https://github.com/Mikasmarthome/ThermoSmart/releases/tag/v1.3.5"><img src="https://img.shields.io/badge/stable-v1.3.5-brightgreen.svg" alt="Stable Release"/></a>
+  <a href="https://github.com/Mikasmarthome/ThermoSmart/releases/tag/v1.3.6"><img src="https://img.shields.io/badge/stable-v1.3.6-brightgreen.svg" alt="Stable Release"/></a>
   <a href="https://github.com/Mikasmarthome/ThermoSmart/releases/tag/v1.4.0-beta.2"><img src="https://img.shields.io/badge/pre--release-v1.4.0--beta.2-orange.svg" alt="Pre-release"/></a>
   <img src="https://img.shields.io/badge/status-beta-orange.svg" alt="Beta"/>
   <a href="https://www.home-assistant.io"><img src="https://img.shields.io/badge/HA-2024.12%2B-brightgreen.svg" alt="HA min"/></a>

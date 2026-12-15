@@ -147,7 +147,7 @@ class TestNoRoomSensor:
         c = _device(calibration_entities=["number.cal"])
         c._auto_ext_temp_map = {TRV: EXT}
         c._auto_calibration_map = {TRV: "number.cal"}
-        trv = MagicMock(state="heat", attributes={"current_temperature": 30.0, "temperature": 21.0})
+        trv = MagicMock(state="heat", attributes={"current_temperature": 24.0, "temperature": 21.0})
         cal = MagicMock(state="0.0", attributes={"min": -5, "max": 5, "step": 0.1})
         table = _table("21.0")
         table.update({TRV: trv, "number.cal": cal})

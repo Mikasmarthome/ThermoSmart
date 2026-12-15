@@ -1,7 +1,7 @@
 """Constants for the ThermoSmart integration."""
 
 DOMAIN = "thermosmart"
-VERSION = "1.3.5"
+VERSION = "1.3.6"
 CARD_ASSET_VERSION = "1.1.1" # Keep CARD_VERSION in the card's .js synchronized with this value
 
 # Bundled Lovelace card (custom_components/thermosmart/www/thermosmart-card.js).
@@ -27,12 +27,18 @@ CONF_CALIBRATION_ENTITIES = "calibration_entities"
 CONF_QUIRK_ENTITIES = "quirk_entities"
 CONF_VALVE_MAINTENANCE = "valve_maintenance"
 
-# Bekannte Switch-Muster die bei TRVs automatisch deaktiviert werden sollen
+# Switches of a thermostat that compete with ThermoSmart and are switched off automatically
+# (and never switched back on).
 AUTO_QUIRK_PATTERNS = [
     "window_detection",   # Sonoff TRVZB, Danfoss – eigene Fenstererkennung
-    "child_lock",         # Sperrt externe Befehle → ThermoSmart kann nichts setzen
-    "frost_protection",   # Interner Frostschutz – kollidiert mit ThermoSmart
     "schedule",           # Internes Wochenprogramm – überschreibt externe Setpoints
+]
+
+# The user's own protection settings. ThermoSmart never switches these, whatever the route
+# (automatic detection, a hand-edited quirk list).
+PROTECTED_USER_SWITCH_PATTERNS = [
+    "child_lock",         # Kindersicherung
+    "frost_protection",   # Frostschutz des Thermostats
 ]
 
 # Muster für automatisch erkannte Kalibrierungs-Entities

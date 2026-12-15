@@ -1889,9 +1889,10 @@ class ThermoSmartCoordinator(
         current_temp = _primary_room_temp
         if current_temp is None:
             current_temp = self._read_trv_avg_temp(cfg.get("climate_entities", []))
-        # A configured room reference without a valid reading is not usable: what is left is the
-        # thermostat's own temperature, which must not be fed back to a device or calibrated against.
-        _room_reference_available = _primary_room_temp is not None or not any(cfg.get("temp_sensors", []))
+        # Only a valid room sensor reading is a room reference. Without one (no sensor configured, or the
+        # reading is unusable) what is left is the thermostat's own temperature: it is not fed back to a
+        # device, calibrated against, or used as learning evidence.
+        _room_reference_available = _primary_room_temp is not None
         # Learning Support Critical Events: observe the room-sensor/fallback
         # outcome already decided above — pure observation, no influence on
         # sensor selection or the fallback itself. See

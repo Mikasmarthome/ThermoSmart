@@ -15,6 +15,7 @@ from .device_profiles import DeviceProfile, get_profile, SETPOINT_HVAC_FIRST
 from .temperature_units import from_internal_temperature_c, to_internal_temperature_c
 from .const import (
     AUTO_QUIRK_PATTERNS,
+    PROTECTED_USER_SWITCH_PATTERNS,
     AUTO_CALIBRATION_PATTERNS,
     AUTO_EXT_TEMP_PATTERNS,
     AUTO_TEMP_SOURCE_PATTERNS,
@@ -171,7 +172,7 @@ class TRVControlMixin:
             for entry in er.async_entries_for_device(ent_reg, device_id):
                 domain = entry.entity_id.split(".")[0]
 
-                if domain == "switch":
+                if domain == "switch" and not self._is_protected_user_switch(entry.entity_id):
                     for pattern in AUTO_QUIRK_PATTERNS:
                         if pattern in entry.entity_id:
                             quirks.append(entry.entity_id)
@@ -496,10 +497,19 @@ class TRVControlMixin:
 
     # ── Quirks ───────────────────────────────────────────────────────
 
+    @staticmethod
+    def _is_protected_user_switch(entity_id: str) -> bool:
+        """The thermostat's child lock and frost protection belong to the user, never to ThermoSmart."""
+        return any(p in entity_id for p in PROTECTED_USER_SWITCH_PATTERNS)
+
     async def _async_apply_quirks(self, cfg: dict) -> None:
-        """TRV-interne Logiken deaktivieren die mit ThermoSmart konkurrieren."""
+        """Switch off the thermostat's own window detection and schedule, which compete with ThermoSmart.
+
+        They are not switched back on. Child lock and frost protection are never touched.
+        """
         manual = cfg.get(CONF_QUIRK_ENTITIES, [])
-        quirk_entities = list(dict.fromkeys(manual + self._auto_quirk_entities))
+        quirk_entities = [e for e in dict.fromkeys(manual + self._auto_quirk_entities)
+                          if not self._is_protected_user_switch(e)]
         if not quirk_entities:
             return
         tasks = []
@@ -1036,8 +1046,10 @@ class TRVControlMixin:
         ext_map: dict[str, str] = getattr(self, "_auto_ext_temp_map", {})
         now = self._now_local()
 
-        # Zone-wide sensor availability check
-        sensors_available = any(
+        # The supplied source is only kept while a usable room reference exists: a reading that is not a
+        # number, NaN/infinite or physically implausible (e.g. 127 degC) is not written either, so it
+        # would leave the thermostat regulating on the last value it received.
+        sensors_available = recommendation.get("room_reference_available", True) and any(
             (st := self.hass.states.get(sid)) is not None
             and st.state not in ("unavailable", "unknown", "None")
             for sid in temp_sensors

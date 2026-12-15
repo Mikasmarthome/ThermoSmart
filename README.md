@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-orange.svg" alt="HACS Custom"/></a>
-  <a href="https://github.com/Mikasmarthome/ThermoSmart/releases/tag/v1.3.5"><img src="https://img.shields.io/badge/stable-v1.3.5-brightgreen.svg" alt="Stable Release"/></a>
+  <a href="https://github.com/Mikasmarthome/ThermoSmart/releases/tag/v1.3.6"><img src="https://img.shields.io/badge/stable-v1.3.6-brightgreen.svg" alt="Stable Release"/></a>
   <img src="https://img.shields.io/badge/status-stable-brightgreen.svg" alt="Stable"/>
   <a href="https://www.home-assistant.io"><img src="https://img.shields.io/badge/HA-2024.12%2B-brightgreen.svg" alt="HA min"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"/></a>
@@ -240,6 +240,14 @@ Sets all zones to the configured vacation temperature (default 12 °C). Takes pr
 **How do I update ThermoSmart?**  
 HACS → Integrations → ThermoSmart → **Update** → Restart Home Assistant. Learning data is preserved across updates.
 
+**What does Active Control change on my thermostats?**  
+Only what ThermoSmart needs to regulate. With Active Control on it writes setpoints, the valve position and the external room temperature of the thermostats of a zone, and it adjusts the thermostat's calibration offset when a room sensor is configured. It also switches off two settings of the thermostat itself that compete with ThermoSmart, if they exist as switches on the device: **window detection** (`…window_detection…`) and the **internal schedule** (`…schedule…`). It does so whenever it finds one switched on, and it never switches them back on, not even when Active Control is turned off; the state before ThermoSmart changed them is not stored.
+
+**ThermoSmart never changes your child lock or the thermostat's frost protection.** Switches with `child_lock` or `frost_protection` in their entity ID are left exactly as you set them; ThermoSmart does not turn them off, on or back. If the child lock is on and the thermostat then refuses commands, ThermoSmart simply cannot control that thermostat until you unlock it. Earlier versions (up to v1.3.5 and v1.4.0-beta.1) switched these two off automatically; v1.3.6 and v1.4.0-beta.2 no longer do. A child lock or frost protection that an earlier version switched off stays off until you switch it on again: ThermoSmart cannot know which state you had chosen.
+
+**What happens without a room sensor?**  
+A zone without a room temperature sensor regulates on the thermostat's own temperature. In that case ThermoSmart does not change the thermostat's calibration offset (your own offset stays as it is), does not write the thermostat's own temperature back to its external temperature input, does not switch its temperature source, and does not use that reading as learning evidence. The same applies while all room sensors of a zone are unusable (see below).
+
 **What is Observation mode?**  
 Active Control OFF: ThermoSmart reads what your existing controller does and learns from it — it sends no commands to your heating devices (no setpoints, no `external_temperature_input`, no `valve_opening_degree`, no calibration). Switch to Active Control when you're ready.
 
@@ -257,7 +265,7 @@ ThermoSmart combines two independent switches:
 Learning builds from active heating observations and works in both Observation mode and Active Control. The `sensor.*_confidence` value (0–100%) is a calibrated combination of how much data has accumulated, how diverse and clean it is, and how well outcomes have been validated — not a simple observation count. Early on, built-in physical defaults carry more weight; confidence rises steadily and learning takes over more of the decision as real heating cycles accumulate. How quickly this happens depends on how often your heating runs.
 
 **A sensor goes offline — what happens?**  
-ThermoSmart averages the remaining sensors. If every room sensor of a zone is unavailable or gives an invalid value, the zone regulates on the thermostat's own temperature until a sensor is usable again.
+ThermoSmart averages the remaining sensors. If every room sensor of a zone is unavailable, unknown, missing, not a number (including `NaN` and infinity) or physically implausible (for example 127 °C), the zone regulates on the thermostat's own temperature until a valid reading is back. Calibration, the external temperature input and learning pause meanwhile, and a thermostat whose temperature source ThermoSmart switched to `external` is returned to its own sensor.
 
 **A room sensor stays available but stops reporting — what happens?**
 Nothing: ThermoSmart trusts a valid, plausible reading however long its value stays the same. Many Zigbee integrations (Zigbee2MQTT, ZHA) write nothing while the temperature is steady, so a healthy sensor in a steady room and a sensor that has frozen at its last value look exactly the same to Home Assistant. Earlier versions guessed (v1.3.4 distrusted any sensor after 2 hours without a report) and raised false alarms for healthy sensors; v1.3.5 no longer guesses. Only a reading that is explicitly unusable — unavailable, unknown, missing, not a number or physically implausible — is set aside at once: the zone then regulates on the thermostat's own temperature, calibration, the external temperature input and learning pause, and a thermostat whose temperature source ThermoSmart switched to external is switched back to its own sensor after a 5-minute grace period. **Limitation:** a sensor that freezes at a plausible value without becoming unavailable is not detected (in simulation, a reading frozen at a cold value held a thermostat at its 28 °C setpoint cap for 12 hours). ThermoSmart keeps regulating on that value, so the room can overheat (value frozen below the target) or cool down (value frozen at or above the target); a thermostat that uses an external temperature input keeps regulating on the frozen value too. There is no guaranteed temperature or frost protection during such a fault. Enable availability tracking in your Zigbee integration (Zigbee2MQTT: *Availability*) so that a dead sensor becomes unavailable and is handled.

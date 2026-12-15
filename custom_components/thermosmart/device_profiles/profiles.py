@@ -79,7 +79,6 @@ EVE_HOMEKIT = EVE_THERMO
 AQARA_TRV = DeviceProfile(
     identifier="aqara_trv",
     display_name="Aqara TRV",
-    quirk_entities=("child_lock",),
 )
 
 EUROTRONIC_SPIRIT = DeviceProfile(

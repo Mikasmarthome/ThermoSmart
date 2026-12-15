@@ -8,7 +8,7 @@
 <p align="center">
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-orange.svg" alt="HACS Custom"/></a>
   <a href="https://github.com/Mikasmarthome/ThermoSmart/releases/tag/v1.3.5"><img src="https://img.shields.io/badge/stable-v1.3.5-brightgreen.svg" alt="Stable Release"/></a>
-  <a href="https://github.com/Mikasmarthome/ThermoSmart/releases/tag/v1.4.0-beta.1"><img src="https://img.shields.io/badge/pre--release-v1.4.0--beta.1-orange.svg" alt="Pre-release"/></a>
+  <a href="https://github.com/Mikasmarthome/ThermoSmart/releases/tag/v1.4.0-beta.2"><img src="https://img.shields.io/badge/pre--release-v1.4.0--beta.2-orange.svg" alt="Pre-release"/></a>
   <img src="https://img.shields.io/badge/status-beta-orange.svg" alt="Beta"/>
   <a href="https://www.home-assistant.io"><img src="https://img.shields.io/badge/HA-2024.12%2B-brightgreen.svg" alt="HA min"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"/></a>
@@ -254,6 +254,14 @@ Sets all zones to the configured vacation temperature (default 12 °C). Takes pr
 
 **How do I update ThermoSmart?**  
 HACS → Integrations → ThermoSmart → **Update** → Restart Home Assistant. Learning data is preserved across updates.
+
+**What does Active Control change on my thermostats?**  
+Only what ThermoSmart needs to regulate. With Active Control on it writes setpoints, the valve position and the external room temperature of the thermostats of a zone, and it adjusts the thermostat's calibration offset when a room sensor is configured. It also switches off two settings of the thermostat itself that compete with ThermoSmart, if they exist as switches on the device: **window detection** (`…window_detection…`) and the **internal schedule** (`…schedule…`). It does so whenever it finds one switched on, and it never switches them back on, not even when Active Control is turned off; the state before ThermoSmart changed them is not stored.
+
+**ThermoSmart never changes your child lock or the thermostat's frost protection.** Switches with `child_lock` or `frost_protection` in their entity ID are left exactly as you set them; ThermoSmart does not turn them off, on or back. If the child lock is on and the thermostat then refuses commands, ThermoSmart simply cannot control that thermostat until you unlock it. Earlier versions (up to v1.3.5 and v1.4.0-beta.1) switched these two off automatically; v1.3.6 and v1.4.0-beta.2 no longer do. A child lock or frost protection that an earlier version switched off stays off until you switch it on again: ThermoSmart cannot know which state you had chosen.
+
+**What happens without a room sensor?**  
+A zone without a room temperature sensor regulates on the thermostat's own temperature. In that case ThermoSmart does not change the thermostat's calibration offset (your own offset stays as it is), does not write the thermostat's own temperature back to its external temperature input, does not switch its temperature source, and does not use that reading as learning evidence. The same applies while all room sensors of a zone are unusable (see below).
 
 **What is Observation mode?**  
 Active Control OFF: ThermoSmart monitors and shows its recommendation, but does not regulate — no setpoints, no `external_temperature_input`, no `valve_opening_degree`, no calibration — and it does not learn. Switch to Active Control when you're ready.

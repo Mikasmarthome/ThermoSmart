@@ -72,7 +72,9 @@ async def test_unavailable_room_sensor_returns_the_device_to_its_own_sensor(worl
 
 
 @pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("value", ["127.0", "not_a_number"])
+# Every kind of unusable reading: implausible (the reviewer's 127), NaN, infinity, non-numeric, empty.
+@pytest.mark.parametrize("value", ["127.0", "127", "-100.0", "999", "nan", "NaN", "inf", "-inf",
+                                   "not_a_number", "", "None", "unknown"])
 async def test_an_invalid_reading_counts_as_an_outage(world, kind, value):
     """Numeric but implausible, or not a number: no usable reference, the device goes back."""
     w = build(world, kind)

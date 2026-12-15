@@ -26,6 +26,7 @@ from .temperature_units import (
 )
 from .const import (
     AUTO_QUIRK_PATTERNS,
+    PROTECTED_USER_SWITCH_PATTERNS,
     AUTO_CALIBRATION_PATTERNS,
     AUTO_EXT_TEMP_PATTERNS,
     AUTO_TEMP_SOURCE_PATTERNS,
@@ -262,7 +263,7 @@ class TRVControlMixin:
             for entry in er.async_entries_for_device(ent_reg, device_id):
                 domain = entry.entity_id.split(".")[0]
 
-                if domain == "switch":
+                if domain == "switch" and not self._is_protected_user_switch(entry.entity_id):
                     for pattern in AUTO_QUIRK_PATTERNS:
                         if pattern in entry.entity_id:
                             quirks.append(entry.entity_id)
@@ -713,10 +714,19 @@ class TRVControlMixin:
 
     # ── Quirks ───────────────────────────────────────────────────────
 
+    @staticmethod
+    def _is_protected_user_switch(entity_id: str) -> bool:
+        """The thermostat's child lock and frost protection belong to the user, never to ThermoSmart."""
+        return any(p in entity_id for p in PROTECTED_USER_SWITCH_PATTERNS)
+
     async def _async_apply_quirks(self, cfg: dict) -> None:
-        """TRV-interne Logiken deaktivieren die mit ThermoSmart konkurrieren."""
+        """Switch off the thermostat's own window detection and schedule, which compete with ThermoSmart.
+
+        They are not switched back on. Child lock and frost protection are never touched.
+        """
         manual = cfg.get(CONF_QUIRK_ENTITIES, [])
-        quirk_entities = list(dict.fromkeys(manual + self._auto_quirk_entities))
+        quirk_entities = [e for e in dict.fromkeys(manual + self._auto_quirk_entities)
+                          if not self._is_protected_user_switch(e)]
         if not quirk_entities or is_dispatch_revoked(self):
             return
         tasks = []

@@ -222,6 +222,12 @@ class ThermoSmartCoordinator(
 
         # Temperature source management (genutzt von TRVControlMixin)
         self._temp_source_owned: dict[str, str] = {}   # select_entity_id → "external"
+        # Selects found on "external" after a restart/reload that ThermoSmart supplies by configuration
+        # (see _async_manage_temp_source). Only used for the hand-back when the room reference is lost;
+        # never restored at unload (they were not selected by ThermoSmart in this session).
+        self._temp_source_adopted: set[str] = set()
+        # Selects handed back during the current reference outage: not adopted again until it ends.
+        self._temp_source_handed_back: set[str] = set()
         self._sensor_unavail_since: datetime | None = None
         self._temp_source_warn_ts: datetime | None = None
 

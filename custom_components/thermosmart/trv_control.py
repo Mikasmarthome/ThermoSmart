@@ -1117,14 +1117,36 @@ class TRVControlMixin:
                     self.zone_name, select_entity, current_value,
                 )
                 self._temp_source_owned.pop(select_entity, None)
+                self._temp_source_adopted.discard(select_entity)
                 owned = None
+
+            # After a restart or reload the in-memory ownership is gone. The user's explicit opt-in
+            # (manage_temp_source) together with ThermoSmart's own supply of the external input for this
+            # very thermostat (it writes that entity, and the profile allows it) is the authority to take
+            # the hand-back duty again. Never without Active Control, never for a source ThermoSmart does
+            # not supply (no external input entity, or a profile that forbids it), never with the
+            # option turned off, and not again during an outage it already handed back.
+            if (effectively_active and not owned and current_value == "external"
+                    and select_entity not in self._temp_source_handed_back
+                    and self._supplies_temp_source(climate_id, ext_map, _profile)):
+                self._temp_source_owned[select_entity] = "external"
+                self._temp_source_adopted.add(select_entity)
+                owned = "external"
+                _LOGGER.info(
+                    "ThermoSmart '%s': %s is on the supplied temperature and managed by this zone – "
+                    "taking over its hand-back after a restart",
+                    self.zone_name, select_entity,
+                )
 
             # ── Observation / summer mode: restore if owned ──────────
             if not effectively_active:
                 if owned == "external" and current_value == "external":
-                    if "internal" in options:
+                    # A source taken over after a restart was not selected by ThermoSmart: it is left
+                    # as it is, ownership is simply dropped (no new write because of the adoption).
+                    if "internal" in options and select_entity not in self._temp_source_adopted:
                         await self._set_temp_source(select_entity, "internal", climate_id)
                     self._temp_source_owned.pop(select_entity, None)
+                    self._temp_source_adopted.discard(select_entity)
                 continue
 
             # ── Active control ───────────────────────────────────────
@@ -1147,8 +1169,11 @@ class TRVControlMixin:
                             )
                             await self._set_temp_source(select_entity, "internal", climate_id)
                         self._temp_source_owned.pop(select_entity, None)
+                        self._temp_source_adopted.discard(select_entity)
+                        self._temp_source_handed_back.add(select_entity)
             else:
                 # Sensors back: clear grace period timer, set to external if needed
+                self._temp_source_handed_back.discard(select_entity)
                 if self._sensor_unavail_since is not None:
                     _LOGGER.info(
                         "ThermoSmart '%s': Temp sensors available again",
@@ -1159,6 +1184,12 @@ class TRVControlMixin:
                 if current_value != "external":
                     await self._set_temp_source(select_entity, "external", climate_id)
                     self._temp_source_owned[select_entity] = "external"
+
+    def _supplies_temp_source(self, climate_id: str, ext_map: dict, profile) -> bool:
+        """ThermoSmart feeds this thermostat's external temperature input (so the source is its own)."""
+        if not ext_map.get(climate_id):
+            return False
+        return profile is None or profile.allow_external_temp_input
 
     async def _set_temp_source(self, select_entity: str, option: str, climate_id: str) -> None:
         """Write a temperature_sensor select option (fire-and-forget)."""
@@ -1185,7 +1216,8 @@ class TRVControlMixin:
             return
 
         for climate_id, select_entity in temp_source_map.items():
-            if self._temp_source_owned.get(select_entity) != "external":
+            if self._temp_source_owned.get(select_entity) != "external" \
+                    or select_entity in self._temp_source_adopted:
                 continue
 
             select_state = self.hass.states.get(select_entity)
@@ -1228,3 +1260,5 @@ class TRVControlMixin:
                 )
 
         self._temp_source_owned.clear()
+        self._temp_source_adopted.clear()
+        self._temp_source_handed_back.clear()

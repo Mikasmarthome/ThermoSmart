@@ -267,3 +267,259 @@ class TestUnusableReadings:
     def test_an_unchanged_plausible_reading_is_still_trusted(self):
         c, log = run(6, lambda h: 20.0, lambda h: 21.0, coord=_coord(), sensor=Sensor(20.0), dead_at=0.0)
         assert all(e["available"] and e["state"] == "fresh" for e in log)
+
+
+# ── R1: a restart must not strand a supplied temperature source (independent audit, 2026-12-15) ──
+#
+# The ownership of a source ThermoSmart put on "external" is only kept in memory. After a Home Assistant
+# restart or a config-entry reload the select is still on "external" but nobody remembers that it is
+# ThermoSmart's, so the hand-back to the thermostat's own sensor never happened. With manage_temp_source on
+# and ThermoSmart supplying that thermostat's external input, the duty is taken again; nothing else is.
+
+SEL2, EXT2, TRV2 = "select.trv2_temperature_sensor", "number.trv2_external_temperature_input", "climate.trv2"
+
+
+def _restarted(*, active=True, manage=True, ext=True, select="external", two=False, profile=None):
+    """A fresh coordinator after a restart: select state as the device left it, no memory of ownership."""
+    cfg = {"manage_temp_source": manage}
+    if two:
+        cfg["climate_entities"] = [TRV, TRV2]
+    c = _device(**cfg)
+    c._active_control = active
+    c._auto_temp_source_map = {TRV: SEL, **({TRV2: SEL2} if two else {})}
+    c._auto_ext_temp_map = ({TRV: EXT, **({TRV2: EXT2} if two else {})} if ext else {})
+    c._temp_source_owned = {}
+    c._set_temp_source = AsyncMock()
+    if profile is not None:
+        c._device_profiles[TRV] = profile
+    return c
+
+
+def _world_table(value, *, select="external", two=False):
+    table = _table(value)
+    table[SEL] = MagicMock(state=select, attributes={"options": ["internal", "external"]})
+    if two:
+        table[TRV2] = _trv_state(22.0, 21.0)
+        table[SEL2] = MagicMock(state=select, attributes={"options": ["internal", "external"]})
+        table[EXT2] = MagicMock(state="19.0", attributes={})
+    return table
+
+
+async def _cycles(c, value, n=2, *, grace=True):
+    rec = await _reference_of(value)
+    for i in range(n):
+        await c._async_manage_temp_source(c.zone_cfg, rec)
+        if grace and i == 0:
+            c._clock.advance(TEMP_SOURCE_SENSOR_GRACE_SECONDS + 1)
+    return rec
+
+
+def _options(c):
+    return [x.args[1] for x in c._set_temp_source.await_args_list]
+
+
+class TestRestartKeepsTheHandBack:
+    @pytest.mark.parametrize("value", UNUSABLE)
+    async def test_the_reference_is_invalid_when_ha_restarts(self, value):
+        c = _restarted()
+        table = _world_table(value)
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, value)
+        assert _options(c) == ["internal"]
+
+    async def test_a_valid_reference_before_the_restart_and_an_invalid_one_after(self):
+        c = _restarted()
+        table = _world_table("20.5")
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "20.5", n=2, grace=False)           # restart, valid reference: nothing to do
+        assert _options(c) == []
+        table.update(_table("127.0"))
+        table[SEL] = MagicMock(state="external", attributes={"options": ["internal", "external"]})
+        await _cycles(c, "127.0")
+        assert _options(c) == ["internal"]
+
+    async def test_an_unavailable_reference_during_the_restart_waits_for_the_grace_period(self):
+        c = _restarted()
+        table = _world_table("unavailable")
+        c.hass.states.get = lambda eid: table.get(eid)
+        rec = await _reference_of("unavailable")
+        await c._async_manage_temp_source(c.zone_cfg, rec)
+        assert _options(c) == [], "the existing five-minute grace period is kept"
+        c._clock.advance(TEMP_SOURCE_SENSOR_GRACE_SECONDS - 1)
+        await c._async_manage_temp_source(c.zone_cfg, rec)
+        assert _options(c) == []
+        c._clock.advance(2)
+        await c._async_manage_temp_source(c.zone_cfg, rec)
+        assert _options(c) == ["internal"]
+
+    async def test_a_valid_reference_recovers_after_a_restart_fallback(self):
+        c = _restarted()
+        table = _world_table("127.0")
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "127.0")
+        assert _options(c) == ["internal"]
+        table.update(_table("20.5"))
+        table[SEL] = MagicMock(state="internal", attributes={"options": ["internal", "external"]})
+        c._set_temp_source.reset_mock()
+        await _cycles(c, "20.5", n=1, grace=False)
+        assert _options(c) == ["external"], "recovery is a single switch back"
+
+    async def test_repeated_fallback_and_recovery_send_one_command_each(self):
+        c = _restarted()
+        both = {"options": ["internal", "external"]}
+        table = _world_table("20.5")
+        c.hass.states.get = lambda eid: table.get(eid)
+        for _ in range(3):
+            # outage: several cycles, one command, then the device reports its own sensor
+            table.update(_table("unavailable")); table[SEL] = MagicMock(state="external", attributes=both)
+            rec = await _reference_of("unavailable")
+            await c._async_manage_temp_source(c.zone_cfg, rec)
+            c._clock.advance(TEMP_SOURCE_SENSOR_GRACE_SECONDS + 1)
+            for _ in range(4):
+                await c._async_manage_temp_source(c.zone_cfg, rec)
+            table[SEL] = MagicMock(state="internal", attributes=both)
+            for _ in range(3):
+                await c._async_manage_temp_source(c.zone_cfg, rec)
+            # recovery: one command, then the device reports the supplied source
+            table.update(_table("20.5")); table[SEL] = MagicMock(state="internal", attributes=both)
+            rec = await _reference_of("20.5")
+            await c._async_manage_temp_source(c.zone_cfg, rec)
+            table[SEL] = MagicMock(state="external", attributes=both)
+            for _ in range(3):
+                await c._async_manage_temp_source(c.zone_cfg, rec)
+        assert _options(c) == ["internal", "external"] * 3
+
+    async def test_a_reload_is_a_restart(self):
+        for _ in range(2):                                   # each reload is a new coordinator
+            c = _restarted()
+            table = _world_table("nan")
+            c.hass.states.get = lambda eid: table.get(eid)
+            await _cycles(c, "nan")
+            assert _options(c) == ["internal"]
+
+    async def test_two_thermostats_in_one_zone_are_both_handed_back(self):
+        c = _restarted(two=True)
+        table = _world_table("127.0", two=True)
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "127.0")
+        assert {x.args[0] for x in c._set_temp_source.await_args_list} == {SEL, SEL2}
+        assert _options(c) == ["internal", "internal"]
+
+    async def test_one_of_two_thermostats_on_its_own_sensor_is_left_alone(self):
+        c = _restarted(two=True)
+        table = _world_table("127.0", two=True)
+        table[SEL2] = MagicMock(state="internal", attributes={"options": ["internal", "external"]})
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "127.0")
+        assert [x.args[0] for x in c._set_temp_source.await_args_list] == [SEL]
+
+
+class TestRestartNeverTakesWhatIsNotItsOwn:
+    async def test_without_the_zone_option_nothing_is_taken_over(self):
+        c = _restarted(manage=False)
+        table = _world_table("unavailable")
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "unavailable")
+        assert _options(c) == [] and c._temp_source_owned == {}
+
+    async def test_a_source_ThermoSmart_does_not_supply_is_left_alone(self):
+        c = _restarted(ext=False)                            # no external input entity: someone else feeds it
+        table = _world_table("unavailable")
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "unavailable")
+        assert _options(c) == [] and c._temp_source_owned == {}
+
+    @pytest.mark.parametrize("flag", ["allow_external_temp_input", "allow_temp_source_select"])
+    async def test_a_profile_that_forbids_it_is_left_alone(self, flag):
+        from dataclasses import replace
+        c = _restarted(profile=replace(AQARA_TRV, **{flag: False}))
+        table = _world_table("unavailable")
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "unavailable")
+        assert _options(c) == [] and c._temp_source_owned == {}
+
+    async def test_the_user_chose_internal_while_ha_was_down(self):
+        c = _restarted()
+        table = _world_table("unavailable", select="internal")
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "unavailable")
+        assert _options(c) == [] and c._temp_source_owned == {}
+
+    async def test_the_user_changing_it_after_the_takeover_is_respected(self):
+        c = _restarted()
+        table = _world_table("20.5")
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "20.5", n=1, grace=False)
+        assert c._temp_source_owned == {SEL: "external"}
+        table[SEL] = MagicMock(state="internal", attributes={"options": ["internal", "external"]})
+        table.update({k: v for k, v in _table("unavailable").items() if k == T})
+        await _cycles(c, "unavailable")
+        assert "internal" not in _options(c) and SEL not in c._temp_source_owned
+
+    @pytest.mark.parametrize("state", ["unavailable", "unknown"])
+    async def test_a_select_that_is_not_readable_yet_is_not_taken(self, state):
+        c = _restarted()
+        table = _world_table("127.0")
+        table[SEL] = MagicMock(state=state, attributes={})
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "127.0")
+        assert _options(c) == [] and c._temp_source_owned == {}
+
+    @pytest.mark.parametrize("learning", [False, True])
+    async def test_active_control_off_takes_and_writes_nothing(self, learning):
+        c = _restarted(active=False)
+        c._learning_enabled = learning
+        table = _world_table("127.0")
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "127.0", n=3)
+        assert _options(c) == [] and c._temp_source_owned == {}
+
+    async def test_active_control_switched_off_after_the_takeover_does_not_write(self):
+        c = _restarted()
+        table = _world_table("20.5")
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "20.5", n=1, grace=False)
+        assert c._temp_source_owned == {SEL: "external"}
+        c._active_control = False
+        await _cycles(c, "20.5", n=2, grace=False)
+        assert _options(c) == [] and c._temp_source_owned == {}
+
+    async def test_the_takeover_is_not_restored_at_unload(self):
+        c = _restarted()
+        table = _world_table("20.5")
+        c.hass.states.get = lambda eid: table.get(eid)
+        await _cycles(c, "20.5", n=1, grace=False)
+        c.hass.services.async_call = AsyncMock()
+        await c._async_restore_temp_source()
+        assert c.hass.services.async_call.await_count == 0
+
+    async def test_no_external_write_or_calibration_comes_with_the_takeover(self):
+        c = _restarted()
+        table = _world_table("127.0")
+        c.hass.states.get = lambda eid: table.get(eid)
+        rec = await _cycles(c, "127.0")
+        c.hass.services.async_call = AsyncMock()
+        await c._async_write_external_temp(c.zone_cfg, rec)
+        await asyncio.sleep(0)
+        assert c.hass.services.async_call.await_count == 0
+
+
+class TestFailedSourceCalls:
+    async def test_a_refused_hand_back_is_not_repeated_every_cycle(self):
+        c = _restarted()
+        del c._set_temp_source                              # the real fire-and-forget write
+        calls = []
+
+        async def refuse(domain, service, data, blocking=False):
+            calls.append((domain, service, data["option"]))
+            raise RuntimeError("refused")
+        c.hass.services.async_call = refuse
+        table = _world_table("127.0")
+        c.hass.states.get = lambda eid: table.get(eid)
+        rec = await _reference_of("127.0")
+        await c._async_manage_temp_source(c.zone_cfg, rec)
+        c._clock.advance(TEMP_SOURCE_SENSOR_GRACE_SECONDS + 1)
+        for _ in range(6):                                   # the select still reads "external"
+            await c._async_manage_temp_source(c.zone_cfg, rec)
+            await asyncio.sleep(0)
+        assert calls == [("select", "select_option", "internal")]

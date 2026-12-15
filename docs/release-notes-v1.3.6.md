@@ -27,6 +27,13 @@ nothing has been confirmed on real hardware.
   outside the plausible range stopped the room value from being sent but left the thermostat on its external
   source, so it kept regulating on the last value it had received. It now returns to its own sensor after the
   usual 5-minute grace period and takes the room value again once a valid reading is back.
+* **The hand-back also works after a Home Assistant restart or a reload.** ThermoSmart remembered only in memory
+  that it had put a thermostat on the supplied temperature, so after a restart the thermostat stayed on a stale
+  value when the room reading was lost. With the zone option *Manage temperature source* on, Active Control on,
+  and ThermoSmart feeding that thermostat's external temperature input, a thermostat found on the supplied
+  source after a restart is now handed back like before. Nothing else changes: the 5-minute grace period, the
+  recovery to a valid reading, no source writes while Active Control is off, nothing for a source ThermoSmart
+  does not feed, and no new setting or stored data. A source taken over this way is not switched back at unload.
 
 Unchanged: a valid, plausible reading is trusted however long its value stays the same. A frozen sensor that
 stays available at a plausible value is still not detected (see the v1.3.5 notes); this release does not add

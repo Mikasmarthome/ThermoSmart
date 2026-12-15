@@ -18,6 +18,9 @@ Every statement comes from tests with simulated devices; nothing has been confir
 * **Verified, no change needed:** a zone without a room sensor does not change the thermostat's calibration and
   does not write the thermostat's own temperature to its external input, and an implausible or non-numeric room
   reading (`127`, `NaN`, infinity, text) returns a supplied temperature source to the thermostat's own sensor.
+  This also holds after a Home Assistant restart or reload: what ThermoSmart selected and supplied is stored with the
+  Active Control switch (unchanged since beta.1). Without such a record a source is left alone until the device's
+  external input shows ThermoSmart's own value. Covered by new restart tests; no code change was needed.
   beta.1 already behaved this way; beta.2 adds tests for each of these readings.
 
 Not changed: adaptive setpoint and valve TPI, the baseline regulation, learning, preheat, presence, window

@@ -1,4 +1,4 @@
-"""R1 (independent audit of the HACS remediation): a restart must not strand a supplied temperature source.
+"""A restart must not strand a supplied temperature source.
 
 A thermostat that ThermoSmart put on the supplied (external) room temperature keeps using the last value it
 was given if that supply stops. After a Home Assistant restart or a config-entry reload the new coordinator

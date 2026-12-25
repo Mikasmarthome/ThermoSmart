@@ -1,7 +1,6 @@
 """Heating-control correction regression tests.
 
-Covers the corrections to the original candidate required by the independent
-audit:
+Covers these corrections:
 
    Direct valve-position regulation keeps the PRODUCTION BASELINE (EMA) signal;
       the fast-signal change is scoped to setpoint-boost regulation + external sync.

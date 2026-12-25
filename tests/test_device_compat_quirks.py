@@ -1,4 +1,4 @@
-"""Device Compatibility / TRV Quirk Audit —/P2-small fix block regression tests.
+"""Device compatibility / TRV quirk regression tests.
 
 Covers:
   - is_plausible_temperature_c() helper + its application in

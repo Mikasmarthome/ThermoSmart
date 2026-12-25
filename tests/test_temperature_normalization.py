@@ -1,7 +1,7 @@
 """Regression coverage for outdoor/weather-entity temperature plausibility
 filtering in WeatherEngine.
 
-Device Compatibility / Sensor Handling Audit finding: is_plausible_temperature_c()
+Defect covered here: is_plausible_temperature_c()
 (temperature_units.py) was already applied to room/TRV-fallback readings
 (coordinator.py) but not to the dedicated outdoor temperature sensor or the
 weather entity's own temperature attribute in WeatherEngine — a garbage/

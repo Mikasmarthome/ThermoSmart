@@ -1,5 +1,5 @@
 """
-S1a Item 17 — Diagnostics, Support Export and Research Export Audit
+Diagnostics, support export and research export tests.
 
 Verifies across all diagnostic and export paths:
 - Pseudonymizer: determinism, namespace isolation, stability semantics

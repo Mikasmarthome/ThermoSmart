@@ -1,4 +1,4 @@
-"""S1a Item 14 — Device / TRV Capability and Failure Audit.
+"""Device / TRV capability and failure tests.
 
 Tests the TRV control dispatch layer directly:
   - _DispatchStats accumulation, merge, and status
@@ -272,7 +272,7 @@ class TestResolveDeviceEffectiveSetpoint:
         assert result >= 15.0
 
 
-# ── Temperature-Unit audit: Fahrenheit-system min/max plausibility ──────────
+# ── Temperature unit: Fahrenheit-system min/max plausibility ──────────
 #
 # min_temp/max_temp are HA climate capability_attributes — already normalized
 # to hass.config.units.temperature_unit by HA's own climate platform (see

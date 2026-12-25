@@ -118,12 +118,12 @@ class TestAfterheatAccuracy:
         assert f_rise <= e_rise                     # fast never worse than EMA
 
     def test_ema_contamination_grows_with_rate(self):
-        """The EMA overstatement is monotonic in the heating rate (the audit's signature);
+        """The EMA overstatement is monotonic in the heating rate (the signature of the defect);
         the fast correction removes it."""
         ema_rises = [_run_afterheat(r, residual=0.0, use_fast=False)[0]
                      for r in (0.6, 1.8, 3.6)]
         assert ema_rises[0] < ema_rises[1] < ema_rises[2]
-        assert ema_rises[2] >= 0.25                 # ~0.3°C at 3.6°C/h (audit ~0.42)
+        assert ema_rises[2] >= 0.25                 # ~0.3°C at 3.6°C/h (up to ~0.42 observed)
         fast_rises = [_run_afterheat(r, residual=0.0, use_fast=True)[0]
                       for r in (0.6, 1.8, 3.6)]
         assert all(fr <= 0.1 for fr in fast_rises)

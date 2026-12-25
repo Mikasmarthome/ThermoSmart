@@ -1,4 +1,4 @@
-"""Learning Naming / Storage-Key-Migration audit — Commit 1 + Commit 2 tests.
+"""Learning naming / storage-key migration tests.
 
 Commit 1 (key-derivation groundwork, non-production-affecting):
   - the new neutral prefix (LEARNING_STORAGE_PREFIX) vs the legacy prefix

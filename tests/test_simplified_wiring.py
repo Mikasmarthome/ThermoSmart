@@ -1,4 +1,4 @@
-"""Wiring fixes found by the simplification audit.
+"""Wiring regression tests.
 
 * The Learning switch must control Learning in the coordinator (it used to
   only change the status sensor text; control read a config flag nobody sets).

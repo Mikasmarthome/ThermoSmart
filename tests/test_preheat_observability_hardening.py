@@ -59,7 +59,7 @@ class TestN3DiagnosticFailureIsolation:
         assert _stability(sh)[0] == 3
 
     async def test_outdoor_diag_failure_does_not_change_duration(self):
-        # Audit repro: injected _cp_outdoor_diag failure previously flipped 52.2 -> 145.0 and
+        # Reproduction: injected _cp_outdoor_diag failure previously flipped 52.2 -> 145.0 and
         # cleared the stability tracker. It must now be swallowed.
         _c, sh, clk, _z = await _setup(buckets={"outdoor:3": _bucket(rate=5.0, n=20)})
         _read(sh, clk)

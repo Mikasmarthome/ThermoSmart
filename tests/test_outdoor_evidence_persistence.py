@@ -1,7 +1,7 @@
 """Phase the previous step — final persistence hardening.
 
 Restore-invariant and conditioning-readiness regression tests for the remaining
-weaknesses the the previous step audit flagged:
+weaknesses:
 
 * zero-weight / nonzero-weighted-sum corruption
 * reconstructed- and finalized-mean range validation

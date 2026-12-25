@@ -112,7 +112,7 @@ class TestOrchestratorGate:
         assert wrote is True and s.saves == 1
 
 
-# ── B. Runtime: the six Audit-04 destructive cases + preservation/recovery ────────
+# ── B. Runtime: the six destructive cases + preservation/recovery ────────
 
 async def _controller(store):
     coord = make_recording_coordinator(indoor="19.0")
@@ -141,7 +141,7 @@ class TestRuntimeDestructiveCases:
         assert h.learning_without_persistence is True
 
     async def test_unsupported_version_read_raise_preserves_original(self):
-        # Audit case 2: an unsupported newer store version that raises on load manifests as a
+        # Case 2: an unsupported newer store version that raises on load manifests as a
         # read failure -> preserved + blocked (same contract as a temporary read error).
         store = FakeStore(data=dict(_ORIGINAL), fail_load=True)
         _coord, sh = await _controller(store)

@@ -1,6 +1,6 @@
 """Regression coverage for MaintenanceMixin's Active Control gate.
 
-Real Heating Plausibility Audit finding: _async_valve_maintenance() checked
+Defect covered here: _async_valve_maintenance() checked
 valve_likely_idle = is_summer or in_vacation without ever checking
 active_control, so the weekly valve-exercise routine could dispatch a real
 climate.set_temperature call even with Active Control switched off, as long

@@ -1,6 +1,6 @@
 """Outdoor-conditioned HeatRate activation for Preheat ONLY.
 
-Audited policy B. When every activation gate holds, a LOCAL outdoor-conditioned HeatRate
+When every activation gate holds, a LOCAL outdoor-conditioned HeatRate
 prediction (never written to ``zr.last_predictions``, never routed through the shared
 ``collect_predictions``) nudges the Preheat DURATION within tight asymmetric bounds. On any
 gate miss / error the general result is returned unchanged (deterministic fallback), the

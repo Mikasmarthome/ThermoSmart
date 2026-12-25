@@ -1,6 +1,6 @@
 """Phase the previous step — outdoor-evidence hardening.
 
-Covers the two mandatory audit fixes plus the additional-robustness items:
+Covers two fixes plus additional robustness items:
 
 1. Restore safety: a corrupt / malformed / inconsistent / unsupported-version
    accumulator snapshot restores as empty (unusable) evidence, never as a
@@ -17,7 +17,7 @@ Covers the two mandatory audit fixes plus the additional-robustness items:
    weather dict through capture.
 
 The five-hour-dropout probe (test_five_hour_dropout_is_not_fully_covered) is the
-auditor's reported failure; with the pre-hardening uncapped hold it reported full
+reported failure; with the pre-hardening uncapped hold it reported full
 coverage, which the task-report mutation re-confirms.
 """
 from __future__ import annotations

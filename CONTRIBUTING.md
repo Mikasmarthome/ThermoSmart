@@ -12,14 +12,16 @@ ThermoSmart is a custom Home Assistant integration for self-learning, weather-aw
 
 ## Branch Strategy
 
-| Branch | Purpose |
-|--------|---------|
-| `main` | Stable, release-ready code only |
-| `develop` | Active development and testing |
+ThermoSmart has two independent lines, each with its own versions and releases:
 
-- All pull requests must target `develop`, not `main`.
+| Branch | Line | Purpose |
+|--------|------|---------|
+| `main` | Stable (v1.3.x) | Maintenance only: fixes for the stable release |
+| `develop` | Beta (v1.4.0 pre-releases) | Active development and testing |
+
+- Pull requests target `develop` by default.
+- A fix that also concerns the stable line is made separately on `main`. The two branches are never merged into each other.
 - Do not commit directly to `main`.
-- `develop` does not maintain its own version series. Versions are bumped on `develop` only when preparing a release, then merged to `main`.
 
 ---
 
@@ -41,7 +43,16 @@ Direct pull requests against `main` are only accepted if explicitly agreed with 
 
 ## Local Testing
 
-The CI workflow runs HACS validation and hassfest on every push and pull request.
+CI runs the public test suite (Pytest on Python 3.12 and 3.13), HACS validation and hassfest on every push and pull request. HACS validation and hassfest also run once a day.
+
+Run the test suite locally before opening a pull request:
+
+```
+python -m pip install -r tests/requirements_test.txt
+python -m pytest tests --override-ini="addopts=" --asyncio-mode=auto -q
+```
+
+Texts shown to users belong in `strings.json` and in every file in `translations/`.
 
 For feature or integration testing, use a live Home Assistant instance:
 
@@ -105,18 +116,15 @@ When reporting a successfully tested device, include:
 
 ## Releases
 
-- Releases are created exclusively from `main` by the maintainer.
+- Releases are created exclusively by the maintainer: stable releases from `main`, pre-releases (beta) from `develop`.
 - GitHub releases and tags are not created by contributors.
-- Pre-releases are used for significant or higher-risk changes during the beta phase.
 - Do not change the version number in `manifest.json` or `const.py` unless explicitly requested by the maintainer.
 
 ---
 
 ## ThermoSmart Card
 
-The Lovelace card is maintained in a separate repository. Card-related changes belong there, not in this repository.
-
-If your pull request requires coordinated changes to both the integration and the card, state this clearly in the PR description and reference the corresponding card PR.
+The Lovelace card is part of this repository (`custom_components/thermosmart/www/thermosmart-card.js`) and is delivered with the integration. When you change it, raise `CARD_VERSION` in the card and `CARD_ASSET_VERSION` in `const.py` to the same new value.
 
 ---
 

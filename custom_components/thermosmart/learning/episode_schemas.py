@@ -254,6 +254,13 @@ class WindowCoolingEpisode:
         object.__setattr__(self, "end_ts", e)
 
 
+def outcome_overshot(reason: str, reference_temp: float, target: float,
+                     tolerance: float) -> bool:
+    """Display label only: the target counts as reached, but ``reference_temp`` lies
+    above the comfort band. Never used for scoring or learning."""
+    return reason == EpisodeReason.REACHED.value and reference_temp > target + tolerance
+
+
 @dataclass(frozen=True)
 class OutcomeEpisode:
     """A heating session with a capped trajectory for comfort metrics.

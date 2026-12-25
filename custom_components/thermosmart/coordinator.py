@@ -2114,7 +2114,12 @@ class ThermoSmartCoordinator(
         """Record ONE learning_recommendation_only landmark on the transition
         into observation-only mode (active_control off) — not every cycle.
         Mirrors the hold-transition dedupe pattern from Increment 2.
+
+        Waits until the Active Control switch has restored its state: before
+        that, "off" is only the start-up default, not the user's setting.
         """
+        if not self._active_control_initialized:
+            return
         if self._support_event_recommendation_only_active:
             return
         self._support_event_recommendation_only_active = True

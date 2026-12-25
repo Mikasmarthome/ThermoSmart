@@ -204,3 +204,46 @@ class TestRestoredStateHelper:
              patch.object(ts_init.restore_state, "async_get", return_value=restore):
             ts_init._restored_learning_switch_state(hass, _entry())
         registry.async_get_entity_id.assert_called_once_with("switch", DOMAIN, f"{_ENTRY_ID}_learning")
+
+
+class TestRecommendationOnlyEventWaitsForTheRestore:
+    """Before the Active Control switch is restored, "off" is only the start-up default."""
+
+    @staticmethod
+    def _cycle(coord):
+        stats = SimpleNamespace(effective_setpoints={}, status="not_attempted", targets_held=0)
+        coord._maybe_record_trv_dispatch_event({"trv_setpoint": 20.0}, stats, False)
+
+    @staticmethod
+    def _events(shadow):
+        return [e["event_type"] for e in shadow.support_critical_events_snapshot().values()
+                if e["event_type"] == "learning_recommendation_only"]
+
+    def _zone(self):
+        from tests.helpers_ha_runtime import attach_shadow
+        coord = _real_coordinator()
+        return coord, attach_shadow(coord)
+
+    def test_restored_on_never_reports_it(self):
+        coord, shadow = self._zone()
+        self._cycle(coord)                      # first refresh, switch entity not added yet
+        assert self._events(shadow) == []
+        coord.set_active_control(True)
+        self._cycle(coord)
+        assert self._events(shadow) == []
+
+    def test_restored_off_reports_it_once(self):
+        coord, shadow = self._zone()
+        self._cycle(coord)
+        coord.set_active_control(False)
+        self._cycle(coord)
+        self._cycle(coord)
+        assert len(self._events(shadow)) == 1
+
+    def test_switching_off_later_reports_it(self):
+        coord, shadow = self._zone()
+        coord.set_active_control(True)
+        self._cycle(coord)
+        coord.set_active_control(False)
+        self._cycle(coord)
+        assert len(self._events(shadow)) == 1

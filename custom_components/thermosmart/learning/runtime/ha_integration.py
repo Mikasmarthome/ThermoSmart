@@ -515,6 +515,37 @@ class LearningShadowController:
         except Exception as err:
             self._episode_last_error = str(err)
 
+    def outcome_results_safe(self) -> dict:
+        """Result split of the STORED outcome episodes, for diagnostics only.
+
+        ``reached_count`` counts every episode that ended as "reached" (no upper limit);
+        ``reached_overshot_count`` is the part that ended above the comfort band, and
+        ``reached_overshot_started_above_count`` the part of those where the room was
+        already above the band when the decision began, i.e. heating did not cause it.
+        The success metric and the model scores are not affected. Never raises.
+        """
+        from ..episode_schemas import outcome_overshot
+        reached = overshot = started_above = 0
+        for entry in self.episode_history_snapshot().values():
+            if not isinstance(entry, Mapping) or entry.get("episode_type") != "outcome" \
+                    or entry.get("reason") != "reached":
+                continue
+            reached += 1
+            try:
+                target = float(entry["target"])
+                tolerance = float(entry["comfort_tolerance_at_start"])
+                if outcome_overshot("reached", float(entry["end_temp"]), target, tolerance):
+                    overshot += 1
+                    if outcome_overshot("reached", float(entry["start_temp"]), target, tolerance):
+                        started_above += 1
+            except (KeyError, TypeError, ValueError):
+                continue  # reached, but not classifiable
+        return {
+            "reached_count": reached,
+            "reached_overshot_count": overshot,
+            "reached_overshot_started_above_count": started_above,
+        }
+
     def _maybe_record_outcome_resolved_event(self, episode: Any, result: Any) -> None:
         """Record ONE outcome_resolved Support Critical Event when a
         completed OutcomeEpisode was genuinely newly appended this call —
@@ -544,7 +575,7 @@ class LearningShadowController:
         strictly less important than the episode persistence it decorates.
         """
         try:
-            from ..episode_schemas import OutcomeEpisode
+            from ..episode_schemas import OutcomeEpisode, outcome_overshot
             if not isinstance(episode, OutcomeEpisode):
                 return
             if episode.episode_id not in result.appended_episode_ids:
@@ -560,6 +591,9 @@ class LearningShadowController:
             details: dict = {
                 "regime": episode.regime.value,
                 "target_reached": episode.reason.value == "reached",
+                "reached_overshot": outcome_overshot(
+                    episode.reason.value, episode.end_temp, episode.target,
+                    episode.comfort_tolerance_at_start),
                 "reason": episode.reason.value,
                 "confounded": confounder_count > 0,
                 "confounder_count": confounder_count,
@@ -2823,6 +2857,7 @@ class LearningShadowController:
                 "timeout_rate": diag.timeout_rate,
                 "overshoot_rate": diag.overshoot_rate,
                 "last_update": diag.last_update_ts,
+                "stored_results": self.outcome_results_safe(),
             }
             if sample_count < _min:
                 attrs["reason"] = "insufficient_outcome_samples"
@@ -3061,7 +3096,9 @@ class LearningShadowController:
         bounded buffer and are NOT resolved against the realised outcome here, so
         'resolved' reflects only whether an actual_outcome has been attached
         (currently never, by design) — exposed to make the never-completing
-        backlog measurable without implementing resolution."""
+        backlog measurable without implementing resolution.
+        ``evaluation_status`` states this explicitly, so that ``resolved_count: 0``
+        is not read as "every comparison failed"."""
         try:
             if not self._enabled:
                 return {"available": False, "reason": "learning_disabled"}
@@ -3094,6 +3131,10 @@ class LearningShadowController:
                     buckets["gt_24h"] += 1
             return {
                 "available": True,
+                "evaluation_status": "not_evaluated",
+                "evaluation_note": (
+                    "comparisons are only collected (newest 200 kept) and never checked "
+                    "against the real result; the counts say nothing about preheat quality"),
                 "open_count": len(comps),
                 "resolved_count": resolved,
                 "by_type": by_type,

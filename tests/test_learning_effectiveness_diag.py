@@ -14,11 +14,24 @@ paths — that the counters actually increment:
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
-from custom_components.thermosmart.export import _learning_effectiveness_export
+from custom_components.thermosmart.export import (
+    _learning_effectiveness_export,
+    _learning_episode_history_export,
+    _learning_health_data,
+)
+from custom_components.thermosmart.learning.contracts import Regime
+from custom_components.thermosmart.learning.episode_schemas import (
+    ControllerKind,
+    EpisodeReason,
+    OutcomeEpisode,
+    Trajectory,
+    TrajectoryPoint,
+)
 from custom_components.thermosmart.learning.privacy import scan_payload
 from custom_components.thermosmart.learning.runtime import LearningRuntimeConfig, LearningRuntimeMode
 from custom_components.thermosmart.learning.builders.base import BuilderAction
@@ -301,3 +314,83 @@ class TestExportBlock:
             shadow.persistence_detail_safe()
         after = zr.orchestrator.serialize_models()
         assert before == after
+
+
+# ── labels that keep the counts from being misread ───────────────────────────
+
+def _outcome(episode_id, *, start=18.0, end=21.0, target=21.0, reason=EpisodeReason.REACHED):
+    t0 = datetime.now(timezone.utc) - timedelta(hours=1)
+    points = (TrajectoryPoint(0, start), TrajectoryPoint(600000, end))
+    return OutcomeEpisode(
+        episode_id=episode_id, learning_zone_id="lz", decision_id=f"dec_{episode_id}",
+        episode_schema_version=1, builder_version=1, classifier_version=1,
+        start_ts=t0, end_ts=t0 + timedelta(minutes=10), regime=Regime.ACTIVE_HEATING,
+        reliability=0.85, start_temp=start, end_temp=end, target=target,
+        comfort_tolerance_at_start=0.5, reason=reason,
+        controller=ControllerKind.THERMOSMART,
+        trajectory=Trajectory(points=points, max_points=120))
+
+
+class TestPreheatComparisonsAreMarkedNotEvaluated:
+    @pytest.mark.parametrize("collected", [0, 200])
+    async def test_block_and_health_say_not_evaluated(self, collected):
+        coord, shadow = await _setup()
+        shadow._runtime._zone(shadow._zone).open_comparisons = [
+            SimpleNamespace(comparison_type="preheat", actual_outcome=None, created_ts=None)
+        ] * collected
+        block = _learning_effectiveness_export(coord)["preheat_comparisons"]
+        assert block["evaluation_status"] == "not_evaluated"
+        assert block["evaluation_note"]
+        assert (block["open_count"], block["resolved_count"]) == (collected, 0)
+        health = _learning_health_data(coord)
+        assert health["open_comparisons"] == collected
+        assert health["open_comparisons_status"] == "not_evaluated"
+        assert scan_payload(block) == [] and scan_payload(health) == []
+
+
+class TestReachedButOvershot:
+    async def _record(self, *episodes):
+        coord, shadow = await _setup()
+        for episode in episodes:
+            shadow.record_completed_episode_safe(episode)
+        return coord, shadow
+
+    async def test_results_are_split_in_export_and_sensor(self):
+        coord, shadow = await self._record(
+            _outcome("in_band", end=21.5),                                  # exactly at the band edge
+            _outcome("heated_past", end=21.6),
+            _outcome("warm_room", start=20.0, end=20.0, target=12.0),       # heating had no part in it
+            _outcome("not_reached", end=22.0, reason=EpisodeReason.TIMEOUT))
+        expected = {"reached_count": 3, "reached_overshot_count": 2,
+                    "reached_overshot_started_above_count": 1}
+        exported = _learning_episode_history_export(coord, now=datetime.now(timezone.utc))
+        assert exported["outcome_results"] == expected
+        assert shadow.read_outcome_attributes_safe()["stored_results"] == expected
+
+    @pytest.mark.parametrize(("end", "reason", "overshot"), [
+        (21.5, EpisodeReason.REACHED, False),
+        (21.6, EpisodeReason.REACHED, True),
+        (22.0, EpisodeReason.TIMEOUT, False),
+    ])
+    async def test_event_carries_the_label_and_keeps_target_reached(self, end, reason, overshot):
+        _, shadow = await self._record(_outcome("e", end=end, reason=reason))
+        (event,) = [e for e in shadow.support_critical_events_snapshot().values()
+                    if e["event_type"] == "outcome_resolved"]
+        assert event["details"]["reached_overshot"] is overshot
+        assert event["details"]["target_reached"] is (reason is EpisodeReason.REACHED)
+
+    async def test_the_success_metric_is_unchanged(self):
+        _, shadow = await self._record(_outcome("e", end=25.0))
+        (bucket,) = shadow.research_daily_snapshot().values()
+        assert bucket["outcome_success_count"] == 1 and bucket["outcome_failed_count"] == 0
+
+    async def test_unusable_stored_entry_is_reached_but_not_classified(self):
+        _, shadow = await _setup()
+        shadow._episode_history = {
+            "a": {"episode_type": "outcome", "reason": "reached", "target": None},
+            "b": "broken",
+            "c": {"episode_type": "heating", "reason": "reached"},
+        }
+        assert shadow.outcome_results_safe() == {
+            "reached_count": 1, "reached_overshot_count": 0,
+            "reached_overshot_started_above_count": 0}

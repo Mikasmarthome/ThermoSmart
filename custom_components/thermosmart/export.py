@@ -50,7 +50,8 @@ Learning episode history:
   retention metadata) of LearningShadowController.episode_history_snapshot(),
   never a full episode list. No episode_id/learning_zone_id/decision_id/
   trv_binding_id, no trajectory, no raw per-episode timestamps — only
-  aggregate counts_by_type, confounder_count, timeout_count, relative
+  aggregate counts_by_type, confounder_count, timeout_count, outcome_results
+  (reached / reached but overshot), relative
   oldest/newest ages in hours, and the registry's own retention policy
   (max_records/max_age_days per type) to make boundedness visible.
 
@@ -181,7 +182,10 @@ def _learning_health_data(coord) -> dict | None:
         rt = _learning_runtime(coord)
         if rt is None:
             return None
-        return dataclasses.asdict(rt.health())
+        health = dataclasses.asdict(rt.health())
+        # Collected only, never resolved: a full buffer is not a backlog of failures.
+        health["open_comparisons_status"] = "not_evaluated"
+        return health
     except Exception:
         return None
 
@@ -689,6 +693,7 @@ def _learning_episode_history_export(coord, *, now: datetime) -> dict:
             "missing_types": missing_types,
             "confounder_count": confounder_count,
             "timeout_count": timeout_count,
+            "outcome_results": shadow.outcome_results_safe(),
             "malformed_skipped_count": malformed_skipped,
             "oldest_age_hours": oldest_age_hours,
             "newest_age_hours": newest_age_hours,

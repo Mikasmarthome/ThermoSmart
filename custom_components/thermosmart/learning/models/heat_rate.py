@@ -81,6 +81,7 @@ class HeatRateRejection(Enum):
     NO_RESPONSE = "no_response"            # no sustained rise of the room
     MISSING_INDOOR_TEMP = "missing_indoor_temperature"
     INVALID_TRAJECTORY = "invalid_trajectory"
+    TEMP_RISE_TOO_SMALL = "temp_rise_too_small"   # rise below min_temp_delta_c
     IMPLAUSIBLE_RATE = "implausible_rate"
     LOW_RELIABILITY = "low_reliability"
     AFTERHEAT_CONTAMINATION = "afterheat_contamination"
@@ -103,6 +104,7 @@ _TO_CONTRACT = {
     HeatRateRejection.NO_RESPONSE: RejectionReason.NOT_ELIGIBLE,
     HeatRateRejection.MISSING_INDOOR_TEMP: RejectionReason.MISSING_REQUIRED_DATA,
     HeatRateRejection.INVALID_TRAJECTORY: RejectionReason.MISSING_REQUIRED_DATA,
+    HeatRateRejection.TEMP_RISE_TOO_SMALL: RejectionReason.OUTLIER,
     HeatRateRejection.IMPLAUSIBLE_RATE: RejectionReason.OUTLIER,
     HeatRateRejection.LOW_RELIABILITY: RejectionReason.LOW_RELIABILITY,
     HeatRateRejection.AFTERHEAT_CONTAMINATION: RejectionReason.NOT_ELIGIBLE,
@@ -380,7 +382,7 @@ class HeatRateModel:
         if duration_s < self._params.min_rise_duration_s:
             return None, HeatRateRejection.INSUFFICIENT_DURATION, feature_reliability, int(valid)
         if delta < self._params.min_temp_delta_c:
-            return None, HeatRateRejection.IMPLAUSIBLE_RATE, feature_reliability, int(valid)
+            return None, HeatRateRejection.TEMP_RISE_TOO_SMALL, feature_reliability, int(valid)
         rate = delta / (duration_s / 3600.0)
         if not is_finite(rate) or rate < self._params.min_rate_c_per_h \
                 or rate > self._params.max_rate_c_per_h:

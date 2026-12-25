@@ -119,6 +119,17 @@ def test_demand_without_response_teaches_nothing():
     assert not general(hr).has_evidence
 
 
+def test_a_too_small_rise_is_told_apart_from_an_implausible_rate():
+    """Both stay rejected with the same contract reason; only the diagnostic code differs."""
+    m = HeatRateModel("z")
+    small = m.update(curve(1, T0, [18.0] * 4 + [18.05, 18.1, 18.15, 18.2] + [18.2] * 11))
+    fast = m.update(recovery(2, T0 + timedelta(days=1), 14.0, start=10.0, minutes=60))
+    assert not small.accepted and small.confounder_flags == ("temp_rise_too_small",)
+    assert not fast.accepted and fast.confounder_flags == ("implausible_rate",)
+    assert small.rejection_reason is fast.rejection_reason
+    assert m.diagnostics().rejection_counts == {"temp_rise_too_small": 1, "implausible_rate": 1}
+
+
 def test_very_slow_room_can_still_be_learned():
     m = HeatRateModel("z")
     assert m.update(recovery(1, T0, 0.32, lag_min=15)).accepted

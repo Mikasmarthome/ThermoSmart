@@ -394,3 +394,46 @@ class TestReachedButOvershot:
         assert shadow.outcome_results_safe() == {
             "reached_count": 1, "reached_overshot_count": 0,
             "reached_overshot_started_above_count": 0}
+
+
+class TestDisturbanceTallies:
+    """Diagnostics only: how long a disturbance blocked learning and what started it."""
+
+    _T0 = datetime(2026, 1, 10, 6, 0, 0, tzinfo=timezone.utc)
+
+    def _snap(self, ts, temp):
+        from custom_components.thermosmart.learning.contracts import (
+            DataQuality, DecisionId, Measurement,
+        )
+        from custom_components.thermosmart.learning.runtime.capture import (
+            CapturedSnapshot, DecisionType,
+        )
+        return CapturedSnapshot(
+            zone_id="z", ts=ts.isoformat(), decision_id=DecisionId("z:run"), target_c=20.0,
+            trv_setpoint_c=20.0, indoor_temp=Measurement(temp, DataQuality.OK),
+            indoor_temp_quality=DataQuality.OK, decision_type=DecisionType.NORMAL,
+            controller_demand=False, tpi_on=False, preheat_active=False, fallback_active=False,
+            window_open=False, heating_failure=False, schedule_comfort_time_utc=None,
+            schedule_comfort_temperature_c=None, outdoor_temp=Measurement(5.0, DataQuality.OK),
+            valve_opening=None, hvac_action=None, forecast_high=None, fast_indoor_temp=None)
+
+    def test_a_rounding_step_between_two_close_cycles_is_recorded_with_its_pair(self):
+        from custom_components.thermosmart.learning.runtime.pipeline import RuntimePipeline
+        pipe = RuntimePipeline("z")
+        times = [self._T0 + timedelta(minutes=5 * i) for i in range(4)]
+        for ts in times:
+            pipe.process(self._snap(ts, 20.0))
+        assert pipe.disturbance_summary() == {}
+        extra = times[-1] + timedelta(seconds=10)
+        pipe.process(self._snap(extra, 20.1))          # 0.1 °C in 10 s = 0.6 °C/min
+        for i in range(1, 4):
+            pipe.process(self._snap(extra + timedelta(minutes=5 * i), 20.1))
+        jump = pipe.disturbance_summary()["implausible_jump"]
+        assert jump["spells"] == 1 and jump["cycles"] == 4
+        assert jump["trigger_gap_s"] == 10.0 and jump["trigger_step_c"] == 0.1
+        assert jump["last_spell_start"] == extra.isoformat()
+        assert jump["longest_spell_s"] == jump["last_spell_s"] == 900.0
+
+    async def test_tallies_are_reported_with_the_builder_lifecycle(self):
+        _, shadow = await _setup()
+        assert shadow.builder_lifecycle_safe()["disturbances"] == {}

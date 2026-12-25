@@ -122,6 +122,12 @@ class RuntimePipeline:
             k: {"opened": 0, "completed": 0, "interrupted": 0, "rejected": 0}
             for k in self._builders
         }
+        # Diagnostics-only disturbance tallies (session-scoped, NOT serialized): how often
+        # and how long each disturbance reason blocked learning, and for an implausible
+        # jump the time gap and temperature step of the steepest point pair. Pure
+        # accounting: never influences classification or model updates.
+        self._disturbances: dict[str, dict] = {}
+        self._disturbance_since: dict[str, datetime] = {}
         self._cap = max_trajectory_points
         self._traj: list[tuple[int, Optional[float]]] = []
         self._t0_iso: Optional[str] = None
@@ -321,6 +327,10 @@ class RuntimePipeline:
             outdoor_temp=snapshot.outdoor_temp, trajectory_features=features,
             valve_opening=snapshot.valve_opening, hvac_action=snapshot.hvac_action,
             seconds_since_drive_end=seconds_since))
+        try:
+            self._tally_disturbances(regime.disturbance_reasons, _now)
+        except Exception:
+            pass  # diagnostics must never affect the pipeline
 
         # decision context for the outcome builder (open on a new decision)
         decision_start = None
@@ -403,6 +413,50 @@ class RuntimePipeline:
         Keys: opened/completed/interrupted/rejected per builder
         (heating/cooling/afterheat/outcome)."""
         return {k: dict(v) for k, v in self._builder_lifecycle.items()}
+
+    def _steepest_pair(self) -> Optional[tuple[float, float]]:
+        """(seconds, °C) of the consecutive usable point pair with the largest rate."""
+        pts = [(p.offset_ms, p.value) for p in self._trajectory().points if p.value is not None]
+        best = None
+        for (o1, v1), (o2, v2) in zip(pts, pts[1:]):
+            if o2 <= o1:
+                continue
+            rate = abs(v2 - v1) / (o2 - o1)
+            if best is None or rate > best[0]:
+                best = (rate, (o2 - o1) / 1000.0, v2 - v1)
+        return None if best is None else (round(best[1], 1), round(best[2], 2))
+
+    def _tally_disturbances(self, reasons: tuple[str, ...], now: datetime) -> None:
+        active = set(reasons)
+        for reason in active:
+            d = self._disturbances.setdefault(reason, {
+                "cycles": 0, "spells": 0, "last_spell_start": None,
+                "last_spell_s": 0.0, "longest_spell_s": 0.0,
+                "trigger_gap_s": None, "trigger_step_c": None,
+            })
+            d["cycles"] += 1
+            start = self._disturbance_since.get(reason)
+            if start is None:
+                start = self._disturbance_since[reason] = now
+                d["spells"] += 1
+                d["last_spell_start"] = now.isoformat()
+                if reason == "implausible_jump":
+                    pair = self._steepest_pair()
+                    if pair is not None:
+                        d["trigger_gap_s"], d["trigger_step_c"] = pair
+            span = max(0.0, (now - start).total_seconds())
+            d["last_spell_s"] = span
+            d["longest_spell_s"] = max(d["longest_spell_s"], span)
+        for reason in [r for r in self._disturbance_since if r not in active]:
+            del self._disturbance_since[reason]
+
+    def disturbance_summary(self) -> dict:
+        """Read-only copy of the disturbance tallies (diagnostics, session-scoped).
+
+        Per reason: ``cycles`` disturbed, ``spells`` (separate runs), start and length of the
+        last run, the longest run, and for ``implausible_jump`` the time gap and temperature
+        step of the point pair that started the last run."""
+        return {k: dict(v) for k, v in self._disturbances.items()}
 
     # -- state ----------------------------------------------------------
 

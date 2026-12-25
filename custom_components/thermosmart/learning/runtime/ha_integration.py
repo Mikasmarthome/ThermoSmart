@@ -3084,6 +3084,7 @@ class LearningShadowController:
             if zr is None:
                 return {"available": False, "reason": "zone_not_initialized", "builders": {}}
             return {"available": True, "builders": zr.pipeline.builder_lifecycle_summary(),
+                    "disturbances": zr.pipeline.disturbance_summary(),
                     "counter_scope": "session_since_restart"}
         except Exception as err:
             self._record_error("builder_lifecycle", err)

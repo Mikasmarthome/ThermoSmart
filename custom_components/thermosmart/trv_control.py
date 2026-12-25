@@ -278,7 +278,7 @@ class TRVControlMixin:
         if new_quirks:
             _LOGGER.info("ThermoSmart '%s': Quirk-Autodetect: %s", self.zone_name, new_quirks)
         if cal_map:
-            _LOGGER.info("ThermoSmart '%s': Kalibrierungs-Autodetect: %s", self.zone_name, cal_map)
+            _LOGGER.info("ThermoSmart '%s': calibration autodetect: %s", self.zone_name, cal_map)
 
         # External Temperature Input Entities (TRVZB: Raumtemp direkt ins TRV schreiben)
         ext_temp_map: dict[str, str] = {}
@@ -397,14 +397,14 @@ class TRVControlMixin:
             if entity_id not in self._trv_offline:
                 self._trv_offline.add(entity_id)
                 _LOGGER.warning(
-                    "ThermoSmart '%s': TRV %s nicht erreichbar – Steuerung ausgesetzt",
+                    "ThermoSmart '%s': TRV %s unreachable – control paused",
                     self.zone_name, entity_id,
                 )
             return None
         if entity_id in self._trv_offline:
             self._trv_offline.discard(entity_id)
             _LOGGER.info(
-                "ThermoSmart '%s': TRV %s wieder erreichbar",
+                "ThermoSmart '%s': TRV %s reachable again",
                 self.zone_name, entity_id,
             )
         return state
@@ -435,9 +435,9 @@ class TRVControlMixin:
         if entity_id not in self._dual_setpoint_warned:
             self._dual_setpoint_warned.add(entity_id)
             _LOGGER.warning(
-                "ThermoSmart '%s': %s unterstützt kein einzelnes Sollwert-Attribut "
-                "(nur TARGET_TEMPERATURE_RANGE / HEAT_COOL) – ThermoSmart kann "
-                "diesen TRV nicht direkt ansteuern und überspringt ihn.",
+                "ThermoSmart '%s': %s has no single setpoint attribute "
+                "(only TARGET_TEMPERATURE_RANGE / HEAT_COOL) – ThermoSmart cannot "
+                "control this TRV directly and skips it.",
                 self.zone_name, entity_id,
             )
         return False
@@ -497,7 +497,7 @@ class TRVControlMixin:
 
             if wanted not in hvac_modes:
                 _LOGGER.debug(
-                    "ThermoSmart '%s': %s hat keinen '%s'-Mode – Watchdog übersprungen",
+                    "ThermoSmart '%s': %s has no '%s' mode – watchdog skipped",
                     self.zone_name, entity_id, wanted,
                 )
                 continue
@@ -593,7 +593,7 @@ class TRVControlMixin:
 
             if trv_temp - room_temp > 3.0:
                 _LOGGER.debug(
-                    "ThermoSmart '%s': Kalibrierung %s übersprungen – TRV %.1f°C > Raum %.1f°C",
+                    "ThermoSmart '%s': calibration %s skipped – TRV %.1f°C > room %.1f°C",
                     self.zone_name, cal_entity, trv_temp, room_temp,
                 )
                 continue
@@ -620,7 +620,7 @@ class TRVControlMixin:
             )
             if abs(raw_offset) > _plaus_limit:
                 _LOGGER.warning(
-                    "ThermoSmart '%s': Kalibrierungs-Offset %.1f°C für %s unplausibel – übersprungen",
+                    "ThermoSmart '%s': calibration offset %.1f°C for %s implausible – skipped",
                     self.zone_name, raw_offset, cal_entity,
                 )
                 continue
@@ -672,7 +672,7 @@ class TRVControlMixin:
             if abs(clamped - current_cal) < 0.5 - 1e-9:
                 continue
             _LOGGER.info(
-                "ThermoSmart '%s': TRV-Kalibrierung %s → %.1f°C (Raum=%.1f°C, TRV=%.1f°C)",
+                "ThermoSmart '%s': TRV calibration %s → %.1f°C (room=%.1f°C, TRV=%.1f°C)",
                 self.zone_name, cal_entity, clamped, room_temp, trv_temp,
             )
             if is_dispatch_revoked(self):
@@ -747,7 +747,7 @@ class TRVControlMixin:
             for result in results:
                 if isinstance(result, Exception):
                     _LOGGER.debug(
-                        "ThermoSmart '%s': Quirk-Deaktivierung fehlgeschlagen: %s",
+                        "ThermoSmart '%s': disabling the device quirk failed: %s",
                         self.zone_name, result,
                     )
 
@@ -958,7 +958,7 @@ class TRVControlMixin:
 
         if not (5.0 <= target <= 30.0):
             _LOGGER.warning(
-                "ThermoSmart '%s': Ziel %.1f°C außerhalb Sicherheitsbereich",
+                "ThermoSmart '%s': target %.1f°C outside the safe range",
                 self.zone_name, target,
             )
             return stats
@@ -1022,7 +1022,7 @@ class TRVControlMixin:
                     stats.record_held()
                     continue
             _LOGGER.debug(
-                "ThermoSmart '%s' → %s: %.1f°C (Ziel=%.1f°C, Boost+%.1f°C)",
+                "ThermoSmart '%s' → %s: %.1f°C (target=%.1f°C, boost +%.1f°C)",
                 self.zone_name, entity_id, effective_setpoint, target, effective_setpoint - target,
             )
             # Note: _last_written_setpoints is updated below only after confirmed success.
@@ -1075,7 +1075,7 @@ class TRVControlMixin:
             for (eid, sp, _), result in zip(_sp_pending, _gather_results):
                 if isinstance(result, BaseException):
                     _LOGGER.debug(
-                        "ThermoSmart '%s': Temperatur-Setpoint fehlgeschlagen: %s",
+                        "ThermoSmart '%s': temperature setpoint failed: %s",
                         self.zone_name, result,
                     )
                     stats.record(result, entity_id=eid)
@@ -1196,7 +1196,7 @@ class TRVControlMixin:
 
             write_val = _native(target_pct)
             _LOGGER.debug(
-                "ThermoSmart '%s': Ventil %s → %d%%",
+                "ThermoSmart '%s': valve %s → %d%%",
                 self.zone_name, valve_entity, target_pct,
             )
             # A blocking, time-bounded call, so a device that rejects or never answers

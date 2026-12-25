@@ -73,7 +73,7 @@ class MaintenanceMixin:
         climate_entities = cfg.get("climate_entities", [])
 
         _LOGGER.info(
-            "ThermoSmart '%s': Ventil-Wartung gestartet – fahre auf %.0f°C",
+            "ThermoSmart '%s': valve maintenance started – moving to %.0f°C",
             self.zone_name, VALVE_MAINTENANCE_BOOST_TEMP,
         )
 
@@ -128,7 +128,7 @@ class MaintenanceMixin:
                     await asyncio.gather(*tasks, return_exceptions=True)
 
                 _LOGGER.info(
-                    "ThermoSmart '%s': Ventil-Wartung abgeschlossen → zurück auf %.1f°C",
+                    "ThermoSmart '%s': valve maintenance finished → back to %.1f°C",
                     self.zone_name, target_after,
                 )
             finally:

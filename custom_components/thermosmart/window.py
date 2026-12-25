@@ -168,8 +168,8 @@ class WindowMixin:
         # Fenster öffnen: genug konsekutive Detektionen
         if self._slope_win_consec >= WINDOW_SLOPE_MIN_POINTS and not self._slope_window_active:
             _LOGGER.info(
-                "ThermoSmart '%s': Fenster-Slope-Erkennung ausgelöst "
-                "(EMA-Slope=%.4f°C/min = %.1f°C/h, Schwelle=%.3f°C/min)",
+                "ThermoSmart '%s': window slope detection triggered "
+                "(EMA slope=%.4f°C/min = %.1f°C/h, threshold=%.3f°C/min)",
                 self.zone_name,
                 ema,
                 ema * 60.0,
@@ -180,8 +180,8 @@ class WindowMixin:
         # Fenster schließen: Slope positiv oder neutral
         if ema >= 0.0 and self._slope_window_active:
             _LOGGER.info(
-                "ThermoSmart '%s': Slope-Fenstererkennung – Fenster wieder geschlossen "
-                "(EMA-Slope=%.4f°C/min)",
+                "ThermoSmart '%s': window slope detection – window closed again "
+                "(EMA slope=%.4f°C/min)",
                 self.zone_name,
                 ema,
             )

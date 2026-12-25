@@ -46,9 +46,9 @@ class SeasonMixin:
                 self._override = None
                 self._override_schedule_period = None
             _LOGGER.warning(
-                "ThermoSmart '%s': Saisonwechsel – %s (72h-Ø %.1f°C)",
+                "ThermoSmart '%s': season change – %s (72 h mean %.1f°C)",
                 self.zone_name,
-                "SOMMER – Heizung deaktiviert" if self._is_summer else "WINTER – Heizung aktiv",
+                "SUMMER – heating disabled" if self._is_summer else "WINTER – heating active",
                 avg,
             )
 
@@ -87,6 +87,6 @@ class SeasonMixin:
                 raise result
             if isinstance(result, Exception):
                 _LOGGER.warning(
-                    "ThermoSmart '%s': Frostschutz für %s fehlgeschlagen: %s",
+                    "ThermoSmart '%s': frost protection for %s failed: %s",
                     self.zone_name, entity_id, result,
                 )

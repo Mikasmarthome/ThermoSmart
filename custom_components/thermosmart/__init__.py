@@ -69,8 +69,8 @@ def _migrate_old_summer_switch(hass: HomeAssistant) -> None:
     if old_entity_id:
         entity_reg.async_remove(old_entity_id)
         _LOGGER.info(
-            "ThermoSmart: Migration beta.23 – "
-            "Alte Summer-Switch-Entity '%s' aus der Registry entfernt",
+            "ThermoSmart: migration beta.23 – "
+            "removed old summer switch entity '%s' from the registry",
             old_entity_id,
         )
 
@@ -165,31 +165,31 @@ def _validate_sensors(hass: HomeAssistant, cfg: dict) -> None:
 
     # Einzelne Sensor-Entities
     sensor_keys = [
-        (CONF_OUTDOOR_TEMP_SENSOR,     "Außentemperatur-Sensor"),
-        (CONF_OUTDOOR_HUMIDITY_SENSOR, "Außenfeuchte-Sensor"),
-        (CONF_OUTDOOR_WIND_SENSOR,     "Wind-Sensor"),
-        (CONF_OUTDOOR_SOLAR_SENSOR,    "Solar-Sensor"),
-        (CONF_OUTDOOR_RAIN_SENSOR,     "Regen-Sensor"),
+        (CONF_OUTDOOR_TEMP_SENSOR,     "outdoor temperature sensor"),
+        (CONF_OUTDOOR_HUMIDITY_SENSOR, "outdoor humidity sensor"),
+        (CONF_OUTDOOR_WIND_SENSOR,     "wind sensor"),
+        (CONF_OUTDOOR_SOLAR_SENSOR,    "solar sensor"),
+        (CONF_OUTDOOR_RAIN_SENSOR,     "rain sensor"),
     ]
     for key, label in sensor_keys:
         entity_id = cfg.get(key)
         if entity_id and hass.states.get(entity_id) is None:
             _LOGGER.warning(
-                "ThermoSmart '%s': %s '%s' nicht gefunden – Wert wird ignoriert",
+                "ThermoSmart '%s': %s '%s' not found – value is ignored",
                 zone_name, label, entity_id,
             )
 
     # Listen-Entities (Temperatur- und Feuchte-Sensoren der Zone)
     for key, label in (
-        ("temp_sensors",     "Raumtemperatur-Sensor"),
-        ("humidity_sensors", "Raumfeuchte-Sensor"),
-        ("window_sensors",   "Fenstersensor"),
-        ("climate_entities", "Klima-Entity (TRV)"),
+        ("temp_sensors",     "room temperature sensor"),
+        ("humidity_sensors", "room humidity sensor"),
+        ("window_sensors",   "window sensor"),
+        ("climate_entities", "climate entity (TRV)"),
     ):
         for entity_id in cfg.get(key, []):
             if entity_id and hass.states.get(entity_id) is None:
                 _LOGGER.warning(
-                    "ThermoSmart '%s': %s '%s' nicht gefunden",
+                    "ThermoSmart '%s': %s '%s' not found",
                     zone_name, label, entity_id,
                 )
 
@@ -260,7 +260,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data[DOMAIN][entry.entry_id] = {"type": "system"}
         await hass.config_entries.async_forward_entry_setups(entry, SYSTEM_PLATFORMS)
 
-        _LOGGER.info("ThermoSmart System geladen (globale Schalter)")
+        _LOGGER.info("ThermoSmart system loaded (global switches)")
         return True
 
     # ── Zone-Entry: vollständiger Coordinator ───────────────────────
@@ -390,8 +390,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     _LOGGER.info(
-        "ThermoSmart Zone '%s' geladen – effektiver Adaptionsmodus wird pro Zyklus "
-        "aus den Schaltern Lernen und Aktive Steuerung abgeleitet",
+        "ThermoSmart zone '%s' loaded – the effective adaptation mode is derived each cycle "
+        "from the Learning and Active Control switches",
         cfg.get("name", entry.entry_id),
     )
     return True
@@ -475,7 +475,7 @@ async def _async_purge_learning_zone_storage(
     result = await async_purge_zone_storage(factory, entry_id)
     if result.errors:
         _LOGGER.warning(
-            "ThermoSmart: Lern-Storage-Bereinigung für Zone %s teilweise fehlgeschlagen: %s",
+            "ThermoSmart: learning storage cleanup for zone %s partly failed: %s",
             entry_id, result.errors,
         )
 
@@ -526,12 +526,12 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         )
     except Exception as err:
         _LOGGER.warning(
-            "ThermoSmart: Zone '%s' Lern-Storage-Bereinigung fehlgeschlagen: %s",
+            "ThermoSmart: zone '%s' learning storage cleanup failed: %s",
             entry.data.get("name", entry.entry_id), type(err).__name__,
         )
 
     _LOGGER.info(
-        "ThermoSmart: Zone '%s' entfernt – Lerndaten sofort bereinigt",
+        "ThermoSmart: zone '%s' removed – learning data cleaned up",
         entry.data.get("name", entry.entry_id),
     )
 

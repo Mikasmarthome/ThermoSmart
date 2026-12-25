@@ -525,9 +525,9 @@ class ThermoSmartCoordinator(
             self._supersede_handover()
         self._on_learning_effective_change(was_effective)
         _LOGGER.info(
-            "ThermoSmart '%s': Aktive Steuerung %s",
+            "ThermoSmart '%s': Active Control %s",
             self.zone_name,
-            "AN – Thermostat wird gesteuert" if active else "AUS – Beobachtungsmodus",
+            "ON – thermostat is controlled" if active else "OFF – observation only",
         )
         self.async_update_listeners()
 
@@ -775,7 +775,7 @@ class ThermoSmartCoordinator(
                     # unknown/unavailable: no transition, timers and state are kept.
 
                 _LOGGER.info(
-                    "ThermoSmart '%s': %s geändert (%s → %s) – Sofort-Update",
+                    "ThermoSmart '%s': %s changed (%s → %s) – immediate update",
                     self.zone_name, entity_id, old.state, new.state,
                 )
                 self._request_event_refresh()
@@ -820,8 +820,8 @@ class ThermoSmartCoordinator(
                             self._trv_changes_in_cycle.add(entity_id)
                             return
                         _LOGGER.info(
-                            "ThermoSmart '%s': Manuelle TRV-Änderung erkannt %s "
-                            "(%.1f°C statt %.1f°C) – Sofort-Korrektur",
+                            "ThermoSmart '%s': manual TRV change detected %s "
+                            "(%.1f°C instead of %.1f°C) – immediate correction",
                             self.zone_name, entity_id, float(new_setpoint), last_written,
                         )
                         self._request_event_refresh()
@@ -859,7 +859,7 @@ class ThermoSmartCoordinator(
             self._event_unsub.append(cancel_sensors)
 
         _LOGGER.debug(
-            "ThermoSmart '%s': Event-Listener registriert (%d Präsenz/Fenster, %d TRVs)",
+            "ThermoSmart '%s': event listeners registered (%d presence/window, %d TRVs)",
             self.zone_name, len(all_tracked), len(climate_entities),
         )
 
@@ -2586,8 +2586,8 @@ class ThermoSmartCoordinator(
                     biased_suppression = 1.0
                     effective_target = raw_target
                     _LOGGER.debug(
-                        "ThermoSmart '%s': Komfortzeit – Prognose-Unterdrückung deaktiviert "
-                        "(Ziel: %.1f°C)",
+                        "ThermoSmart '%s': comfort period – forecast reduction disabled "
+                        "(target: %.1f°C)",
                         self.zone_name, raw_target,
                     )
                 else:
@@ -2790,7 +2790,7 @@ class ThermoSmartCoordinator(
                     continue
                 if not is_plausible_temperature_c(c, context=eid):
                     _LOGGER.debug(
-                        "ThermoSmart '%s': TRV-Fallback %s unplausibler Wert verworfen: %.1f°C",
+                        "ThermoSmart '%s': TRV fallback %s implausible value discarded: %.1f°C",
                         self.zone_name, eid, c,
                     )
                     continue
@@ -2875,7 +2875,7 @@ class ThermoSmartCoordinator(
             self._sensor_noise_count[sensor_id] = count
             if count == 1:
                 _LOGGER.debug(
-                    "ThermoSmart '%s': Sensor %s unplausibler Wert verworfen: %.1f°C",
+                    "ThermoSmart '%s': sensor %s implausible value discarded: %.1f°C",
                     self.zone_name, sensor_id, raw,
                 )
             return None, None
@@ -2902,8 +2902,8 @@ class ThermoSmartCoordinator(
                 self._seed_sensor(sensor_id, raw, is_temperature)
                 self._sensor_reseeded = True
                 _LOGGER.info(
-                    "ThermoSmart '%s': Sensor %s neu initialisiert auf %.1f°C "
-                    "(bisherige Referenz %.1f°C, übereinstimmende Messungen)",
+                    "ThermoSmart '%s': sensor %s re-initialised at %.1f°C "
+                    "(previous reference %.1f°C, consistent readings)",
                     self.zone_name, sensor_id, raw, ema,
                 )
                 return raw, raw
@@ -3106,8 +3106,8 @@ class ThermoSmartCoordinator(
             if self._heating_failure_since is None:
                 self._heating_failure_since = self._clock.now_utc()
                 _LOGGER.debug(
-                    "ThermoSmart '%s': Möglicher Heizungsausfall – "
-                    "Temp fällt trotz Heizbefehl (SP=%.1f°C, Ist=%.1f°C, Slope=%s°C/min)",
+                    "ThermoSmart '%s': possible heating failure – "
+                    "temperature falls despite heating demand (SP=%.1f°C, actual=%.1f°C, slope=%s°C/min)",
                     self.zone_name, trv_setpoint, current_temp,
                     f"{slope:.4f}" if slope is not None else "n/a",
                 )
@@ -3116,8 +3116,8 @@ class ThermoSmartCoordinator(
             if elapsed_min >= HEATING_FAILURE_DELAY_MIN and not self._heating_failure_notified:
                 self._heating_failure_notified = True
                 _LOGGER.warning(
-                    "ThermoSmart '%s': HEIZUNGSAUSFALL – SP=%.1f°C, Ist=%.1f°C, "
-                    "Slope=%s°C/min, seit %.0f min. TRV oder Wärmequelle prüfen!",
+                    "ThermoSmart '%s': HEATING FAILURE – SP=%.1f°C, actual=%.1f°C, "
+                    "slope=%s°C/min, for %.0f min. Check the TRV or the heat source.",
                     self.zone_name, trv_setpoint, current_temp,
                     f"{slope:.4f}" if slope is not None else "n/a", elapsed_min,
                 )

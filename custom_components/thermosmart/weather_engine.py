@@ -217,7 +217,7 @@ class WeatherEngine:
                     pass
         elif self._weather_entity:
             _LOGGER.debug(
-                "WeatherEngine: Wetter-Entity '%s' nicht verfügbar – nur Sensordaten",
+                "WeatherEngine: weather entity '%s' unavailable – sensor data only",
                 self._weather_entity,
             )
 
@@ -257,7 +257,7 @@ class WeatherEngine:
                         data["forecast_low"] = data["forecast_high"]
         except TimeoutError:
             _LOGGER.warning(
-                "WeatherEngine: Forecast-Abruf Timeout (>10s) – nutze Legacy-Daten falls verfügbar"
+                "WeatherEngine: forecast request timed out (>10 s) – using legacy data if available"
             )
         except Exception:
             # Service nicht verfügbar oder Entity unterstützt keinen Forecast → kein Problem
@@ -285,7 +285,7 @@ class WeatherEngine:
                     data["temperature_last_updated"] = self._state_last_updated_iso(
                         self._hass.states.get(sensor_id))
                     _LOGGER.debug(
-                        "WeatherEngine: Außentemp %.1f°C von %s", value, sensor_id
+                        "WeatherEngine: outdoor temperature %.1f°C from %s", value, sensor_id
                     )
 
         return data
@@ -310,7 +310,7 @@ class WeatherEngine:
         if outdoor < WEATHER_MILD_THRESHOLD and wind > WIND_THRESHOLD_MS:
             offset += WIND_CHILL_BOOST
             _LOGGER.debug(
-                "Windkälte-Boost: wind=%.1f m/s, outdoor=%.1f°C", wind, outdoor
+                "Wind chill boost: wind=%.1f m/s, outdoor=%.1f°C", wind, outdoor
             )
 
         # Sonneneinstrahlung reduziert Heizbedarf
@@ -376,14 +376,14 @@ class WeatherEngine:
             solar_reduction = min((solar - SOLAR_GAIN_THRESHOLD_W) / 1000.0, SOLAR_GAIN_MAX_REDUCTION)
             factor = max(0.0, factor - solar_reduction)
             _LOGGER.debug(
-                "Solarunterdrückung: %.0f W/m² → −%.0f%% Heizfaktor",
+                "Solar reduction: %.0f W/m² → −%.0f%% heating factor",
                 solar, solar_reduction * 100
             )
 
         result = round(factor, 3)
         _LOGGER.debug(
-            "Prognose-Unterdrückung: forecast_high=%.1f°C, target=%.1f°C, "
-            "solar=%.0f W/m² → Heizfaktor %.0f%%",
+            "Forecast reduction: forecast_high=%.1f°C, target=%.1f°C, "
+            "solar=%.0f W/m² → heating factor %.0f%%",
             forecast_high or -99, target_temp, solar, result * 100
         )
         return result

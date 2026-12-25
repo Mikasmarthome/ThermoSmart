@@ -354,7 +354,7 @@ def estimate_coefficients(
     coef_ext = round(max(_COEF_EXT_MIN, min(_COEF_EXT_MAX, coef_int / 50.0)), 4)
 
     _LOGGER.debug(
-        "TPI Koeffizienten aus Lerndaten: "
+        "TPI coefficients from learned data: "
         "heat_rate=%.5f°C/min heat_loss=%.5f°C/min "
         "→ coef_int=%.3f coef_ext=%.4f",
         heat_rate, heat_loss_rate, coef_int, coef_ext,

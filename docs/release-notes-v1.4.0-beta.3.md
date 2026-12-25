@@ -22,9 +22,17 @@ Every statement comes from tests with simulated devices; nothing has been confir
 * **Clearer rejection reason.** A heating phase in which the room warmed up too little to measure is now counted as
   `temp_rise_too_small`. It used to be counted as `implausible_rate`, which sounded like a faulty sensor. Such phases were
   not learned from before either. Counts from earlier versions stay under the old name.
+* **Stored episodes older than 90 days are removed for every type.** The 90-day limit was applied only to the type of
+  episode that had just been added, so rarely recorded types (for example in a cellar) could stay much longer. It now
+  applies to all stored types each time an episode is added. Such old episodes were not used for learning or regulation;
+  they only appeared in the export and the diagnostics. Removed episodes cannot be restored.
+* **Why learning paused is shown.** The diagnostics now count, per reason, how often and how long a disturbance kept a
+  room from learning. For an implausible temperature jump they also show the time gap and the temperature step that
+  started it. This is display only; what is learned and when learning pauses have not changed.
+* **Log messages in English.** Messages in the Home Assistant log that were still in German are now in English.
 * **No false "recommendation only" event at startup.** The event log noted `learning_recommendation_only` for each zone at
   every start, because the Active Control switch had not been restored yet. The event is now recorded only after that.
 
 Not changed: adaptive setpoint and valve TPI, the baseline regulation, learning, preheat, presence, window handling,
-rollback and recovery, and the storage format. The known limitations of beta.1 and beta.2 still apply; in particular, a
-sensor frozen at a plausible value is not detected.
+rollback and recovery, and the storage format (apart from the removal of old episodes described above). The known
+limitations of beta.1 and beta.2 still apply; in particular, a sensor frozen at a plausible value is not detected.

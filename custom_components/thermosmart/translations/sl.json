@@ -325,5 +325,34 @@
         "name": "Opazovanja TRV"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: napaka ogrevanja – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: termostat bi moral ogrevati na **{setpoint}°C**, vendar temperatura prostora pada že **{minutes} min** (trenutno **{current}°C**, cilj **{target}°C**).\n\nPreverite termostat, radiator in vir toplote."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: preverite vir temperature"
+    },
+    "notify_source": {
+      "message": "Območje **{zone}** je bilo odstranjeno ali onemogočeno, vendar te naprave niso sporočile, da spet uporabljajo lastni temperaturni senzor: {devices}.\n\nTermostat, ki še uporablja zunanji temperaturni vhod, še naprej regulira po zadnji temperaturi, ki jo je poslal ThermoSmart. Vir temperature sami preklopite na notranji senzor. Sporočeno stanje je to, kar Home Assistant ve o napravi, in ne dokaz, kaj počne ventil."
+    },
+    "notify_handover": {
+      "message": "Aktivno krmiljenje je za **{zone}** izklopljeno, vendar vseh naprav ni bilo mogoče vrniti v običajno delovanje:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Termostat ni potrdil svoje običajne nastavljene vrednosti. Preverite njegovo ciljno temperaturo."
+    },
+    "notify_handover_valve": {
+      "message": "Ventil, ki ga neposredno krmili ThermoSmart, ohranja zadnjo odprtost. Vrnite ga na lastno krmiljenje."
+    },
+    "notify_handover_external": {
+      "message": "Termostat morda še uporablja zunanjo temperaturo prostora, ki je ThermoSmart ne posodablja več. Njegov temperaturni senzor nastavite na notranjega, razen če vrednost zagotavlja kaj drugega."
+    },
+    "notify_handover_source": {
+      "message": "Ni bilo potrjeno, da je vir temperature termostata spet notranji."
+    }
   }
 }

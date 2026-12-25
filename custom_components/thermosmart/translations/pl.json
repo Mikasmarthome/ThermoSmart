@@ -325,5 +325,34 @@
         "name": "Obserwacje TRV"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: awaria ogrzewania – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: termostat powinien grzać do **{setpoint}°C**, ale temperatura w pomieszczeniu spada od **{minutes} min** (obecnie **{current}°C**, cel **{target}°C**).\n\nSprawdź termostat, grzejnik i źródło ciepła."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: sprawdź źródło temperatury"
+    },
+    "notify_source": {
+      "message": "Strefa **{zone}** została usunięta lub wyłączona, ale te urządzenia nie zgłosiły, że ponownie używają własnego czujnika temperatury: {devices}.\n\nTermostat, który nadal używa zewnętrznego wejścia temperatury, reguluje dalej według ostatniej temperatury wysłanej przez ThermoSmart. Przełącz samodzielnie źródło temperatury na czujnik wewnętrzny. Zgłoszony stan to informacja, którą Home Assistant ma o urządzeniu, a nie dowód na to, co robi zawór."
+    },
+    "notify_handover": {
+      "message": "Aktywne sterowanie jest wyłączone dla **{zone}**, ale nie wszystkie urządzenia udało się przywrócić do normalnej pracy:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Termostat nie potwierdził swojej normalnej wartości zadanej. Sprawdź jego temperaturę docelową."
+    },
+    "notify_handover_valve": {
+      "message": "Zawór sterowany bezpośrednio przez ThermoSmart zachowuje ostatnie otwarcie. Przywróć mu własne sterowanie."
+    },
+    "notify_handover_external": {
+      "message": "Termostat może nadal używać zewnętrznej temperatury pomieszczenia, której ThermoSmart już nie aktualizuje. Ustaw jego czujnik temperatury na wewnętrzny, chyba że wartość dostarcza coś innego."
+    },
+    "notify_handover_source": {
+      "message": "Nie potwierdzono, że źródło temperatury termostatu jest ponownie wewnętrzne."
+    }
   }
 }

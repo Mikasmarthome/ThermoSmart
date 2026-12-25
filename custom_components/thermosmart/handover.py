@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -43,8 +44,11 @@ from typing import Any
 from homeassistant.core import callback
 from homeassistant.helpers import restore_state
 from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.translation import async_get_translations
 
-from .const import CONF_MANAGE_TEMP_SOURCE, CONF_WINDOW_OPEN_TEMP, TEMP_FROST_PROTECTION, WINDOW_OPEN_SETPOINT
+from .const import (
+    CONF_MANAGE_TEMP_SOURCE, CONF_WINDOW_OPEN_TEMP, DOMAIN, TEMP_FROST_PROTECTION, WINDOW_OPEN_SETPOINT,
+)
 from .device_commands import (
     DeviceCommandPending, async_device_command, is_command_running, is_dispatch_revoked,
     is_shutting_down,
@@ -144,23 +148,82 @@ async def async_hand_back_temperature_sources(
     return unconfirmed
 
 
+# English texts of the notifications, used when the translations cannot be loaded: these messages
+# ask the user to act, so they must not get lost. Same wording as "exceptions" in strings.json.
+_NOTIFICATION_TEXTS: dict[str, str] = {
+    "notify_heating_failure_title": (
+        "ThermoSmart: heating failure – {zone}"),
+    "notify_heating_failure": (
+        "**{zone}**: the thermostat should heat to **{setpoint}°C**, but the room temperature has "
+        "been falling for **{minutes} minutes** (currently **{current}°C**, target "
+        "**{target}°C**).\n\nPlease check the thermostat, the radiator and the heat source."),
+    "notify_source_title": (
+        "ThermoSmart: please check the temperature source"),
+    "notify_source": (
+        "Zone **{zone}** was removed or disabled, but these devices did not report that they use "
+        "their own temperature sensor again: {devices}.\n\nA thermostat that still uses the external "
+        "temperature input keeps regulating on the last temperature ThermoSmart sent. Please switch "
+        "its temperature source to the internal sensor yourself. A reported state is what Home "
+        "Assistant knows about the device, not proof of what the valve does."),
+    "notify_handover": (
+        "Active Control is off for **{zone}**, but not every device could be returned to normal "
+        "operation:\n\n{reasons}"),
+    "notify_handover_setpoint": (
+        "A thermostat did not confirm its normal setpoint. Check its target temperature."),
+    "notify_handover_valve": (
+        "A valve controlled directly by ThermoSmart keeps its last opening. Return it to its own "
+        "control."),
+    "notify_handover_external": (
+        "A thermostat may still use an external room temperature that ThermoSmart no longer updates. "
+        "Set its temperature sensor to internal unless something else supplies it."),
+    "notify_handover_source": (
+        "A thermostat's temperature source was not confirmed to be internal again."),
+}
+
+
+async def _async_notification_texts(hass: Any) -> dict[str, str]:
+    """The notification texts in the language of this Home Assistant instance."""
+    texts = dict(_NOTIFICATION_TEXTS)
+    try:
+        translations = await async_get_translations(hass, hass.config.language, "exceptions", {DOMAIN})
+        for key in texts:
+            translated = translations.get(f"component.{DOMAIN}.exceptions.{key}.message")
+            if translated:
+                texts[key] = translated
+    except Exception as err:                            # never lose the notification itself
+        _LOGGER.debug("ThermoSmart: notification texts not translated: %s", err)
+    return texts
+
+
+async def async_create_notification(
+    hass: Any, notification_id: str, key: str, placeholders: dict[str, str], *,
+    reasons: Iterable[str] = (), still_wanted: Callable[[], bool] = lambda: True,
+) -> None:
+    """Create a persistent notification from the translated text ``key``.
+
+    ``reasons`` are keys of further texts, listed at the placeholder ``{reasons}``.
+    ``still_wanted`` is asked after the texts are loaded, so a notification that was
+    withdrawn in the meantime does not appear.
+    """
+    texts = await _async_notification_texts(hass)
+    if not still_wanted():
+        return
+    values = {**placeholders, "reasons": "\n".join(f"- {texts[reason]}" for reason in reasons)}
+    await hass.services.async_call("persistent_notification", "create", {
+        "title": texts.get(f"{key}_title", "ThermoSmart").format(**values),
+        "message": texts[key].format(**values),
+        "notification_id": notification_id,
+    }, blocking=False)
+
+
 def notify_sources_unconfirmed(hass: Any, entry_id: str, zone_name: str, selects: list[str]) -> None:
     """Persistent notification and warning: the device may keep regulating on our last value."""
     _LOGGER.warning(
         "ThermoSmart: zone '%s' left, but %s did not report its own temperature sensor; the device may "
         "keep regulating on the last temperature ThermoSmart supplied", zone_name, ", ".join(selects))
-    hass.async_create_task(hass.services.async_call(
-        "persistent_notification", "create", {
-            "title": "ThermoSmart: please check the temperature source",
-            "message": (
-                f"Zone **{zone_name}** was removed or disabled, but these devices did not report that they "
-                f"use their own temperature sensor again: {', '.join(selects)}.\n\n"
-                "A thermostat that still uses the external temperature input keeps regulating on the last "
-                "temperature ThermoSmart sent. Please switch its temperature source to the internal sensor "
-                "yourself. A reported state is what Home Assistant knows about the device, not proof of "
-                "what the valve does."),
-            "notification_id": f"thermosmart_source_handback_{entry_id}",
-        }, blocking=False))
+    hass.async_create_task(async_create_notification(
+        hass, f"thermosmart_source_handback_{entry_id}", "notify_source",
+        {"zone": zone_name, "devices": ", ".join(selects)}))
 
 
 class HandoverMixin:
@@ -757,31 +820,26 @@ class HandoverMixin:
         )
         reasons = []
         if any(r not in _FINAL for r in h["devices"].values()):
-            reasons.append("- A thermostat did not confirm its normal setpoint. "
-                           "Check its target temperature.")
+            reasons.append("notify_handover_setpoint")
         open_aspects = set(h["unresolved"])
         if open_aspects & {VALVE_UNSUPPORTED, VALVE_FAILED, VALVE_UNCONFIRMED}:
-            reasons.append("- A valve controlled directly by ThermoSmart keeps its last opening. "
-                           "Return it to its own control.")
+            reasons.append("notify_handover_valve")
         if open_aspects & {EXTERNAL_UNSUPPORTED, EXTERNAL_UNCLEAR}:
-            reasons.append("- A thermostat may still use an external room temperature that "
-                           "ThermoSmart no longer updates. Set its temperature sensor to internal "
-                           "unless something else supplies it.")
+            reasons.append("notify_handover_external")
         if open_aspects & {SOURCE_FAILED, SOURCE_UNCONFIRMED}:
-            reasons.append("- A thermostat's temperature source was not confirmed to be internal again.")
-        self._notify_handover(
-            f"Active Control is off for **{self.zone_name}**, but not every device could be "
-            "returned to normal operation:\n\n" + "\n".join(reasons))
+            reasons.append("notify_handover_source")
+        self._notify_handover(reasons)
 
-    def _notify_handover(self, message: str | None) -> None:
+    def _notify_handover(self, reasons: list[str] | None) -> None:
         """Create (or with None: dismiss) the handover notification."""
-        if message is None and not self._handover_notified:
+        if reasons is None and not self._handover_notified:
             return
-        self._handover_notified = message is not None
+        self._handover_notified = reasons is not None
         notification_id = f"thermosmart_handover_{self.zone_id}"
-        data = {"notification_id": notification_id}
-        if message is not None:
-            data.update(title="ThermoSmart", message=message)
-        self.hass.async_create_task(self.hass.services.async_call(
-            "persistent_notification", "create" if message is not None else "dismiss",
-            data, blocking=False))
+        if reasons is None:
+            self.hass.async_create_task(self.hass.services.async_call(
+                "persistent_notification", "dismiss", {"notification_id": notification_id}, blocking=False))
+            return
+        self.hass.async_create_task(async_create_notification(
+            self.hass, notification_id, "notify_handover", {"zone": self.zone_name},
+            reasons=reasons, still_wanted=lambda: self._handover_notified))

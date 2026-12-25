@@ -135,3 +135,24 @@ class TestGermanPresenceFieldOrderAndNaming:
         keys = list(data.keys())
         assert keys.index("presence_persons") < keys.index("presence_arrival_delay")
         assert keys.index("presence_arrival_delay") < keys.index("presence_departure_delay")
+
+
+class TestNotificationTexts:
+    """Every notification is available in every language with the placeholders the code fills in."""
+
+    def test_strings_json_matches_the_built_in_english_fallback(self):
+        from custom_components.thermosmart.handover import _NOTIFICATION_TEXTS
+        assert {k: v["message"] for k, v in _strings()["exceptions"].items()} == _NOTIFICATION_TEXTS
+
+    @pytest.mark.parametrize("code", _ALL_LANGUAGES)
+    def test_complete_with_the_same_placeholders(self, code):
+        import re
+        english, texts = _strings()["exceptions"], _lang(code)["exceptions"]
+        assert set(texts) == set(english)
+        for key, entry in texts.items():
+            message = entry["message"]
+            assert sorted(re.findall(r"{(\w+)}", message)) == sorted(
+                re.findall(r"{(\w+)}", english[key]["message"])), key
+            assert message == message.strip() and not re.search(r"'{\w+}'|<|>", message), key
+            if code != "en":
+                assert message != english[key]["message"], key

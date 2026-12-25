@@ -325,5 +325,34 @@
         "name": "TRV gözlemleri"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: ısıtma arızası – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: termostatın **{setpoint}°C** değerine kadar ısıtması gerekiyor, ancak oda sıcaklığı **{minutes} dakikadır** düşüyor (şu an **{current}°C**, hedef **{target}°C**).\n\nLütfen termostatı, radyatörü ve ısı kaynağını kontrol edin."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: lütfen sıcaklık kaynağını kontrol edin"
+    },
+    "notify_source": {
+      "message": "**{zone}** bölgesi kaldırıldı veya devre dışı bırakıldı, ancak şu cihazlar yeniden kendi sıcaklık sensörlerini kullandıklarını bildirmedi: {devices}.\n\nHâlâ harici sıcaklık girişini kullanan bir termostat, ThermoSmart'ın gönderdiği son sıcaklığa göre ayarlamaya devam eder. Lütfen sıcaklık kaynağını kendiniz dahili sensöre alın. Bildirilen durum, Home Assistant'ın cihaz hakkında bildiğidir; vananın ne yaptığının kanıtı değildir."
+    },
+    "notify_handover": {
+      "message": "**{zone}** için aktif kontrol kapalı, ancak tüm cihazlar normal çalışmaya döndürülemedi:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Bir termostat normal ayar değerini onaylamadı. Hedef sıcaklığını kontrol edin."
+    },
+    "notify_handover_valve": {
+      "message": "Doğrudan ThermoSmart tarafından kontrol edilen bir vana son açıklığını koruyor. Vanayı kendi kontrolüne geri alın."
+    },
+    "notify_handover_external": {
+      "message": "Bir termostat, ThermoSmart'ın artık güncellemediği harici bir oda sıcaklığını hâlâ kullanıyor olabilir. Değeri başka bir kaynak sağlamıyorsa sıcaklık sensörünü dahili olarak ayarlayın."
+    },
+    "notify_handover_source": {
+      "message": "Bir termostatın sıcaklık kaynağının yeniden dahili olduğu onaylanmadı."
+    }
   }
 }

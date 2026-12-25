@@ -325,5 +325,34 @@
         "name": "Pozorování TRV"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: porucha topení – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: termostat má topit na **{setpoint}°C**, ale teplota v místnosti klesá už **{minutes} minut** (aktuálně **{current}°C**, cíl **{target}°C**).\n\nZkontrolujte prosím termostat, radiátor a zdroj tepla."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: zkontrolujte prosím zdroj teploty"
+    },
+    "notify_source": {
+      "message": "Zóna **{zone}** byla odebrána nebo deaktivována, ale tato zařízení neohlásila, že opět používají vlastní teplotní senzor: {devices}.\n\nTermostat, který stále používá externí teplotní vstup, dál reguluje podle poslední teploty odeslané z ThermoSmart. Přepněte prosím zdroj teploty na interní senzor sami. Hlášený stav je to, co Home Assistant o zařízení ví, ne důkaz toho, co ventil dělá."
+    },
+    "notify_handover": {
+      "message": "Aktivní řízení je pro **{zone}** vypnuté, ale ne všechna zařízení se podařilo vrátit do běžného provozu:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Termostat nepotvrdil svou běžnou nastavenou teplotu. Zkontrolujte jeho cílovou teplotu."
+    },
+    "notify_handover_valve": {
+      "message": "Ventil řízený přímo z ThermoSmart zůstává v posledním otevření. Vraťte ho k vlastnímu řízení."
+    },
+    "notify_handover_external": {
+      "message": "Termostat možná stále používá externí teplotu místnosti, kterou ThermoSmart už neaktualizuje. Nastavte jeho teplotní senzor na interní, pokud hodnotu nedodává něco jiného."
+    },
+    "notify_handover_source": {
+      "message": "Nebylo potvrzeno, že zdroj teploty termostatu je opět interní."
+    }
   }
 }

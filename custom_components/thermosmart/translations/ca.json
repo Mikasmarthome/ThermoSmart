@@ -325,5 +325,34 @@
         "name": "Observacions TRV"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: error de calefacció – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: el termòstat hauria d'escalfar fins a **{setpoint}°C**, però la temperatura de l'habitació baixa des de fa **{minutes} minuts** (ara **{current}°C**, objectiu **{target}°C**).\n\nComproveu el termòstat, el radiador i la font de calor."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: comproveu la font de temperatura"
+    },
+    "notify_source": {
+      "message": "La zona **{zone}** s'ha eliminat o desactivat, però aquests dispositius no han informat que tornin a utilitzar el seu propi sensor de temperatura: {devices}.\n\nUn termòstat que encara utilitza l'entrada de temperatura externa continua regulant amb l'última temperatura que va enviar ThermoSmart. Canvieu vosaltres mateixos la font de temperatura al sensor intern. Un estat informat és el que Home Assistant sap del dispositiu, no una prova del que fa la vàlvula."
+    },
+    "notify_handover": {
+      "message": "El control actiu està desactivat per a **{zone}**, però no tots els dispositius han pogut tornar al funcionament normal:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Un termòstat no ha confirmat la seva consigna normal. Comproveu-ne la temperatura objectiu."
+    },
+    "notify_handover_valve": {
+      "message": "Una vàlvula controlada directament per ThermoSmart manté l'última obertura. Torneu-la al seu propi control."
+    },
+    "notify_handover_external": {
+      "message": "És possible que un termòstat encara utilitzi una temperatura externa de l'habitació que ThermoSmart ja no actualitza. Configureu el sensor de temperatura com a intern, tret que el valor provingui d'una altra banda."
+    },
+    "notify_handover_source": {
+      "message": "No s'ha confirmat que la font de temperatura d'un termòstat torni a ser interna."
+    }
   }
 }

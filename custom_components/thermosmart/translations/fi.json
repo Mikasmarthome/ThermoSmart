@@ -325,5 +325,34 @@
         "name": "TRV-havainnot"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: lämmitysvika – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: termostaatin pitäisi lämmittää lämpötilaan **{setpoint}°C**, mutta huonelämpötila on laskenut **{minutes} minuuttia** (nyt **{current}°C**, tavoite **{target}°C**).\n\nTarkista termostaatti, patteri ja lämmönlähde."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: tarkista lämpötilalähde"
+    },
+    "notify_source": {
+      "message": "Vyöhyke **{zone}** poistettiin tai poistettiin käytöstä, mutta nämä laitteet eivät ilmoittaneet käyttävänsä taas omaa lämpötila-anturiaan: {devices}.\n\nTermostaatti, joka käyttää edelleen ulkoista lämpötilatuloa, jatkaa säätöä ThermoSmartin viimeksi lähettämän lämpötilan mukaan. Vaihda lämpötilalähde itse sisäiseen anturiin. Ilmoitettu tila on se, mitä Home Assistant tietää laitteesta, ei todiste siitä, mitä venttiili tekee."
+    },
+    "notify_handover": {
+      "message": "Aktiivinen ohjaus on pois päältä vyöhykkeellä **{zone}**, mutta kaikkia laitteita ei voitu palauttaa normaaliin toimintaan:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Termostaatti ei vahvistanut normaalia asetusarvoaan. Tarkista sen tavoitelämpötila."
+    },
+    "notify_handover_valve": {
+      "message": "ThermoSmartin suoraan ohjaama venttiili pysyy viimeisimmässä avautumassaan. Palauta se omaan ohjaukseensa."
+    },
+    "notify_handover_external": {
+      "message": "Termostaatti saattaa edelleen käyttää ulkoista huonelämpötilaa, jota ThermoSmart ei enää päivitä. Aseta sen lämpötila-anturiksi sisäinen, ellei arvo tule muualta."
+    },
+    "notify_handover_source": {
+      "message": "Ei saatu vahvistusta, että termostaatin lämpötilalähde on taas sisäinen."
+    }
   }
 }

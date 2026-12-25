@@ -325,5 +325,34 @@
         "name": "TRV 观测值"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart：供暖故障 – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**：温控器应加热到 **{setpoint}°C**，但室温已持续下降 **{minutes} 分钟**（当前 **{current}°C**，目标 **{target}°C**）。\n\n请检查温控器、散热器和热源。"
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart：请检查温度来源"
+    },
+    "notify_source": {
+      "message": "区域 **{zone}** 已被移除或停用，但以下设备未报告已重新使用自身的温度传感器：{devices}。\n\n仍在使用外部温度输入的温控器会继续按 ThermoSmart 最后发送的温度进行调节。请自行将其温度来源切换为内部传感器。报告的状态只是 Home Assistant 所了解的设备信息，并不能证明阀门的实际动作。"
+    },
+    "notify_handover": {
+      "message": "**{zone}** 的主动控制已关闭，但并非所有设备都能恢复正常运行：\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "某个温控器未确认其正常设定值。请检查其目标温度。"
+    },
+    "notify_handover_valve": {
+      "message": "由 ThermoSmart 直接控制的阀门保持最后的开度。请将其恢复为自身控制。"
+    },
+    "notify_handover_external": {
+      "message": "某个温控器可能仍在使用 ThermoSmart 不再更新的外部室温。除非该值由其他来源提供，否则请将其温度传感器设为内部。"
+    },
+    "notify_handover_source": {
+      "message": "未能确认某个温控器的温度来源已恢复为内部。"
+    }
   }
 }

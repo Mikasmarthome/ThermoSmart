@@ -325,5 +325,34 @@
         "name": "Observații TRV"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: defecțiune încălzire – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: termostatul ar trebui să încălzească la **{setpoint}°C**, dar temperatura camerei scade de **{minutes} minute** (acum **{current}°C**, țintă **{target}°C**).\n\nVerificați termostatul, radiatorul și sursa de căldură."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: verificați sursa de temperatură"
+    },
+    "notify_source": {
+      "message": "Zona **{zone}** a fost eliminată sau dezactivată, dar aceste dispozitive nu au raportat că își folosesc din nou propriul senzor de temperatură: {devices}.\n\nUn termostat care folosește încă intrarea externă de temperatură continuă să regleze după ultima temperatură trimisă de ThermoSmart. Comutați manual sursa de temperatură pe senzorul intern. O stare raportată este ceea ce știe Home Assistant despre dispozitiv, nu o dovadă a ceea ce face ventilul."
+    },
+    "notify_handover": {
+      "message": "Controlul activ este oprit pentru **{zone}**, dar nu toate dispozitivele au putut fi readuse la funcționarea normală:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Un termostat nu și-a confirmat valoarea setată normală. Verificați temperatura țintă."
+    },
+    "notify_handover_valve": {
+      "message": "Un ventil controlat direct de ThermoSmart își păstrează ultima deschidere. Readuceți-l la propriul control."
+    },
+    "notify_handover_external": {
+      "message": "Este posibil ca un termostat să folosească încă o temperatură externă a camerei pe care ThermoSmart nu o mai actualizează. Setați senzorul de temperatură pe intern, dacă valoarea nu este furnizată de altceva."
+    },
+    "notify_handover_source": {
+      "message": "Nu s-a confirmat că sursa de temperatură a unui termostat este din nou internă."
+    }
   }
 }

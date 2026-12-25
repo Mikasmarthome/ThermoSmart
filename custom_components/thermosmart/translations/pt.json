@@ -325,5 +325,34 @@
         "name": "Observações TRV"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: falha de aquecimento – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: o termóstato deveria aquecer até **{setpoint}°C**, mas a temperatura da divisão está a descer há **{minutes} minutos** (atual **{current}°C**, objetivo **{target}°C**).\n\nVerifique o termóstato, o radiador e a fonte de calor."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: verifique a fonte de temperatura"
+    },
+    "notify_source": {
+      "message": "A zona **{zone}** foi removida ou desativada, mas estes dispositivos não comunicaram que voltaram a usar o próprio sensor de temperatura: {devices}.\n\nUm termóstato que ainda usa a entrada de temperatura externa continua a regular pela última temperatura enviada pelo ThermoSmart. Mude a fonte de temperatura para o sensor interno. Um estado comunicado é o que o Home Assistant sabe sobre o dispositivo, não uma prova do que a válvula faz."
+    },
+    "notify_handover": {
+      "message": "O controlo ativo está desligado para **{zone}**, mas nem todos os dispositivos puderam regressar ao funcionamento normal:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Um termóstato não confirmou o seu valor normal de regulação. Verifique a temperatura objetivo."
+    },
+    "notify_handover_valve": {
+      "message": "Uma válvula controlada diretamente pelo ThermoSmart mantém a última abertura. Devolva-a ao seu próprio controlo."
+    },
+    "notify_handover_external": {
+      "message": "Um termóstato pode ainda estar a usar uma temperatura ambiente externa que o ThermoSmart já não atualiza. Defina o sensor de temperatura como interno, a menos que o valor venha de outra origem."
+    },
+    "notify_handover_source": {
+      "message": "Não foi confirmado que a fonte de temperatura de um termóstato voltou a ser interna."
+    }
   }
 }

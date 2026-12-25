@@ -325,5 +325,34 @@
         "name": "TRV-observaties"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: verwarmingsstoring – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: de thermostaat moet verwarmen tot **{setpoint}°C**, maar de kamertemperatuur daalt al **{minutes} minuten** (nu **{current}°C**, doel **{target}°C**).\n\nControleer de thermostaat, de radiator en de warmtebron."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: controleer de temperatuurbron"
+    },
+    "notify_source": {
+      "message": "Zone **{zone}** is verwijderd of uitgeschakeld, maar deze apparaten hebben niet gemeld dat ze hun eigen temperatuursensor weer gebruiken: {devices}.\n\nEen thermostaat die nog de externe temperatuuringang gebruikt, blijft regelen op de laatste temperatuur die ThermoSmart heeft gestuurd. Zet de temperatuurbron zelf op de interne sensor. Een gemelde status is wat Home Assistant over het apparaat weet, geen bewijs van wat de klep doet."
+    },
+    "notify_handover": {
+      "message": "Actieve bediening is uitgeschakeld voor **{zone}**, maar niet elk apparaat kon worden teruggezet naar normaal bedrijf:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Een thermostaat heeft zijn normale instelwaarde niet bevestigd. Controleer de doeltemperatuur."
+    },
+    "notify_handover_valve": {
+      "message": "Een klep die rechtstreeks door ThermoSmart wordt aangestuurd, houdt zijn laatste opening. Zet de klep terug op eigen regeling."
+    },
+    "notify_handover_external": {
+      "message": "Een thermostaat gebruikt mogelijk nog een externe kamertemperatuur die ThermoSmart niet meer bijwerkt. Zet de temperatuursensor op intern, tenzij iets anders de waarde levert."
+    },
+    "notify_handover_source": {
+      "message": "Er is niet bevestigd dat de temperatuurbron van een thermostaat weer intern is."
+    }
   }
 }

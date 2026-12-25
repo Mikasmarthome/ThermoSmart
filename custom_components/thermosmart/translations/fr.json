@@ -325,5 +325,34 @@
         "name": "Observations TRV"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart : défaillance du chauffage – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}** : le thermostat doit chauffer à **{setpoint}°C**, mais la température de la pièce baisse depuis **{minutes} minutes** (actuellement **{current}°C**, cible **{target}°C**).\n\nVeuillez vérifier le thermostat, le radiateur et la source de chaleur."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart : veuillez vérifier la source de température"
+    },
+    "notify_source": {
+      "message": "La zone **{zone}** a été supprimée ou désactivée, mais ces appareils n'ont pas signalé qu'ils utilisent de nouveau leur propre capteur de température : {devices}.\n\nUn thermostat qui utilise encore l'entrée de température externe continue de réguler sur la dernière température envoyée par ThermoSmart. Veuillez basculer vous-même sa source de température sur le capteur interne. Un état signalé est ce que Home Assistant sait de l'appareil, pas une preuve de ce que fait la vanne."
+    },
+    "notify_handover": {
+      "message": "Le contrôle actif est désactivé pour **{zone}**, mais tous les appareils n'ont pas pu revenir au fonctionnement normal :\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Un thermostat n'a pas confirmé sa consigne normale. Vérifiez sa température cible."
+    },
+    "notify_handover_valve": {
+      "message": "Une vanne commandée directement par ThermoSmart conserve sa dernière ouverture. Rendez-la à sa propre régulation."
+    },
+    "notify_handover_external": {
+      "message": "Un thermostat utilise peut-être encore une température de pièce externe que ThermoSmart ne met plus à jour. Réglez son capteur de température sur interne, sauf si la valeur est fournie par autre chose."
+    },
+    "notify_handover_source": {
+      "message": "Il n'a pas été confirmé que la source de température d'un thermostat est de nouveau interne."
+    }
   }
 }

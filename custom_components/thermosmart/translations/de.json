@@ -325,5 +325,34 @@
         "name": "TRV Beobachtungen"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: Heizungsausfall – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: Das Thermostat soll auf **{setpoint}°C** heizen, aber die Raumtemperatur fällt seit **{minutes} Minuten** (aktuell **{current}°C**, Ziel **{target}°C**).\n\nBitte Thermostat, Heizkörper und Wärmequelle prüfen."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: Bitte die Temperaturquelle prüfen"
+    },
+    "notify_source": {
+      "message": "Die Zone **{zone}** wurde entfernt oder deaktiviert, aber diese Geräte haben nicht gemeldet, dass sie wieder ihren eigenen Temperatursensor verwenden: {devices}.\n\nEin Thermostat, das noch den externen Temperatureingang verwendet, regelt weiter mit der letzten Temperatur, die ThermoSmart gesendet hat. Bitte die Temperaturquelle selbst auf den internen Sensor umstellen. Ein gemeldeter Zustand ist das, was Home Assistant über das Gerät weiß, kein Beweis dafür, was das Ventil tut."
+    },
+    "notify_handover": {
+      "message": "Die aktive Steuerung ist für **{zone}** ausgeschaltet, aber nicht jedes Gerät konnte in den Normalbetrieb zurückgegeben werden:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Ein Thermostat hat seinen normalen Sollwert nicht bestätigt. Bitte die Zieltemperatur prüfen."
+    },
+    "notify_handover_valve": {
+      "message": "Ein direkt von ThermoSmart gesteuertes Ventil behält seine letzte Öffnung. Bitte auf die eigene Regelung zurückstellen."
+    },
+    "notify_handover_external": {
+      "message": "Ein Thermostat verwendet möglicherweise noch eine externe Raumtemperatur, die ThermoSmart nicht mehr aktualisiert. Bitte den Temperatursensor auf intern stellen, sofern der Wert nicht von anderer Stelle kommt."
+    },
+    "notify_handover_source": {
+      "message": "Bei einem Thermostat wurde nicht bestätigt, dass die Temperaturquelle wieder intern ist."
+    }
   }
 }

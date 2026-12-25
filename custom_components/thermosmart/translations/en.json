@@ -325,5 +325,34 @@
         "name": "TRV observations"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: heating failure – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: the thermostat should heat to **{setpoint}°C**, but the room temperature has been falling for **{minutes} minutes** (currently **{current}°C**, target **{target}°C**).\n\nPlease check the thermostat, the radiator and the heat source."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: please check the temperature source"
+    },
+    "notify_source": {
+      "message": "Zone **{zone}** was removed or disabled, but these devices did not report that they use their own temperature sensor again: {devices}.\n\nA thermostat that still uses the external temperature input keeps regulating on the last temperature ThermoSmart sent. Please switch its temperature source to the internal sensor yourself. A reported state is what Home Assistant knows about the device, not proof of what the valve does."
+    },
+    "notify_handover": {
+      "message": "Active Control is off for **{zone}**, but not every device could be returned to normal operation:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "A thermostat did not confirm its normal setpoint. Check its target temperature."
+    },
+    "notify_handover_valve": {
+      "message": "A valve controlled directly by ThermoSmart keeps its last opening. Return it to its own control."
+    },
+    "notify_handover_external": {
+      "message": "A thermostat may still use an external room temperature that ThermoSmart no longer updates. Set its temperature sensor to internal unless something else supplies it."
+    },
+    "notify_handover_source": {
+      "message": "A thermostat's temperature source was not confirmed to be internal again."
+    }
   }
 }

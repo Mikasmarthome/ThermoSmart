@@ -325,5 +325,34 @@
         "name": "TRV-megfigyelések"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: fűtési hiba – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: a termosztátnak **{setpoint}°C**-ra kellene fűtenie, de a szobahőmérséklet **{minutes} perce** csökken (jelenleg **{current}°C**, cél **{target}°C**).\n\nEllenőrizze a termosztátot, a radiátort és a hőforrást."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: ellenőrizze a hőmérsékletforrást"
+    },
+    "notify_source": {
+      "message": "A(z) **{zone}** zónát eltávolították vagy letiltották, de ezek az eszközök nem jelezték, hogy ismét a saját hőmérséklet-érzékelőjüket használják: {devices}.\n\nAz a termosztát, amely még a külső hőmérsékletbemenetet használja, továbbra is a ThermoSmart által utoljára küldött hőmérséklet alapján szabályoz. Állítsa át saját maga a hőmérsékletforrást a belső érzékelőre. A jelentett állapot az, amit a Home Assistant az eszközről tud, nem bizonyíték arra, hogy mit csinál a szelep."
+    },
+    "notify_handover": {
+      "message": "Az aktív vezérlés ki van kapcsolva a(z) **{zone}** zónában, de nem minden eszközt sikerült visszaállítani normál működésre:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Egy termosztát nem erősítette meg a normál beállított értékét. Ellenőrizze a célhőmérsékletét."
+    },
+    "notify_handover_valve": {
+      "message": "Egy közvetlenül a ThermoSmart által vezérelt szelep megtartja az utolsó nyitását. Állítsa vissza a saját vezérlésére."
+    },
+    "notify_handover_external": {
+      "message": "Lehet, hogy egy termosztát még olyan külső szobahőmérsékletet használ, amelyet a ThermoSmart már nem frissít. Állítsa a hőmérséklet-érzékelőjét belsőre, hacsak az értéket nem más szolgáltatja."
+    },
+    "notify_handover_source": {
+      "message": "Nem igazolódott, hogy egy termosztát hőmérsékletforrása ismét belső."
+    }
   }
 }

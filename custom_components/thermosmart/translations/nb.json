@@ -325,5 +325,34 @@
         "name": "TRV-observasjoner"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: varmefeil – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: termostaten skal varme til **{setpoint}°C**, men romtemperaturen har falt i **{minutes} minutter** (nå **{current}°C**, mål **{target}°C**).\n\nKontroller termostaten, radiatoren og varmekilden."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: kontroller temperaturkilden"
+    },
+    "notify_source": {
+      "message": "Sonen **{zone}** ble fjernet eller deaktivert, men disse enhetene har ikke meldt at de bruker sin egen temperatursensor igjen: {devices}.\n\nEn termostat som fortsatt bruker den eksterne temperaturinngangen, fortsetter å regulere etter den siste temperaturen ThermoSmart sendte. Bytt temperaturkilden til den interne sensoren selv. En rapportert tilstand er det Home Assistant vet om enheten, ikke et bevis på hva ventilen gjør."
+    },
+    "notify_handover": {
+      "message": "Aktiv styring er slått av for **{zone}**, men ikke alle enheter kunne settes tilbake til normal drift:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "En termostat bekreftet ikke sitt normale settpunkt. Kontroller måltemperaturen."
+    },
+    "notify_handover_valve": {
+      "message": "En ventil som styres direkte av ThermoSmart, beholder sin siste åpning. Sett den tilbake til egen styring."
+    },
+    "notify_handover_external": {
+      "message": "En termostat bruker kanskje fortsatt en ekstern romtemperatur som ThermoSmart ikke lenger oppdaterer. Sett temperatursensoren til intern, med mindre verdien kommer fra noe annet."
+    },
+    "notify_handover_source": {
+      "message": "Det ble ikke bekreftet at temperaturkilden til en termostat er intern igjen."
+    }
   }
 }

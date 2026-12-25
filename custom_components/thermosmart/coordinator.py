@@ -18,7 +18,7 @@ from homeassistant.util import dt as dt_util
 
 from .activity import build_heating_activity
 from .learning_view import LearningStatusMixin
-from .handover import HandoverMixin
+from .handover import HandoverMixin, async_create_notification
 from .sensor_outage import SensorOutageMixin
 from .temperature_source import read_source
 from .temperature_units import (
@@ -3122,19 +3122,15 @@ class ThermoSmartCoordinator(
                     f"{slope:.4f}" if slope is not None else "n/a", elapsed_min,
                 )
                 self.hass.async_create_task(
-                    self.hass.services.async_call(
-                        "persistent_notification", "create",
+                    async_create_notification(
+                        self.hass, f"thermosmart_heating_failure_{self.zone_id}",
+                        "notify_heating_failure",
                         {
-                            "title": f"ThermoSmart: Heizungsausfall – {self.zone_name}",
-                            "message": (
-                                f"**{self.zone_name}**: TRV soll auf **{trv_setpoint:.1f}°C** heizen, "
-                                f"aber die Raumtemperatur fällt seit **{elapsed_min:.0f} Minuten** "
-                                f"(aktuell **{current_temp:.1f}°C**, Ziel **{target:.1f}°C**).\n\n"
-                                f"Bitte TRV, Heizkörper und Wärmequelle prüfen."
-                            ),
-                            "notification_id": f"thermosmart_heating_failure_{self.zone_id}",
+                            "zone": self.zone_name, "setpoint": f"{trv_setpoint:.1f}",
+                            "minutes": f"{elapsed_min:.0f}", "current": f"{current_temp:.1f}",
+                            "target": f"{target:.1f}",
                         },
-                        blocking=False,
+                        still_wanted=lambda: self._heating_failure_notified,
                     )
                 )
         else:

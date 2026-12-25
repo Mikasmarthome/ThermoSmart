@@ -325,5 +325,34 @@
         "name": "Osservazioni TRV"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: guasto riscaldamento – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: il termostato dovrebbe riscaldare a **{setpoint}°C**, ma la temperatura della stanza scende da **{minutes} minuti** (attuale **{current}°C**, obiettivo **{target}°C**).\n\nControllare il termostato, il radiatore e la fonte di calore."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: controllare la sorgente di temperatura"
+    },
+    "notify_source": {
+      "message": "La zona **{zone}** è stata rimossa o disattivata, ma questi dispositivi non hanno segnalato di usare di nuovo il proprio sensore di temperatura: {devices}.\n\nUn termostato che usa ancora l'ingresso di temperatura esterno continua a regolare in base all'ultima temperatura inviata da ThermoSmart. Impostare manualmente la sorgente di temperatura sul sensore interno. Uno stato segnalato è ciò che Home Assistant sa del dispositivo, non una prova di ciò che fa la valvola."
+    },
+    "notify_handover": {
+      "message": "Il controllo attivo è disattivato per **{zone}**, ma non è stato possibile riportare tutti i dispositivi al funzionamento normale:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Un termostato non ha confermato il suo setpoint normale. Controllare la temperatura obiettivo."
+    },
+    "notify_handover_valve": {
+      "message": "Una valvola controllata direttamente da ThermoSmart mantiene l'ultima apertura. Riportarla alla propria regolazione."
+    },
+    "notify_handover_external": {
+      "message": "Un termostato potrebbe usare ancora una temperatura ambiente esterna che ThermoSmart non aggiorna più. Impostare il sensore di temperatura su interno, a meno che il valore non sia fornito da altro."
+    },
+    "notify_handover_source": {
+      "message": "Non è stato confermato che la sorgente di temperatura di un termostato sia di nuovo interna."
+    }
   }
 }

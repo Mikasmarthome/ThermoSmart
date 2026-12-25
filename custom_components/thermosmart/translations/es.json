@@ -325,5 +325,34 @@
         "name": "Observaciones TRV"
       }
     }
+  },
+  "exceptions": {
+    "notify_heating_failure_title": {
+      "message": "ThermoSmart: fallo de calefacción – {zone}"
+    },
+    "notify_heating_failure": {
+      "message": "**{zone}**: el termostato debería calentar hasta **{setpoint}°C**, pero la temperatura de la habitación lleva **{minutes} minutos** bajando (ahora **{current}°C**, objetivo **{target}°C**).\n\nCompruebe el termostato, el radiador y la fuente de calor."
+    },
+    "notify_source_title": {
+      "message": "ThermoSmart: compruebe la fuente de temperatura"
+    },
+    "notify_source": {
+      "message": "La zona **{zone}** se ha eliminado o desactivado, pero estos dispositivos no han informado de que vuelvan a usar su propio sensor de temperatura: {devices}.\n\nUn termostato que aún usa la entrada de temperatura externa sigue regulando con la última temperatura que envió ThermoSmart. Cambie usted mismo la fuente de temperatura al sensor interno. Un estado notificado es lo que Home Assistant sabe del dispositivo, no una prueba de lo que hace la válvula."
+    },
+    "notify_handover": {
+      "message": "El control activo está desactivado para **{zone}**, pero no todos los dispositivos han podido volver al funcionamiento normal:\n\n{reasons}"
+    },
+    "notify_handover_setpoint": {
+      "message": "Un termostato no ha confirmado su consigna normal. Compruebe su temperatura objetivo."
+    },
+    "notify_handover_valve": {
+      "message": "Una válvula controlada directamente por ThermoSmart mantiene su última apertura. Devuélvala a su propio control."
+    },
+    "notify_handover_external": {
+      "message": "Es posible que un termostato siga usando una temperatura externa de la habitación que ThermoSmart ya no actualiza. Ajuste su sensor de temperatura a interno, salvo que otra fuente proporcione el valor."
+    },
+    "notify_handover_source": {
+      "message": "No se ha confirmado que la fuente de temperatura de un termostato vuelva a ser interna."
+    }
   }
 }

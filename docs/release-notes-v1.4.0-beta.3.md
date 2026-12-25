@@ -13,7 +13,8 @@ Every statement comes from tests with simulated devices; nothing has been confir
   report the old setpoint after a command; ThermoSmart then runs an extra cycle within seconds. If the smoothed room
   temperature moved by just 0.1 °C between the two, it was treated as an implausible jump, and the room did not learn until
   that reading had left the history. The check now rates readings less than a minute apart as if they were one minute
-  apart. Jumps of more than 0.5 °C within a minute still pause learning. Affected rooms collect more heating, afterheat and
+  apart. A single jump of more than 0.5 °C between two readings less than a minute apart still pauses
+  learning; a rise spread over several quick cycles may not be detected. Affected rooms collect more heating, afterheat and
   outcome data than before, so learned values, the preheat time and the regulation based on them can change sooner.
 * **Notifications in your language.** The notification about a heating failure was always in German; those about an
   incomplete hand-over after switching Active Control off, and about the temperature source of a removed zone, were
@@ -32,7 +33,9 @@ Every statement comes from tests with simulated devices; nothing has been confir
 * **Stored episodes older than 90 days are removed for every type.** The 90-day limit was applied only to the type of
   episode that had just been added, so rarely recorded types (for example in a cellar) could stay much longer. It now
   applies to all stored types each time an episode is added. Such old episodes were not used for learning or regulation;
-  they only appeared in the export and the diagnostics. Removed episodes cannot be restored.
+  they only appeared in the export and the diagnostics. Episodes are removed from the storage file in use. If
+  an older storage file from before the renaming (`thermosmart_le2__…`) exists, its copy stays until the zone is removed;
+  it is read again only if the current file is missing. Apart from such a copy, removed episodes cannot be restored.
 * **Why learning paused is shown.** The diagnostics now count, per reason, how often and how long a disturbance kept a
   room from learning. For an implausible temperature jump they also show the time gap and the temperature step that
   started it. This is display only.

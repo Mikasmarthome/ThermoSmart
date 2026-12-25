@@ -1,0 +1,30 @@
+# ThermoSmart v1.4.0-beta.3 — release notes
+
+**Pre-release (beta).** Baseline: v1.4.0-beta.2. This release makes notifications readable in your language and the
+diagnostics more honest. Regulation and learning are unchanged. Entity IDs, unique IDs, configuration, stored learning
+state and the adaptive baseline of a running beta.2 installation are preserved. Minimum Home Assistant version: 2024.12.0.
+
+Every statement comes from tests with simulated devices; nothing has been confirmed on real hardware.
+
+## What changed since beta.2
+
+* **Notifications in your language.** The notification about a heating failure was always in German; those about an
+  incomplete hand-over after switching Active Control off, and about the temperature source of a removed zone, were
+  always in English. All three now follow the language of your Home Assistant instance (24 languages). If the
+  translations cannot be loaded, the English text appears. When a notification appears has not changed.
+* **"Reached" results that ended too warm are shown separately.** A heating result counts as reached once the room is at
+  the target, even if it ends well above it. The diagnostics, and the attributes of the *Outcome Score* sensor, now also
+  show how many reached results ended more than 0.5 °C above the target, and how many of those rooms were already that
+  warm at the start (for example a cellar with a low target). This is display only: the score, the success count and what
+  is learned from them are the same as before. Results already stored are included.
+* **Preheat comparisons are marked as not evaluated.** ThermoSmart collects them but does not yet compare them with the
+  real result. The diagnostics now say so instead of showing only a growing number of open comparisons.
+* **Clearer rejection reason.** A heating phase in which the room warmed up too little to measure is now counted as
+  `temp_rise_too_small`. It used to be counted as `implausible_rate`, which sounded like a faulty sensor. Such phases were
+  not learned from before either. Counts from earlier versions stay under the old name.
+* **No false "recommendation only" event at startup.** The event log noted `learning_recommendation_only` for each zone at
+  every start, because the Active Control switch had not been restored yet. The event is now recorded only after that.
+
+Not changed: adaptive setpoint and valve TPI, the baseline regulation, learning, preheat, presence, window handling,
+rollback and recovery, and the storage format. The known limitations of beta.1 and beta.2 still apply; in particular, a
+sensor frozen at a plausible value is not detected.

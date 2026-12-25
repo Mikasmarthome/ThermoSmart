@@ -415,13 +415,16 @@ class RuntimePipeline:
         return {k: dict(v) for k, v in self._builder_lifecycle.items()}
 
     def _steepest_pair(self) -> Optional[tuple[float, float]]:
-        """(seconds, °C) of the consecutive usable point pair with the largest rate."""
+        """(seconds, °C) of the consecutive usable point pair with the largest rate, rated like
+        the plausibility check (same minimum interval)."""
+        from ..features import FeatureParameters
+        min_ms = FeatureParameters().plausibility_min_interval_s * 1000.0
         pts = [(p.offset_ms, p.value) for p in self._trajectory().points if p.value is not None]
         best = None
         for (o1, v1), (o2, v2) in zip(pts, pts[1:]):
             if o2 <= o1:
                 continue
-            rate = abs(v2 - v1) / (o2 - o1)
+            rate = abs(v2 - v1) / max(o2 - o1, min_ms)
             if best is None or rate > best[0]:
                 best = (rate, (o2 - o1) / 1000.0, v2 - v1)
         return None if best is None else (round(best[1], 1), round(best[2], 2))

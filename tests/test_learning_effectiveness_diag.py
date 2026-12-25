@@ -417,7 +417,7 @@ class TestDisturbanceTallies:
             schedule_comfort_temperature_c=None, outdoor_temp=Measurement(5.0, DataQuality.OK),
             valve_opening=None, hvac_action=None, forecast_high=None, fast_indoor_temp=None)
 
-    def test_a_rounding_step_between_two_close_cycles_is_recorded_with_its_pair(self):
+    def test_a_real_jump_between_two_close_cycles_is_recorded_with_its_pair(self):
         from custom_components.thermosmart.learning.runtime.pipeline import RuntimePipeline
         pipe = RuntimePipeline("z")
         times = [self._T0 + timedelta(minutes=5 * i) for i in range(4)]
@@ -425,14 +425,30 @@ class TestDisturbanceTallies:
             pipe.process(self._snap(ts, 20.0))
         assert pipe.disturbance_summary() == {}
         extra = times[-1] + timedelta(seconds=10)
-        pipe.process(self._snap(extra, 20.1))          # 0.1 °C in 10 s = 0.6 °C/min
+        pipe.process(self._snap(extra, 20.6))          # more than 0.5 °C within a minute
         for i in range(1, 4):
-            pipe.process(self._snap(extra + timedelta(minutes=5 * i), 20.1))
+            pipe.process(self._snap(extra + timedelta(minutes=5 * i), 20.6))
         jump = pipe.disturbance_summary()["implausible_jump"]
         assert jump["spells"] == 1 and jump["cycles"] == 4
-        assert jump["trigger_gap_s"] == 10.0 and jump["trigger_step_c"] == 0.1
+        assert jump["trigger_gap_s"] == 10.0 and jump["trigger_step_c"] == 0.6
         assert jump["last_spell_start"] == extra.isoformat()
         assert jump["longest_spell_s"] == jump["last_spell_s"] == 900.0
+
+    @pytest.mark.parametrize("gap_s", [0.3, 2, 10])
+    @pytest.mark.parametrize("step", [0.1, -0.1])
+    def test_a_rounding_step_between_two_close_cycles_does_not_pause_learning(self, gap_s, step):
+        """An extra cycle right after a regular one used to block learning for about 10 hours."""
+        from custom_components.thermosmart.learning.runtime.pipeline import RuntimePipeline
+        pipe = RuntimePipeline("z")
+        for i in range(2):
+            pipe.process(self._snap(self._T0 + timedelta(minutes=5 * i), 20.0))
+        extra = self._T0 + timedelta(minutes=5, seconds=gap_s)
+        results = [pipe.process(self._snap(extra, 20.0 + step))]
+        for i in range(1, 4):
+            results.append(pipe.process(self._snap(extra + timedelta(minutes=5 * i), 20.0 + step)))
+        assert not any(r.disturbed for r in results)
+        assert pipe.disturbance_summary() == {}
+        assert pipe.builder_lifecycle_summary()["outcome"]["completed"] == 1
 
     async def test_tallies_are_reported_with_the_builder_lifecycle(self):
         _, shadow = await _setup()

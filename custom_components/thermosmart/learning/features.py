@@ -148,6 +148,9 @@ class FeatureParameters:
     min_slope_points: int = 2
     max_gap_ms: int = 20 * 60 * 1000          # gaps larger than this are not bridged
     plausibility_max_rate_per_min: float = 0.5  # |dT/dt| above this is implausible
+    # Points closer together than this are rated as if they were this far apart: two cycles
+    # seconds apart turn one 0.1 C rounding step into a rate no room can have.
+    plausibility_min_interval_s: float = 60.0
     smoothing_window: int = 3
     comfort_tolerance_default: float = 0.5
     oscillation_noise: float = 0.1             # min swing counted as a reversal
@@ -456,13 +459,14 @@ class FeatureExtractor:
         # consecutive slopes (per minute) for robustness + plausibility
         slopes: list[float] = []
         max_abs_rate = 0.0
+        min_dt_min = params.plausibility_min_interval_s / 60.0
         for i in range(view.usable_count - 1):
             dt_min = (offsets[i + 1] - offsets[i]) / 60000.0
             if dt_min <= 0:
                 continue
-            rate = (values[i + 1] - values[i]) / dt_min
-            slopes.append(rate)
-            max_abs_rate = max(max_abs_rate, abs(rate))
+            step = values[i + 1] - values[i]
+            slopes.append(step / dt_min)
+            max_abs_rate = max(max_abs_rate, abs(step) / max(dt_min, min_dt_min))
 
         plausible = max_abs_rate <= params.plausibility_max_rate_per_min
         out[FeatureName.TRAJ_PLAUSIBILITY] = (

@@ -1,13 +1,20 @@
 # ThermoSmart v1.4.0-beta.3 — release notes
 
-**Pre-release (beta).** Baseline: v1.4.0-beta.2. This release makes notifications readable in your language and the
-diagnostics more honest. Regulation and learning are unchanged. Entity IDs, unique IDs, configuration, stored learning
-state and the adaptive baseline of a running beta.2 installation are preserved. Minimum Home Assistant version: 2024.12.0.
+**Pre-release (beta).** Baseline: v1.4.0-beta.2. This release fixes long pauses in learning, makes notifications
+readable in your language and the diagnostics more honest. The regulation itself is unchanged. Entity IDs, unique IDs,
+configuration, stored learning state and the adaptive baseline of a running beta.2 installation are preserved. Minimum
+Home Assistant version: 2024.12.0.
 
 Every statement comes from tests with simulated devices; nothing has been confirmed on real hardware.
 
 ## What changed since beta.2
 
+* **Learning no longer pauses for about 10 hours after two control cycles in quick succession.** Some thermostats briefly
+  report the old setpoint after a command; ThermoSmart then runs an extra cycle within seconds. If the smoothed room
+  temperature moved by just 0.1 °C between the two, it was treated as an implausible jump, and the room did not learn until
+  that reading had left the history. The check now rates readings less than a minute apart as if they were one minute
+  apart. Jumps of more than 0.5 °C within a minute still pause learning. Affected rooms collect more heating, afterheat and
+  outcome data than before, so learned values, the preheat time and the regulation based on them can change sooner.
 * **Notifications in your language.** The notification about a heating failure was always in German; those about an
   incomplete hand-over after switching Active Control off, and about the temperature source of a removed zone, were
   always in English. All three now follow the language of your Home Assistant instance (24 languages). If the
@@ -28,11 +35,12 @@ Every statement comes from tests with simulated devices; nothing has been confir
   they only appeared in the export and the diagnostics. Removed episodes cannot be restored.
 * **Why learning paused is shown.** The diagnostics now count, per reason, how often and how long a disturbance kept a
   room from learning. For an implausible temperature jump they also show the time gap and the temperature step that
-  started it. This is display only; what is learned and when learning pauses have not changed.
+  started it. This is display only.
 * **Log messages in English.** Messages in the Home Assistant log that were still in German are now in English.
 * **No false "recommendation only" event at startup.** The event log noted `learning_recommendation_only` for each zone at
   every start, because the Active Control switch had not been restored yet. The event is now recorded only after that.
 
-Not changed: adaptive setpoint and valve TPI, the baseline regulation, learning, preheat, presence, window handling,
-rollback and recovery, and the storage format (apart from the removal of old episodes described above). The known
-limitations of beta.1 and beta.2 still apply; in particular, a sensor frozen at a plausible value is not detected.
+Not changed: adaptive setpoint and valve TPI, the baseline regulation, the learning models and their limits, the preheat
+calculation, presence, window handling, rollback and recovery, and the storage format (apart from the removal of old
+episodes described above). The known limitations of beta.1 and beta.2 still apply; in particular, a sensor frozen at a
+plausible value is not detected.

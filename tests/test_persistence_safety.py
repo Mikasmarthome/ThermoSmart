@@ -8,6 +8,7 @@ persist over the original. Deterministic heating is unaffected throughout.
 from __future__ import annotations
 
 import dataclasses
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -371,3 +372,45 @@ class TestIndependentZones:
         await sh_good.async_flush()
         assert bad.saves == 0 and sh_bad.runtime.health().persistence_writes_blocked
         assert good.saves == 1 and not sh_good.runtime.health().persistence_writes_blocked
+
+
+# ── G. Episode retention covers every stored type ─────────────────────────────────
+
+class TestEpisodeRetentionAllTypes:
+    def _outcome(self, end):
+        from custom_components.thermosmart.learning.contracts import Regime
+        from custom_components.thermosmart.learning.episode_schemas import (
+            ControllerKind, EpisodeReason, OutcomeEpisode, Trajectory, TrajectoryPoint,
+        )
+        points = tuple(TrajectoryPoint(i * 300000, 18.0 + i * 0.5) for i in range(4))
+        return OutcomeEpisode(
+            episode_id="new", learning_zone_id="lz", decision_id="dec_new",
+            episode_schema_version=1, builder_version=1, classifier_version=1,
+            start_ts=end - timedelta(minutes=20), end_ts=end, regime=Regime.ACTIVE_HEATING,
+            reliability=0.85, start_temp=18.0, end_temp=19.5, target=19.5,
+            comfort_tolerance_at_start=0.5, reason=EpisodeReason.REACHED,
+            controller=ControllerKind.THERMOSMART,
+            trajectory=Trajectory(points=points, max_points=120))
+
+    def test_append_prunes_old_episodes_of_a_type_that_was_not_appended(self):
+        from custom_components.thermosmart.learning.storage.capture_registry import (
+            build_episode_registry,
+        )
+        from custom_components.thermosmart.learning.storage.episode_persistence import (
+            append_completed_episode,
+        )
+        now = datetime(2026, 12, 25, 9, 0, tzinfo=timezone.utc)
+        stored = {
+            "old_cooling": {"episode_type": "passive_cooling",
+                            "end_ts": (now - timedelta(days=105)).isoformat()},
+            "recent_cooling": {"episode_type": "passive_cooling",
+                               "end_ts": (now - timedelta(days=10)).isoformat()},
+        }
+        result = append_completed_episode(
+            {"episodes": stored}, self._outcome(now),
+            episode_registry=build_episode_registry(), now_utc=now,
+        )
+        kept = result.updated_payload["episodes"]
+        assert result.pruned_episode_ids == ("old_cooling",)
+        assert set(kept) == {"recent_cooling", "new"}
+        assert "old_cooling" in stored      # input payload not mutated

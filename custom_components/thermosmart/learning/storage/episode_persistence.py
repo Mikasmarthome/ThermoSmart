@@ -126,16 +126,14 @@ def append_completed_episodes(
     (``skipped_count`` incremented), never raises. A duplicate ``episode_id``
     (already present in ``payload``, or repeated within this same call) is
     not re-appended (``duplicate_count`` incremented) — the existing entry is
-    left untouched. After all appends, each touched EpisodeType's own
-    ``RetentionPolicy`` (from ``episode_registry``) is applied immediately to
-    that type's own entries only — other, untouched types are never re-pruned
-    in this call (bounded, cheap).
+    left untouched. After all appends, every EpisodeType present in the
+    payload gets its own ``RetentionPolicy`` (from ``episode_registry``)
+    applied to its own entries, so rarely appended types age out as well.
     """
     entries = _episodes_dict(payload)
     appended: list[str] = []
     skipped = 0
     duplicates = 0
-    touched_types: set = set()
 
     for episode in episodes:
         serialized = serialize_episode(episode)
@@ -151,10 +149,12 @@ def append_completed_episodes(
             continue
         entries[eid] = serialized
         appended.append(eid)
-        touched_types.add(serialized.get("episode_type"))
 
+    present_types = {
+        e.get("episode_type") for e in entries.values() if isinstance(e, Mapping)
+    }
     entries, pruned = _prune_entries_by_type(
-        entries, touched_types, episode_registry=episode_registry, now_utc=now_utc,
+        entries, present_types, episode_registry=episode_registry, now_utc=now_utc,
     )
 
     return EpisodeAppendResult(

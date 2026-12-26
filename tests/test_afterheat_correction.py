@@ -17,6 +17,8 @@ Run: pytest -p no:homeassistant --asyncio-mode=auto tests/test_afterheat_correct
 """
 from __future__ import annotations
 
+import math
+from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 
 import pytest
@@ -344,3 +346,28 @@ class TestEndToEndWiring:
         assert f_acc is True and f_n == 1          # evidence restored end-to-end
         assert f_rise <= 0.1                        # fast signal survived both hops -> accurate
         assert e_rise > f_rise                      # dropping fast reverts to EMA contamination
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Cycles seconds apart do not distort the decay indicator
+# ════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.parametrize("extra", [(0.3,), (2,), (10,), (30,), (59,), (10, 20, 30)])
+@pytest.mark.parametrize("where", [slice(None), slice(1, 3)])
+def test_decay_with_close_cycles_is_the_same_as_without(extra, where):
+    episode = _run_afterheat(1.2, residual=0.4)[4]
+    point = episode.trajectory.points[0]
+    at = [300 * i for i in range(8)]
+
+    def learn(seconds):
+        traj = replace(episode.trajectory, points=tuple(
+            replace(point, offset_ms=int(s * 1000),
+                    value=round(20.0 + 0.4 * (1 - math.exp(-s / 1200)), 2)) for s in sorted(seconds)))
+        model = AfterheatModel("z")
+        assert model.update(replace(episode, trajectory=traj)).accepted
+        return model._state.general
+    normal = learn(at)
+    close = learn(at + [t + e for t in at[where] for e in extra])
+    assert normal.decay.value < 0
+    assert close.decay.value == pytest.approx(normal.decay.value, abs=1e-9)
+    assert close.rise.value == pytest.approx(normal.rise.value, abs=0.011)

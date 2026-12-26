@@ -435,6 +435,26 @@ class TestDisturbanceTallies:
         assert jump["last_spell_start"] == extra.isoformat()
         assert jump["longest_spell_s"] == jump["last_spell_s"] == 900.0
 
+    @pytest.mark.parametrize("temps, gap_s, trigger", [
+        ([20.5, 21.0, 21.5], 10, (20.0, 1.0)),         # 1.5 °C in 30 s
+        ([19.5, 19.0, 18.5], 10, (20.0, -1.0)),
+        ([20.3, 20.6], 30, (60.0, 0.6)),
+        ([20.5, 21.0], 31, (62.0, 1.0)),               # just over a minute
+        ([20.1, 20.2, 20.3], 10, None),                # rounding steps of a warming room
+        ([20.1, 20.0, 20.1], 2, None),                 # noise
+        ([20.5, 20.0, 20.5], 10, None),                # exactly at the limit
+        ([20.5, 21.0, 21.5], 300, None)])              # the same rise in 15 minutes
+    def test_a_jump_split_over_close_cycles_pauses_learning(self, temps, gap_s, trigger):
+        from custom_components.thermosmart.learning.runtime.pipeline import RuntimePipeline
+        pipe = RuntimePipeline("z")
+        for i in range(4):
+            pipe.process(self._snap(self._T0 + timedelta(minutes=5 * i), 20.0))
+        results = [pipe.process(self._snap(
+            self._T0 + timedelta(minutes=15, seconds=gap_s * (i + 1)), t)) for i, t in enumerate(temps)]
+        assert results[-1].disturbed is (trigger is not None)
+        jump = pipe.disturbance_summary().get("implausible_jump")
+        assert (jump and (jump["trigger_gap_s"], jump["trigger_step_c"])) == trigger
+
     def _settling_run(self, cycles, **at):
         """One cycle every 5 minutes; ``at``: snapshot field -> cycles in which it is True."""
         from custom_components.thermosmart.learning.runtime.pipeline import RuntimePipeline

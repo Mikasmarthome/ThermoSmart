@@ -149,7 +149,8 @@ class FeatureParameters:
     max_gap_ms: int = 20 * 60 * 1000          # gaps larger than this are not bridged
     plausibility_max_rate_per_min: float = 0.5  # |dT/dt| above this is implausible
     # Points closer together than this are rated as if they were this far apart: two cycles
-    # seconds apart turn one 0.1 C rounding step into a rate no room can have.
+    # seconds apart turn one 0.1 C rounding step into a rate no room can have. Several steps
+    # within this time count together, and the curvature skips points closer than this.
     plausibility_min_interval_s: float = 60.0
     smoothing_window: int = 3
     comfort_tolerance_default: float = 0.5
@@ -279,6 +280,39 @@ def _trajectory_reliability(
         reliability *= 0.5
         reasons.append("implausible_jump")
     return max(0.0, min(1.0, reliability)), tuple(reasons)
+
+
+def steepest_step(points: Sequence[tuple[int, float]],
+                  min_interval_s: float) -> Optional[tuple[float, float, float]]:
+    """(rate per minute, seconds, step) of the steepest change between two points.
+
+    Every point is compared with the following ones until ``min_interval_s`` have passed, so a
+    jump split over several close cycles counts as one. ``points``: (offset in ms, value)."""
+    min_ms = min_interval_s * 1000.0
+    best = None
+    for i, (start, value) in enumerate(points):
+        for offset, later in points[i + 1:]:
+            dt = offset - start
+            if dt > 0:
+                rate = abs(later - value) / (max(dt, min_ms) / 60000.0)
+                if best is None or rate > best[0]:
+                    best = (rate, dt / 1000.0, later - value)
+            if dt >= min_ms:
+                break
+    return best
+
+
+def _spaced_slopes(points: Sequence[_UsablePoint], min_interval_s: float) -> list[float]:
+    """Slopes per minute between points at least ``min_interval_s`` apart; closer ones are skipped."""
+    slopes: list[float] = []
+    last = points[0]
+    for p in points[1:]:
+        dt_ms = p.offset_ms - last.offset_ms
+        if dt_ms <= 0 or dt_ms < min_interval_s * 1000.0:
+            continue
+        slopes.append((p.value - last.value) / (dt_ms / 60000.0))
+        last = p
+    return slopes
 
 
 # -- extractor ----------------------------------------------------------------
@@ -458,16 +492,14 @@ class FeatureExtractor:
 
         # consecutive slopes (per minute) for robustness + plausibility
         slopes: list[float] = []
-        max_abs_rate = 0.0
-        min_dt_min = params.plausibility_min_interval_s / 60.0
         for i in range(view.usable_count - 1):
             dt_min = (offsets[i + 1] - offsets[i]) / 60000.0
             if dt_min <= 0:
                 continue
-            step = values[i + 1] - values[i]
-            slopes.append(step / dt_min)
-            max_abs_rate = max(max_abs_rate, abs(step) / max(dt_min, min_dt_min))
+            slopes.append((values[i + 1] - values[i]) / dt_min)
 
+        steepest = steepest_step(list(zip(offsets, values)), params.plausibility_min_interval_s)
+        max_abs_rate = steepest[0] if steepest is not None else 0.0
         plausible = max_abs_rate <= params.plausibility_max_rate_per_min
         out[FeatureName.TRAJ_PLAUSIBILITY] = (
             self._present(FeatureName.TRAJ_PLAUSIBILITY, "C/min", max_abs_rate, 1.0)
@@ -495,7 +527,8 @@ class FeatureExtractor:
             out[FeatureName.TRAJ_ROBUST_SLOPE] = self._present(
                 FeatureName.TRAJ_ROBUST_SLOPE, "C/min", _median(slopes), rel,
                 reasons=reasons)
-            second = [slopes[i + 1] - slopes[i] for i in range(len(slopes) - 1)]
+            spaced = _spaced_slopes(view.points, params.plausibility_min_interval_s)
+            second = [b - a for a, b in zip(spaced, spaced[1:])]
             out[FeatureName.TRAJ_SECOND_DERIVATIVE] = self._present(
                 FeatureName.TRAJ_SECOND_DERIVATIVE, "C/min2",
                 _median(second) if second else 0.0, rel, reasons=reasons)

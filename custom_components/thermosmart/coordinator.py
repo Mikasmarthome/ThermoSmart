@@ -376,6 +376,7 @@ class ThermoSmartCoordinator(
 
         # Slope-basierte Fenstererkennung (genutzt von WindowMixin._check_window_slope)
         self._slope_win_ema: float | None = None
+        self._slope_win_ref: tuple[datetime, float] | None = None   # last measurement (UTC, °C)
         self._slope_win_consec: int = 0
         self._slope_window_active: bool = False
         self._slope_window_since: datetime | None = None
@@ -2411,6 +2412,7 @@ class ThermoSmartCoordinator(
                 # source so the step is never read as a temperature drop (slope window detection).
                 self._indoor_temp_prev = None
                 self._indoor_temp_slope = 0.0
+                self._slope_win_ref = None
                 self._ema_1h = None
             self._indoor_temp_src = _src
         _room_discontinuity = self._sensor_reseeded or self._room_sources_changed
@@ -2419,6 +2421,7 @@ class ThermoSmartCoordinator(
             # real temperature trend, so restart slope and 1h-EMA from the new value.
             self._sensor_reseeded = False
             self._indoor_temp_prev = None
+            self._slope_win_ref = None
             self._ema_1h = None
         if current_temp is not None:
             if self._indoor_temp_prev is not None:

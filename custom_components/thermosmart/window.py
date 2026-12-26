@@ -18,7 +18,9 @@ from homeassistant.core import CoreState
 from .const import (
     WINDOW_SLOPE_CLOSE_TOLERANCE,
     WINDOW_SLOPE_EMA_ALPHA,
+    WINDOW_SLOPE_MAX_INTERVAL_MINUTES,
     WINDOW_SLOPE_MAX_MINUTES,
+    WINDOW_SLOPE_MIN_INTERVAL_MINUTES,
     WINDOW_SLOPE_MIN_POINTS,
     WINDOW_SLOPE_THRESHOLD,
 )
@@ -138,8 +140,8 @@ class WindowMixin:
         """Slope-basierte Fenstererkennung ohne Sensor.
 
         Erkennt einen rapiden Temperaturabfall der typischerweise durch ein
-        geöffnetes Fenster verursacht wird. Nutzt den bereits im Coordinator
-        berechneten _indoor_temp_slope (°C/min).
+        geöffnetes Fenster verursacht wird. Only new measurements count, see
+        _measure_window_slope.
 
         Grenzwert: WINDOW_SLOPE_THRESHOLD = 0.06°C/min = 3.6°C/h
         Normal-Abkühlung (Heizung aus): 0.01–0.03°C/min
@@ -151,7 +153,9 @@ class WindowMixin:
         if current_temp is None:
             return getattr(self, "_slope_window_active", False)
 
-        slope_now = getattr(self, "_indoor_temp_slope", 0.0) or 0.0
+        slope_now = self._measure_window_slope(current_temp)
+        if slope_now is None:
+            return self._slope_window_active
 
         # EMA der Slope aktualisieren
         if self._slope_win_ema is None:
@@ -205,6 +209,24 @@ class WindowMixin:
             self._slope_win_consec = 0
 
         return self._slope_window_active
+
+    def _measure_window_slope(self, current_temp: float) -> float | None:
+        """Slope (°C/min) since the last measurement, or None if this cycle is none.
+
+        Entity changes trigger extra cycles seconds after the last one. They are skipped and the
+        reference stays, so one fall is neither counted twice nor lost between two cycles."""
+        now = self._now_local().astimezone(timezone.utc)
+        if self._slope_win_ref is None:
+            self._slope_win_ref = (now, current_temp)
+            return 0.0
+        since, temp = self._slope_win_ref
+        minutes = (now - since).total_seconds() / 60
+        if 0.0 <= minutes < WINDOW_SLOPE_MIN_INTERVAL_MINUTES:
+            return None
+        self._slope_win_ref = (now, current_temp)
+        if not 0.0 <= minutes <= WINDOW_SLOPE_MAX_INTERVAL_MINUTES:
+            return None                        # long gap, or the clock was set back
+        return round((current_temp - temp) / minutes, 4)
 
     def _expire_slope_window(self) -> None:
         """End a detection without a contact after WINDOW_SLOPE_MAX_MINUTES.

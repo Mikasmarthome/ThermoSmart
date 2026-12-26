@@ -18,6 +18,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
+import pytest
 from homeassistant.core import CoreState
 
 from custom_components.thermosmart.learning.clock import FakeClock
@@ -450,19 +451,21 @@ class TestW2SharedTransition:
 # ── Detection without a window contact: it always ends, and the same fall never restarts it ──
 
 class _SlopeZone(_Zone):
-    """No contact. Feeds the temperature slope the coordinator would have computed."""
+    """No contact. The room temperature follows the given slope (°C/min) from cycle to cycle."""
 
     def __init__(self, sensors=()):
         super().__init__(CoreState.running, sensors=sensors)
+        self.temp = 100.0                                    # far enough to fall for hours
+        self.c._check_window_open(self.c.zone_cfg, current_temp=self.temp)
 
-    def cycle(self, slope, temp=17.7, minutes=5.0):
+    def cycle(self, slope, known=True, minutes=5.0):
         self.advance(minutes=minutes)
-        self.c._indoor_temp_slope = slope
-        return self.c._check_window_open(self.c.zone_cfg, current_temp=temp)
+        self.temp += slope * minutes
+        return self.c._check_window_open(
+            self.c.zone_cfg, current_temp=self.temp if known else None)
 
     def trigger(self):
-        assert self.cycle(-0.1) is False
-        assert self.cycle(-0.1) is True
+        assert [self.cycle(-0.1) for _ in range(3)] == [False, False, True]
 
 
 def test_slope_detection_closes_at_a_constant_temperature():
@@ -494,7 +497,7 @@ def test_same_old_slope_does_not_trigger_again_after_the_maximum_duration():
     z.trigger()
     for _ in range(12):
         z.cycle(-0.1)
-    # Unchanged old slope: normal cycles, cycles seconds apart, and a fall that only slows down.
+    # The same fall goes on: normal cycles, cycles seconds apart, and a fall that only slows down.
     assert not any(z.cycle(-0.1) for _ in range(48))
     assert not any(z.cycle(-0.1, minutes=0.2) for _ in range(20))
     assert not any(z.cycle(-0.03) for _ in range(12))
@@ -516,9 +519,9 @@ def test_a_new_fall_after_the_temperature_settled_is_detected_again():
 def test_maximum_duration_holds_without_a_room_temperature():
     z = _SlopeZone()
     z.trigger()
-    seen = [z.cycle(-0.1, temp=None) for _ in range(14)]
+    seen = [z.cycle(-0.1, known=False) for _ in range(14)]
     assert seen.index(False) == 11 and not any(seen[11:])
-    assert z.cycle(-0.1) is False                        # reading back, slope still the old one
+    assert z.cycle(-0.1) is False                        # reading back, still falling
 
 
 def test_maximum_duration_survives_a_clock_set_back():
@@ -537,8 +540,81 @@ def test_maximum_duration_is_not_changed_by_daylight_saving(monkeypatch):
         z = _SlopeZone()
         z.clock.set_utc(start)
         monkeypatch.setattr(z.c, "_now_local", lambda z=z: z.now.astimezone(berlin))
+        z.cycle(0.0)                                     # measured from this time on
         z.trigger()
         assert [z.cycle(-0.1) for _ in range(12)].index(False) == 11
+
+
+# ── Cycles seconds apart (an entity change triggers an extra cycle) ──────────
+
+def _window_run(cycles):
+    """Real temperature filter and window detection. ``cycles``: (second, sensor reading).
+    Returns the second of the first detection, or None."""
+    from tests import test_sensor_trust as sim
+
+    c, sensor = sim._coord(learning=False), sim.Sensor(cycles[0][1])
+    c._resolve_base_target = lambda mode, cfg: 20.0
+    for second, reading in cycles:
+        now = sim.T0 + timedelta(seconds=second)
+        c._clock.set_utc(now)
+        sensor.tick(reading, now)
+        table = {sim.T: sensor.state(), sim.TRV: sim._trv_state(reading, 20.0)}
+        c.hass.states.get = lambda eid, _t=table: _t.get(eid)
+        sim._arun(c._compute_recommendation(
+            c.zone_cfg, sim.make_weather_data(outdoor_temp=5.0), sim.HEATING_MODE_COMFORT))
+        if c._slope_window_active:
+            return second
+    return None
+
+
+def _with_extra(regular, extra):
+    """Every regular cycle is followed by extra cycles after ``extra`` seconds."""
+    return sorted({t + d for t in regular for d in (0, *extra)})
+
+
+@pytest.mark.parametrize("extra", [
+    (87, 112, 117, 123), (30, 47, 78, 112), (18, 77, 121, 129), (70, 75, 80, 85, 90, 95)])
+def test_one_small_step_and_extra_cycles_are_no_window(extra):
+    """A steady room reports one step of 0.2 °C; extra cycles follow within the next minutes."""
+    times = [*range(-1800, 0, 300), *sorted({0, 147, 215, 225, 275, *extra}), 575, 875]
+    assert _window_run([(t, 20.9 if t < 0 else 20.7) for t in times]) is None
+
+
+def test_extra_cycles_do_not_count_one_measurement_twice():
+    z = _SlopeZone()
+    assert [z.cycle(-0.1), z.cycle(-0.1)] == [False, False]
+    for _ in range(20):                                  # 20 s: nothing new was measured
+        assert z.cycle(0.0, minutes=1 / 60) is False
+    assert z.cycle(-0.1) is True
+
+
+@pytest.mark.parametrize("extra", [(), (5,), (5, 20), (10, 25, 50), tuple(range(40, 300, 40))],
+                         ids=["none", "one", "two", "three", "every_40_s"])
+@pytest.mark.parametrize("rate", [0.1, 0.15, 0.2])
+def test_a_real_fall_is_detected_with_and_without_extra_cycles(rate, extra):
+    times = _with_extra(range(-1200, 3600, 300), extra)
+    detected = _window_run([(t, round(21.0 - rate * max(0, t) / 60, 1)) for t in times])
+    assert detected is not None and detected <= 2700
+
+
+@pytest.mark.parametrize("extra", [(), (5, 20), (60, 120, 180, 240), (70, 140, 210),
+                                   tuple(range(40, 300, 40))])
+@pytest.mark.parametrize("rate", [0.01, 0.02, 0.03])
+def test_normal_cooling_is_no_window(rate, extra):
+    times = _with_extra(range(-1200, 3 * 3600, 300), extra)
+    assert _window_run([(t, round(21.0 - rate * max(0, t) / 60, 1)) for t in times]) is None
+
+
+def test_a_gap_and_a_clock_set_back_count_as_no_measurement():
+    for jump in (31.0, -300.0):
+        z = _SlopeZone()
+        z.cycle(-0.1)
+        z.cycle(-0.1)
+        ema = z.c._slope_win_ema
+        z.advance(minutes=jump)
+        z.temp -= 5.0
+        assert z.cycle(0.0, minutes=0) is False and z.c._slope_win_ema == ema
+        assert z.cycle(-0.1) is True, "measured again from there"
 
 
 def test_a_contact_zone_ignores_the_slope_and_has_no_maximum_duration():

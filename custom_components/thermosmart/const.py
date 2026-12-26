@@ -261,6 +261,10 @@ EMA_1H_ALPHA = 0.08
 WINDOW_SLOPE_THRESHOLD = 0.06   # °C/min – Abfallrate die auf offenes Fenster hindeutet (= 3.6°C/h)
 WINDOW_SLOPE_EMA_ALPHA = 0.5    # EMA-Glättung der Slope (träger = weniger Fehlalarme)
 WINDOW_SLOPE_MIN_POINTS = 2     # Mindest-Messpunkte unter Schwellwert bevor Alarm
+# One measurement spans at least this long: a cycle seconds after the last one adds nothing new, and
+# after a longer gap than the maximum the measuring starts anew.
+WINDOW_SLOPE_MIN_INTERVAL_MINUTES = 1.0
+WINDOW_SLOPE_MAX_INTERVAL_MINUTES = 30.0
 WINDOW_SLOPE_CLOSE_TOLERANCE = 0.005  # °C/min: no clear fall any more, the detection ends
 WINDOW_SLOPE_MAX_MINUTES = 60   # Longest time one detection without a contact may last
 

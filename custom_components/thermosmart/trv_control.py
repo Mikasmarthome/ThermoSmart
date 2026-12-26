@@ -1459,9 +1459,13 @@ class TRVControlMixin:
         A device that has fallen back by itself still has the external source selected:
         the next value (see _external_refresh_due) brings it back, not a new selection.
 
-        Ownership: ThermoSmart only restores to 'internal' when it was the one that
-        last set the select to 'external'.  Manual changes are detected and ownership
-        is silently abandoned so the user's choice is never overwritten.
+        Manual changes: the option means that ThermoSmart selects the source. While Active
+        Control is on, a device that someone set back to 'internal' is set to 'external' again,
+        as soon as a room sensor gives a valid value and the device's input reports it. To keep
+        a device on its own sensor, disable the option.
+
+        Ownership decides only about the way back: ThermoSmart restores to 'internal' when it
+        was the one that last set the select to 'external'.
 
         A device that names no source at all ('unknown') while it can be reached is on none of
         its documented options: the external source is selected as if the device reported its

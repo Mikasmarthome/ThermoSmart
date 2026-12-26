@@ -20,7 +20,9 @@ from custom_components.thermosmart.learning.models.onset_delay import OnsetDelay
 from custom_components.thermosmart.learning.models.response import first_response_index
 from custom_components.thermosmart.learning.runtime.pipeline import SENSOR_SETTLE_S
 from tests.helpers_ha_runtime import FakeStore, inject_learned_thermal_state
-from tests.test_switch_safety_handover import T, World, _open_heating_episode, _record_updates
+from tests.test_switch_safety_handover import (
+    T, TRV, TRV2, World, _open_heating_episode, _record_updates,
+)
 
 T0 = datetime(2026, 1, 1, 6, 0, tzinfo=timezone.utc)
 
@@ -531,3 +533,168 @@ def test_stored_history_is_bounded():
     train(m, 1.5, 150)
     s = m.serialize_state()["evidence"]
     assert len(s["log"]) <= 40 and len(s["candidates"]) <= 8
+
+
+# ── "heating" although the TRV was told to close ─────────────────────────────
+
+async def _evening(world, report, *, trvs=(TRV,)):
+    """Comfort 18 °C, then night 12 °C while the room warms on a little and cools for hours.
+
+    ``report``: what the TRVs report after the setpoint was lowered."""
+    w = world(learning=True, room=16.4, trvs=trvs, trv_temp=16.0,
+              cfg={"comfort_temp": 18.0, "night_temp": 12.0})
+    await w.shadow.async_setup()
+    w.c.set_active_control(True)
+    updates, out = _record_updates(w), []
+    room = 16.4
+
+    async def step(action):
+        w.states[T][0] = str(round(room, 2))
+        for e in trvs:
+            w.states[e][1].update(current_temperature=round(room, 1), hvac_action=action)
+        z = await w.cycle()
+        out.append((z["_hvac_action"], w.zr.last_regime, z["heating_activity"]["reported_hvac_action"]))
+    while room < 17.9:
+        room += 0.12
+        await step("heating")
+    w.c.set_mode("night")
+    await step("heating")                       # the echo of the running command
+    evening = len(out)
+    for rise in (0.15, 0.1, 0.05, 0.0):
+        room += rise
+        await step(report)
+    for _ in range(45):
+        room -= 0.1
+        await step(report)
+    assert w.sp() <= 16.0
+    return w, out[evening:], updates
+
+
+async def test_a_stuck_heating_report_is_no_heating(world):
+    """Pattern of a real evening: the report stays "heating" for hours while the room cools."""
+    _, normal, learned = await _evening(world, "idle")
+    w, stuck, learned_stuck = await _evening(world, "heating")
+    assert [r for _, r, _ in stuck] == [r for _, r, _ in normal]
+    assert learned_stuck == learned, "the models learn the same as with a correct report"
+    regimes = {r for _, r, _ in stuck}
+    assert "active_heating" not in regimes and {"afterheat", "passive_cooling"} <= regimes
+    assert not w.zr.pipeline._builders["heating"]._active
+    assert {shown for _, _, shown in stuck} == {"heating"}, "the display shows what the TRV reports"
+
+
+async def test_a_stuck_report_of_all_trvs_is_no_heating(world):
+    _, out, _ = await _evening(world, "heating", trvs=(TRV, TRV2))
+    assert {a for a, _, _ in out} == {"idle"}
+
+
+async def _closed(world, *, room=18.0, temp=18.0, sent=16.0, trvs=(TRV,), cycles=4, minutes=5, change=None):
+    """The room is above the target of 16 °C, the TRV reports "heating"."""
+    w = world(learning=True, room=room, trvs=trvs, trv_temp=16.0,
+              cfg={"comfort_temp": 16.0, "night_temp": 16.0})
+    await w.shadow.async_setup()
+    w.c.set_active_control(True)
+    for e in trvs:
+        w.states[e][1].update(current_temperature=temp, temperature=sent)
+        w.c._last_written_setpoints[e] = sent
+    if change:
+        change(w)
+    for _ in range(cycles):
+        z = await w.cycle(minutes)
+    return w, z
+
+
+async def test_the_report_counts_until_the_trv_had_time_to_react(world):
+    w, z = await _closed(world, cycles=1, minutes=0.5)
+    assert z["_hvac_action"] == "heating", "the setpoint may have been lowered seconds ago"
+    assert (await w.cycle(1.5))["_hvac_action"] == "heating", "another cycle 30 s later"
+    assert (await w.cycle())["_hvac_action"] == "idle"
+    w.states[TRV][1]["hvac_action"] = "idle"
+    assert (await w.cycle())["_hvac_action"] == "idle"
+    w.states[TRV][1]["hvac_action"] = "heating"
+    assert (await w.cycle())["_hvac_action"] == "heating", "a new report starts anew"
+
+
+def _attr(e=TRV, **kw):
+    return lambda w: w.states[e][1].update(kw)
+
+
+@pytest.mark.parametrize("change", [
+    _attr(current_temperature=None), _attr(current_temperature="unknown"),
+    _attr(current_temperature=float("nan")), _attr(current_temperature=127.0),
+    lambda w: w.states[TRV][1].pop("current_temperature"),
+    _attr(temperature=None),                                      # setpoint not reported
+    _attr(current_temperature=16.4), _attr(current_temperature=15.0),
+    _attr(preset_mode="boost"),                                   # the user opened the valve
+], ids=["none", "text", "nan", "127", "missing", "no_setpoint", "just_below", "cold", "boost"])
+async def test_heating_stands_without_proof(world, change):
+    w, z = await _closed(world)
+    assert z["_hvac_action"] == "idle"
+    change(w)
+    assert w.c._learning_hvac_action(w.c.zone_cfg, z) == "heating"
+
+
+async def test_one_trv_that_really_heats_is_enough(world):
+    for other in (dict(current_temperature=15.8), dict(current_temperature=None)):
+        for real in (TRV, TRV2):
+            _, z = await _closed(world, trvs=(TRV, TRV2), change=_attr(real, **other))
+            assert z["_hvac_action"] == "heating"
+    _, z = await _closed(world, trvs=(TRV, TRV2), change=_attr(TRV2, hvac_action="off"))
+    assert z["_hvac_action"] == "idle"
+
+
+@pytest.mark.parametrize("which", ["sent", "reported"])
+async def test_a_raised_setpoint_counts_at_once(world, which):
+    """Sent but not echoed yet, or raised on the TRV itself."""
+    w, z = await _closed(world)
+    assert z["_hvac_action"] == "idle"
+    if which == "sent":
+        w.c._last_written_setpoints[TRV] = 21.0
+    else:
+        w.states[TRV][1]["temperature"] = 21.0
+    assert w.c._learning_hvac_action(w.c.zone_cfg, z) == "heating"
+
+
+async def test_internal_control_of_the_trv_that_heats_while_heat_is_requested(world):
+    """A TRV with its own controller, warm from its radiator: its temperature is far above the
+    setpoint, the room is too cold and it heats. The room, not the TRV, decides."""
+    w, z = await _closed(world, room=15.0, temp=23.0)
+    assert z["tpi_duty_cycle"] > 0 and w.sp() < 22.5
+    assert z["_hvac_action"] == "heating"
+
+
+@pytest.mark.parametrize("sent, source, expected", [
+    (16.5, "adaptive_pulses", "idle"),                 # pause between two heat pulses
+    (21.0, "adaptive_pulses", "heating"),
+    (18.0, "adaptive_setpoint", "heating"), (16.5, "adaptive_setpoint", "heating")])
+async def test_the_pause_between_heat_pulses_requests_no_heat(world, sent, source, expected):
+    w, z = await _closed(world)
+    w.states[TRV][1].update(temperature=sent, current_temperature=18.6)
+    w.c._last_written_setpoints[TRV] = sent
+    z = {**z, "effective_target": 18.0, "trv_setpoint": sent, "tpi_duty_cycle": 12.0,
+         "tpi_coef_source": source}
+    assert w.c._learning_hvac_action(w.c.zone_cfg, z) == expected
+
+
+async def test_direct_valve_control_is_never_judged_by_the_setpoint(world):
+    w, z = await _closed(world)
+    w.c._direct_valve = lambda e: True
+    assert w.c._learning_hvac_action(w.c.zone_cfg, z) == "heating"
+
+
+async def test_a_real_heating_run_is_learned_as_before(world):
+    """Pre-heating with a TRV near the radiator, warmer than the setpoint."""
+    async def run(offset):
+        w = world(learning=True, room=17.0)
+        await w.shadow.async_setup()
+        w.c.set_active_control(True)
+        updates, room, seen = _record_updates(w), 17.0, []
+        for i in range(60):
+            room += 0.12 if room < 20.9 else 0.0
+            w.states[T][0] = str(round(room, 2))
+            w.states[TRV][1].update(current_temperature=round(room + offset, 1),
+                                    hvac_action="heating" if room < 20.9 else "idle")
+            seen.append(((await w.cycle())["_hvac_action"], w.zr.last_regime))
+        return seen, updates
+    plain, warm = await run(0.0), await run(5.0)
+    assert plain == warm and plain[1]
+    assert sum(r == "active_heating" for _, r in plain[0]) > 15

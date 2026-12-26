@@ -109,6 +109,11 @@ _TPI_COEF_INT_MAX_STEP_UP: float = 0.10
 _TPI_COEF_INT_MAX_STEP_DOWN: float = 0.10
 _TPI_COEF_INT_CLAMP_MIN: float = 0.15   # mirrors estimate_coefficients lower bound
 _TPI_COEF_INT_CLAMP_MAX: float = 1.2    # mirrors estimate_coefficients upper bound
+# A TRV that was told to close may go on reporting "heating" for hours. Learning ignores the
+# report if the setpoint is this far below the TRV's own temperature for at least this long
+# (a normal report follows within seconds, and the valve needs about a minute).
+_FALSE_HEATING_MARGIN_C: float = 0.5
+_FALSE_HEATING_AFTER_S: float = 120.0
 
 class ControlAdaptationMode:
     """Derived control mode based on the two user-visible switches.
@@ -220,6 +225,8 @@ class ThermoSmartCoordinator(
         # True while the latched preheat is justified ONLY by a learned duration.
         # Cleared as soon as the deterministic rule would have started it as well.
         self._preheat_latch_learned: bool = False
+        # TRV -> since when its "heating" contradicts its setpoint (see _learning_hvac_action).
+        self._false_heating_since: dict[str, datetime] = {}
         # The last comfort starts and how warm the rooms were (diagnostics only).
         self._comfort_start_log = ComfortStartLog()
         self._init_handover()
@@ -1747,18 +1754,9 @@ class ThermoSmartCoordinator(
             # the Learning regime classifier can confirm ACTIVE_HEATING without relying
             # solely on temperature slope.  "heating" wins if ANY TRV reports it.
             if _learning_mode_on:
-                _zone_hvac_action = None
-                for _eid in cfg.get("climate_entities", []):
-                    if not _eid:
-                        continue
-                    _st = self.hass.states.get(_eid)
-                    if _st is not None and _zone_hvac_action != "heating":
-                        _ha = _st.attributes.get("hvac_action")
-                        if _ha == "heating":
-                            _zone_hvac_action = "heating"
-                        elif _ha is not None and _zone_hvac_action is None:
-                            _zone_hvac_action = _ha
-                recommendation["_hvac_action"] = _zone_hvac_action
+                recommendation["_hvac_action"] = self._learning_hvac_action(cfg, recommendation)
+            else:
+                self._false_heating_since.clear()
 
             self._note_comfort_start(cfg, recommendation)
 
@@ -3087,6 +3085,53 @@ class ThermoSmartCoordinator(
         else:
             self._room_reference_state = "unavailable" if configured else "none"
         return ema_avg, fast_avg
+
+    def _learning_hvac_action(self, cfg: dict, recommendation: dict) -> str | None:
+        """What the TRVs report, for Learning only: "heating" if any TRV really may heat.
+
+        A "heating" that contradicts the TRV's setpoint for a while counts as "idle". Display,
+        control and the watchdogs use the report itself."""
+        zone_action = None
+        now = self._clock.now_utc()
+        for entity_id in dict.fromkeys(e for e in cfg.get("climate_entities", []) if e):
+            state = self.hass.states.get(entity_id)
+            action = state.attributes.get("hvac_action") if state is not None else None
+            if action == "heating" and self._heating_contradicts_setpoint(
+                    entity_id, state, recommendation):
+                since = self._false_heating_since.setdefault(entity_id, now)
+                if since > now:                                  # the clock was set back
+                    since = self._false_heating_since[entity_id] = now
+                if (now - since).total_seconds() >= _FALSE_HEATING_AFTER_S:
+                    action = "idle"
+            else:
+                self._false_heating_since.pop(entity_id, None)
+            if action == "heating" or zone_action is None:
+                zone_action = action
+        return zone_action
+
+    def _heating_contradicts_setpoint(self, entity_id: str, state, recommendation: dict) -> bool:
+        """True only if nothing suggests that this TRV heats. Whatever is unknown speaks for heat.
+
+        While ThermoSmart requests heat, a TRV with its own controller may heat although it is
+        warmer than its setpoint (it sits at the radiator); the pause between two heat pulses
+        requests none."""
+        duty = finite_float(recommendation.get("tpi_duty_cycle"))
+        target = finite_float(recommendation.get("effective_target"))
+        sent = finite_float(recommendation.get("trv_setpoint"))
+        pulse_pause = (recommendation.get("tpi_coef_source") == "adaptive_pulses"
+                       and target is not None and sent is not None and sent < target)
+        if duty is None or (duty > 0.0 and not pulse_pause):
+            return False
+        if self._direct_valve(entity_id) or str(state.attributes.get("preset_mode")).lower() == "boost":
+            return False
+        temperature = to_internal_temperature_c(self.hass, state.attributes.get("current_temperature"))
+        setpoint = to_internal_temperature_c(self.hass, state.attributes.get("temperature"))
+        if (temperature is None or setpoint is None
+                or not is_plausible_temperature_c(temperature, context=entity_id)):
+            return False
+        written = self._last_written_setpoints.get(entity_id)
+        highest = setpoint if written is None else max(setpoint, written)
+        return highest <= temperature - _FALSE_HEATING_MARGIN_C + 1e-6
 
     def _note_comfort_start(self, cfg: dict, recommendation: dict) -> None:
         """Log of comfort starts for the diagnostics. Never affects the cycle."""

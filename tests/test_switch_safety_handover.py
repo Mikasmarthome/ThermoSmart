@@ -11,13 +11,20 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from custom_components.thermosmart import device_commands, handover as ho, trv_control
+from custom_components.thermosmart import (
+    device_commands, handover as ho, maintenance, trv_control,
+)
 from custom_components.thermosmart.coordinator import ThermoSmartCoordinator
 from custom_components.thermosmart.device_profiles import DeviceProfile
 from custom_components.thermosmart.device_profiles.profiles import EUROTRONIC_SPIRIT
+from custom_components.thermosmart.export import _learning_research_daily_export
 from custom_components.thermosmart.learning.clock import FakeClock
+from custom_components.thermosmart.learning.research_daily_schemas import add_trv_commands
 from custom_components.thermosmart.learning.runtime.lifecycle import LearningRuntimeMode
 from custom_components.thermosmart.learning.runtime.pipeline import MAX_OBSERVATION_GAP_S
+from custom_components.thermosmart.learning.storage.research_daily_serialization import (
+    deserialize_research_daily_bucket,
+)
 from tests.helpers import make_coordinator, make_weather_data
 from tests.helpers_ha_runtime import (
     FakeStore, attach_shadow, inject_learned_thermal_state,
@@ -592,7 +599,8 @@ async def test_running_valve_maintenance_stops_and_is_handed_over(world):
 
     async def maintenance():
         await device_commands.async_device_command(
-            w.c, "climate", "set_temperature", {"entity_id": TRV, "temperature": 30.0})
+            w.c, "climate", "set_temperature", {"entity_id": TRV, "temperature": 30.0},
+            kind="maintenance")
         started.set()
         await asyncio.sleep(3600)
         raise AssertionError("must have been cancelled")
@@ -743,7 +751,8 @@ async def test_watchdog_corrects_the_same_modes_through_the_command_layer(
         world, monkeypatch, mode, corrected):
     w, layer = _watchdog_world(world, monkeypatch, mode, trvs=(TRV, TRV2))
     await w.c._watchdog_hvac(w.c.zone_cfg, {})
-    expected = [("climate", "set_hvac_mode", {"entity_id": e, "hvac_mode": "heat"}, {})
+    expected = [("climate", "set_hvac_mode", {"entity_id": e, "hvac_mode": "heat"},
+                 {"kind": "watchdog"})
                 for e in (TRV, TRV2)] if corrected else []
     assert layer == expected
     assert len(w.sent("set_hvac_mode")) == len(expected), "no command bypasses the layer"
@@ -820,3 +829,151 @@ async def test_watchdog_keeps_the_pause_before_the_setpoint(world, monkeypatch):
     monkeypatch.setattr(trv_control.asyncio, "sleep", sleep)
     await w.cycle()
     assert order[:3] == ["set_hvac_mode", "pause", "set_temperature"]
+
+
+# ── Command counters ─────────────────────────────────────────────────────────
+
+CAL, QUIRK, VMODE = "number.a_local_temperature_calibration", "switch.a_open_window", "select.a_trv_mode"
+
+
+def _counted(w):
+    """Counts of today's bucket; every service call the devices saw must be in it exactly once."""
+    buckets = w.shadow.research_daily_snapshot()
+    total = add_trv_commands(*(b.get("trv_commands") for b in buckets.values()))
+    assert sum(n for kinds in total.values() for n in kinds.values()) == len(w.every_call)
+    return total
+
+
+def _counting_world(world, **kw):
+    w = world(learning=True, **kw)
+    w.every_call = []
+    service = w.c.hass.services.async_call
+
+    async def call(domain, name, data=None, blocking=False, **rest):
+        w.every_call.append((name, data["entity_id"]))
+        await service(domain, name, data, blocking, **rest)
+        if name == "turn_off":
+            w.states[data["entity_id"]][0] = "off"
+        elif name == "set_hvac_mode":
+            w.states[data["entity_id"]][0] = data["hvac_mode"]
+    w.c.hass.services.async_call = call
+    w.c._active_control = True
+    return w
+
+
+def _full_device(w):
+    w.states[CAL] = ["0", {}]
+    w.states[EXT] = ["15.0", {"unit_of_measurement": "°C"}]
+    w.states[SRC] = ["internal", {"options": ["internal", "external"]}]
+    w.states[QUIRK] = ["on", {}]
+    w.states[VALVE] = ["50", {"min": 0, "max": 100, "step": 1}]
+    w.states[VMODE] = ["1", {"options": ["1", "2"]}]
+    w.c._auto_calibration_map = {TRV: CAL}
+    w.c._auto_ext_temp_map = {TRV: EXT}
+    w.c._auto_temp_source_map = {TRV: SRC}
+    w.c._auto_valve_map = {TRV: VALVE}
+    w.c._auto_valve_mode_map = {TRV: VMODE}
+    w.c._auto_quirk_entities = [QUIRK]
+
+
+REC = {"adjusted_target": 21.0, "trv_setpoint": 21.0, "current_temp": 18.0,
+       "fast_room_temp": 18.0, "room_reference_available": True}
+
+
+@pytest.mark.parametrize(("kind", "count", "send"), [
+    ("setpoint", 1, lambda c: c._apply_temperature(c.zone_cfg, dict(REC))),
+    ("window_frost", 1, lambda c: c._apply_temperature(c.zone_cfg, {"adjusted_target": None, "window_open": True})),
+    ("season", 1, lambda c: c._apply_frost_protection(c.zone_cfg)),
+    ("season", 1, lambda c: c._async_summer_valves(c.zone_cfg, None)),
+    ("external_temperature", 1, lambda c: c._async_write_external_temp(c.zone_cfg, dict(REC))),
+    ("external_temperature", 1, lambda c: c._outage_write_current(dict(REC), TRV)),
+    ("temperature_source", 1, lambda c: c._set_temp_source(SRC, "external", TRV)),
+    ("calibration", 1, lambda c: c._async_calibrate_trvs(c.zone_cfg, dict(REC))),
+    ("device_setting", 1, lambda c: c._async_apply_quirks(c.zone_cfg)),
+    ("valve", 1, lambda c: c._async_set_valve_percent(c.zone_cfg, 80.0)),
+    ("valve", 2, lambda c: c._async_set_valve_percent(c.zone_cfg, 10.0)),    # opens first, then closes
+    ("handover", 1, lambda c: c.async_release_valves()),
+])
+async def test_every_command_path_is_counted_once_in_its_kind(world, monkeypatch, kind, count, send):
+    monkeypatch.setattr(trv_control, "TPI_VALVE_BUMP_DELAY", 0)
+    w = _counting_world(world, trv_temp=16.0)
+    _full_device(w)
+    if kind == "calibration":
+        w.states[TRV][1].update(current_temperature=20.0, hvac_action="idle")
+    await send(w.c)
+    assert _counted(w) == {"trv_1": {kind: count}}
+
+
+async def test_watchdog_and_mode_commands_are_counted_apart(world):
+    w = _counting_world(world, trvs=(TRV, TRV2))
+    w.states[TRV2][0] = "off"
+    await w.c._watchdog_hvac(w.c.zone_cfg, {})
+    assert _counted(w) == {"trv_2": {"watchdog": 1}}, "the thermostat is known by its position"
+    w.states[TRV][0], w.c._device_profiles[TRV] = "off", EUROTRONIC_SPIRIT
+    await w.c._apply_temperature({**w.c.zone_cfg, "climate_entities": [TRV]}, dict(REC))
+    assert _counted(w) == {"trv_1": {"setpoint": 1, "mode": 1}, "trv_2": {"watchdog": 1}}
+
+
+async def test_returned_source_and_setpoint_count_as_handover(world):
+    w = _counting_world(world, trv_temp=26.0)
+    _full_device(w)
+    w.states[SRC][0], w.states[VMODE][0] = "external", "2"
+    w.c._temp_source_owned[SRC] = "external"
+    w.c._last_written_setpoints[TRV] = 26.0
+    w.c.set_active_control(False)
+    await w.cycle()
+    assert set(_counted(w)["trv_1"]) == {"handover"}
+    assert {name for name, _ in w.every_call} == {"select_option", "set_temperature"}
+
+    w = _counting_world(world)
+    _full_device(w)
+    w.states[SRC][0] = "external"
+    w.c._temp_source_owned[SRC] = "external"
+    await w.c._async_restore_temp_source()                        # unload
+    assert _counted(w) == {"trv_1": {"handover": 1}}
+
+
+async def test_maintenance_commands_are_counted(world, monkeypatch):
+    monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_DURATION_SUMMER_SEC", 0)
+    w = _counting_world(world)
+    w.c._is_summer = True
+    w.c._now_local = lambda: datetime(2026, 1, 4, maintenance.VALVE_MAINTENANCE_HOUR)
+    await w.c._async_valve_maintenance(w.c.zone_cfg, {"adjusted_target": 12.0})
+    await w.c._maintenance_task
+    assert _counted(w) == {"trv_1": {"maintenance": 2}}
+
+
+async def test_failed_commands_count_and_refused_ones_do_not(world):
+    w = _counting_world(world)
+
+    def fail(*_):
+        raise RuntimeError("rejected")
+    w.on_call = fail
+    await w.c._apply_temperature(w.c.zone_cfg, {**REC, "trv_setpoint": 25.0})
+    assert _counted(w) == {"trv_1": {"setpoint": 1}}, "it was sent"
+    w.c._shutting_down = True
+    await w.c._apply_temperature(w.c.zone_cfg, {**REC, "trv_setpoint": 25.0})
+    assert _counted(w) == {"trv_1": {"setpoint": 1}}
+
+
+async def test_counts_are_kept_per_day_and_exported_without_entity_ids(world):
+    w = _counting_world(world)
+    w.c.note_device_command("setpoint", TRV)
+    w.c.note_device_command("unknown kind", TRV)
+    w.clock.advance(24 * 3600)
+    w.c.note_device_command("setpoint", TRV)
+    w.c.note_device_command("watchdog", TRV)
+    block = _learning_research_daily_export(w.c, now=w.clock.now_utc())
+    assert [d.get("trv_commands") for d in block["daily"]] == [
+        {"trv_1": {"setpoint": 1, "watchdog": 1}}, {"trv_1": {"setpoint": 1}}]
+    assert block["summary"]["trv_commands"] == {"trv_1": {"setpoint": 2, "watchdog": 1}}
+    assert "climate." not in str(block) and block["available"]
+
+
+def test_damaged_stored_counts_are_dropped_and_the_day_is_kept():
+    raw = {"schema_version": 1, "bucket_date": "2026-01-13", "window_hold_count": 2, "trv_commands": {
+        "trv_1": {"setpoint": 3, "watchdog": -1, "valve": True, "x": 4}, "climate.a": {"setpoint": 1},
+        "trv_2": "broken"}}
+    bucket = deserialize_research_daily_bucket(raw)
+    assert bucket.window_hold_count == 2 and bucket.trv_commands == {"trv_1": {"setpoint": 3}}
+    assert deserialize_research_daily_bucket({**raw, "trv_commands": 5}).trv_commands == {}

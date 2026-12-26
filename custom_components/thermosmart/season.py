@@ -75,6 +75,7 @@ class SeasonMixin:
                 self, "climate", "set_temperature",
                 {"entity_id": entity_id,
                  "temperature": from_internal_temperature_c(self.hass, TEMP_FROST_PROTECTION)},
+                kind="season",
             ))
             task_ids.append(entity_id)
 

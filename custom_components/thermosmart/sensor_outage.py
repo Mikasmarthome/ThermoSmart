@@ -299,7 +299,8 @@ class SensorOutageMixin:
         self._record_external_write(climate_id, value, current)
         try:
             await async_device_command(
-                self, "number", "set_value", {"entity_id": ext_entity, "value": write})
+                self, "number", "set_value", {"entity_id": ext_entity, "value": write},
+                kind="external_temperature")
         except Exception as err:                      # nothing is known to have arrived
             _LOGGER.debug("ThermoSmart '%s': current room temperature for %s not written: %s",
                           self.zone_name, climate_id, err)

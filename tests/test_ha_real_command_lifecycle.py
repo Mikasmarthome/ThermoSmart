@@ -224,7 +224,7 @@ async def test_cancelling_a_single_command_raises(hass):
     trv.hang = True
     task = hass.async_create_task(device_commands.async_device_command(
         coordinator_of(hass, entry), "climate", "set_temperature",
-        {"entity_id": "climate.trv_a", "temperature": 20}))
+        {"entity_id": "climate.trv_a", "temperature": 20}, kind="setpoint"))
     await spin()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -559,7 +559,7 @@ async def test_no_command_helper_after_shutdown(hass):
     with pytest.raises(device_commands.DeviceCommandRefused):
         await device_commands.async_device_command(
             coordinator, "climate", "set_temperature",
-            {"entity_id": "climate.trv_a", "temperature": 20})
+            {"entity_id": "climate.trv_a", "temperature": 20}, kind="setpoint")
     _stale(trv)
     await coordinator._apply_temperature(
         coordinator.zone_cfg, {"adjusted_target": 21.0, "trv_setpoint": 21.0})
@@ -900,3 +900,29 @@ async def test_unload_removes_listeners_and_flushes_learning(hass, hass_storage)
     await hass.async_block_till_done()
     assert coordinator._live_temp == live
     assert coordinator._window_open_at == {}
+
+
+async def test_command_counts_survive_a_restart(hass, hass_storage):
+    """Counted per thermostat and day, stored with the daily data, shown in the diagnostics."""
+    from custom_components.thermosmart.diagnostics import async_get_config_entry_diagnostics
+
+    def counts(diagnostics):
+        (day,) = diagnostics["research_daily"]["daily"]
+        assert diagnostics["research_daily"]["summary"]["trv_commands"] == day["trv_commands"]
+        return day["trv_commands"]
+
+    trvs = await add_trvs(hass, "trv_a", "trv_a2")
+    entry = zone_entry(hass, "a", trvs=["trv_a", "trv_a2"])
+    await setup_entry(hass, entry)
+    await _activate(hass, entry)
+    before = counts(await async_get_config_entry_diagnostics(hass, entry))
+    assert before == {f"trv_{i}": {"setpoint": len(t.calls)} for i, t in enumerate(trvs, 1)}
+    assert all(t.calls for t in trvs)
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    after = counts(await async_get_config_entry_diagnostics(hass, entry))
+    assert {k: sum(v.values()) for k, v in after.items()} == {
+        f"trv_{i}": len(t.calls) for i, t in enumerate(trvs, 1)}
+    assert all(after[k]["setpoint"] >= before[k]["setpoint"] for k in before)
+    await _unload_all(hass, *trvs)

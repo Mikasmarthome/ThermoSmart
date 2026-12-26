@@ -28,6 +28,7 @@ from ..research_daily_schemas import (
     RESEARCH_DAILY_SCHEMA_VERSION,
     InvalidBucketDateError,
     ResearchDailyBucket,
+    clean_trv_commands,
 )
 
 _COUNTER_FIELDS = (
@@ -97,6 +98,8 @@ def serialize_research_daily_bucket(bucket: ResearchDailyBucket) -> Optional[dic
             out[name] = _clean_sum(getattr(bucket, name))
         for name in _STAT_FIELDS:
             out[name] = _clean_stat(getattr(bucket, name))
+        if commands := clean_trv_commands(bucket.trv_commands):
+            out["trv_commands"] = commands
         return out
     except Exception:
         return None
@@ -134,6 +137,7 @@ def deserialize_research_daily_bucket(raw: Mapping[str, Any]) -> Optional[Resear
         for name in _STAT_FIELDS:
             if name in raw:
                 kwargs[name] = _clean_stat(raw[name])
+        kwargs["trv_commands"] = clean_trv_commands(raw.get("trv_commands"))
         return ResearchDailyBucket(**kwargs)
     except (InvalidBucketDateError, ValueError, TypeError):
         return None

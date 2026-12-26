@@ -1040,6 +1040,16 @@ class LearningShadowController:
         observation = ResearchDailyObservation(**kwargs)
         self.record_research_daily_observation_safe(observation)
 
+    def record_device_command_safe(self, trv: str, kind: str) -> None:
+        """Count one sent device command in today's bucket (diagnostics only). Never raises."""
+        from ..research_daily_schemas import ResearchDailyObservation
+
+        try:
+            self.record_research_daily_observation_safe(ResearchDailyObservation(
+                bucket_date=self._utcnow_iso()[:10], trv_commands={trv: {kind: 1}}))
+        except Exception as err:
+            self._research_daily_last_error = str(err)
+
     async def _async_load_research_daily_safe(self) -> None:
         """Load persisted research daily buckets via
         LearningCaptureStores.research_daily_store().

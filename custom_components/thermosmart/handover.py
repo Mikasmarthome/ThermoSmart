@@ -102,7 +102,8 @@ async def async_lower_setpoints(hass: Any, setpoints: dict[str, float]) -> None:
     owner = SimpleNamespace(hass=hass)
     results = await asyncio.gather(*[
         async_device_command(owner, "climate", "set_temperature", {
-            "entity_id": entity, "temperature": from_internal_temperature_c(hass, value)})
+            "entity_id": entity, "temperature": from_internal_temperature_c(hass, value)},
+            kind="handover")
         for entity, value in setpoints.items()], return_exceptions=True)
     for entity, result in zip(setpoints, results):
         if isinstance(result, BaseException):
@@ -135,7 +136,7 @@ async def async_hand_back_temperature_sources(
         if state is None or state.state in ("unavailable", "unknown"):
             continue                                    # nothing to command; reported below
         try:
-            await async_set_option(owner, select, info["own"])
+            await async_set_option(owner, select, info["own"], kind="handover")
         except Exception as err:                        # refused, timed out, device unreachable
             _LOGGER.warning("ThermoSmart: %s could not be set to its own sensor: %s", select, err)
     unconfirmed: list[str] = []
@@ -434,6 +435,7 @@ class HandoverMixin:
                 self, "climate", "set_temperature",
                 {"entity_id": entity_id,
                  "temperature": from_internal_temperature_c(self.hass, ordinary)},
+                kind="handover",
             )
         except DeviceCommandPending:             # nothing was sent: wait, costs no attempt
             h["attempts"][entity_id] = attempts
@@ -459,7 +461,7 @@ class HandoverMixin:
             # Remembered before the command: it may take effect even if it fails here.
             self._released_selects.setdefault(select_entity, (target, original))
             try:
-                await async_set_option(self, select_entity, target)
+                await async_set_option(self, select_entity, target, kind="handover")
                 rejected.discard(select_entity)
             except DeviceCommandPending:
                 h["attempts"][select_entity] = attempts
@@ -642,7 +644,7 @@ class HandoverMixin:
                 if not self._active_control or self.cycle_obsolete or is_dispatch_revoked(self):
                     return
             try:
-                await async_set_option(self, select_entity, original)
+                await async_set_option(self, select_entity, original, kind="handover")
             except Exception as err:
                 _LOGGER.warning("ThermoSmart '%s': %s could not be set back to '%s': %s",
                                 self.zone_name, select_entity, original, err)
@@ -731,7 +733,8 @@ class HandoverMixin:
                 return
             self._released_selects.setdefault(mode_entity, pair)
             try:
-                await async_set_option(self, mode_entity, pair[0], allow_during_shutdown=True)
+                await async_set_option(
+                    self, mode_entity, pair[0], kind="handover", allow_during_shutdown=True)
             except Exception as err:
                 _LOGGER.warning("ThermoSmart '%s': valve of %s not released: %s",
                                 self.zone_name, entity_id, err)
@@ -746,7 +749,7 @@ class HandoverMixin:
         like after a handover."""
         stats = None
         if room is not None and room >= TEMP_FROST_PROTECTION and self.direct_valves():
-            stats = await self._async_set_valve_percent(cfg, 0.0)
+            stats = await self._async_set_valve_percent(cfg, 0.0, kind="season")
         for entity_id in self.direct_valves():
             mode_entity = self._auto_valve_mode_map.get(entity_id)
             state = self.hass.states.get(mode_entity) if mode_entity else None
@@ -759,7 +762,7 @@ class HandoverMixin:
             self._summer_attempts[mode_entity] = attempts + 1
             self._released_selects.setdefault(mode_entity, pair)
             try:
-                await async_set_option(self, mode_entity, pair[0])
+                await async_set_option(self, mode_entity, pair[0], kind="season")
             except Exception as err:
                 _LOGGER.warning("ThermoSmart '%s': valve of %s not given back for the summer: %s",
                                 self.zone_name, entity_id, err)

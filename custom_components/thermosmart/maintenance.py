@@ -107,7 +107,7 @@ class MaintenanceMixin:
             try:
                 tasks = [
                     async_device_command(
-                        self, "climate", "set_temperature", payload,
+                        self, "climate", "set_temperature", payload, kind="maintenance",
                     )
                     for payload in _dispatch_payloads(VALVE_MAINTENANCE_BOOST_TEMP)
                 ]
@@ -120,7 +120,7 @@ class MaintenanceMixin:
 
                 tasks = [
                     async_device_command(
-                        self, "climate", "set_temperature", payload,
+                        self, "climate", "set_temperature", payload, kind="maintenance",
                     )
                     for payload in _dispatch_payloads(target_after)
                 ]

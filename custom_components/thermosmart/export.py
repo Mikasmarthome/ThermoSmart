@@ -792,6 +792,8 @@ def _learning_research_daily_compact_entry(bucket) -> dict:
         value = getattr(bucket, field_name, None)
         if value is not None:
             entry[field_name] = value
+    if bucket.trv_commands:
+        entry["trv_commands"] = bucket.trv_commands
     return entry
 
 
@@ -846,7 +848,9 @@ def _learning_research_daily_export(coord, *, now: datetime) -> dict:
             RESEARCH_DAILY_RETENTION_MAX_BUCKETS,
             RESEARCH_DAILY_RETENTION_MAX_DAYS,
         )
-        from .learning.research_daily_schemas import RESEARCH_DAILY_SCHEMA_VERSION
+        from .learning.research_daily_schemas import (
+            RESEARCH_DAILY_SCHEMA_VERSION, add_trv_commands,
+        )
 
         malformed_skipped = 0
         buckets: list = []
@@ -964,6 +968,9 @@ def _learning_research_daily_export(coord, *, now: datetime) -> dict:
             for field_name in _RESEARCH_DAILY_UNPRODUCED_SUMMARY_FIELDS:
                 if summary.get(field_name) == 0:
                     del summary[field_name]
+
+            if commands := add_trv_commands(*(b.trv_commands for b in buckets)):
+                summary["trv_commands"] = commands
 
             block["summary"] = summary
 

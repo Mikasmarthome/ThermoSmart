@@ -34,7 +34,11 @@ from datetime import date, datetime
 from typing import Mapping, Optional
 
 from ..registry import RetentionPolicy
-from ..research_daily_schemas import ResearchDailyBucket, ResearchDailyObservation
+from ..research_daily_schemas import (
+    ResearchDailyBucket,
+    ResearchDailyObservation,
+    add_trv_commands,
+)
 from .research_daily_serialization import (
     deserialize_research_daily_bucket,
     serialize_research_daily_bucket,
@@ -169,6 +173,7 @@ def record_research_daily_observation(
         confidence_min=_min(bucket.confidence_min, confidence_sample),
         confidence_max=_max(bucket.confidence_max, confidence_sample),
         confidence_last=confidence_sample if confidence_sample is not None else bucket.confidence_last,
+        trv_commands=add_trv_commands(bucket.trv_commands, observation.trv_commands),
     )
 
 

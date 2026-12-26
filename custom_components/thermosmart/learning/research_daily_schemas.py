@@ -39,8 +39,8 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Optional
 
 _BUCKET_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -69,6 +69,47 @@ def _validate_bucket_date(value: str) -> str:
 
 
 RESEARCH_DAILY_SCHEMA_VERSION = 1
+
+# Why a device command was sent. A command is one service call, not one motor movement.
+COMMAND_KINDS = (
+    "setpoint",              # regular control setpoint
+    "mode",                  # HVAC mode a device needs before its setpoint
+    "valve",                 # direct valve position
+    "window_frost",          # setpoint while a window is open
+    "external_temperature",  # room temperature sent to the device
+    "temperature_source",    # own or external sensor selected
+    "calibration",
+    "watchdog",              # unwanted HVAC mode corrected
+    "device_setting",        # device's own window detection or schedule switched off
+    "season",                # summer
+    "maintenance",           # valve maintenance
+    "handover",              # device given back to its own control, or taken back
+)
+_TRV_SLOT_RE = re.compile(r"^(trv_[1-9]\d?|unassigned)$")
+
+
+def clean_trv_commands(raw: Any) -> dict[str, dict[str, int]]:
+    """``{slot: {kind: count}}`` with known slots, known kinds and positive counts only."""
+    out: dict[str, dict[str, int]] = {}
+    for slot, counts in raw.items() if isinstance(raw, Mapping) else ():
+        if not isinstance(slot, str) or not _TRV_SLOT_RE.match(slot) or not isinstance(counts, Mapping):
+            continue
+        kept = {kind: counts[kind] for kind in COMMAND_KINDS
+                if type(counts.get(kind)) is int and counts[kind] > 0}
+        if kept:
+            out[slot] = kept
+    return out
+
+
+def add_trv_commands(*parts: Any) -> dict[str, dict[str, int]]:
+    """Sum of several ``{slot: {kind: count}}`` mappings; the inputs stay unchanged."""
+    total: dict[str, dict[str, int]] = {}
+    for part in parts:
+        for slot, counts in clean_trv_commands(part).items():
+            into = total.setdefault(slot, {})
+            for kind, count in counts.items():
+                into[kind] = into.get(kind, 0) + count
+    return clean_trv_commands(total)
 
 
 @dataclass(frozen=True)
@@ -123,6 +164,9 @@ class ResearchDailyBucket:
     confidence_min: Optional[float] = None
     confidence_max: Optional[float] = None
     confidence_last: Optional[float] = None
+
+    # {"trv_<position in the zone's configuration>": {command kind: count}}
+    trv_commands: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _validate_bucket_date(self.bucket_date)
@@ -202,6 +246,8 @@ class ResearchDailyObservation:
 
     learning_progress_pct: Optional[float] = None  # one new progress reading, if any
     confidence: Optional[float] = None              # one new confidence reading, if any
+
+    trv_commands: Mapping[str, Mapping[str, int]] = field(default_factory=dict)  # newly sent
 
     def __post_init__(self) -> None:
         _validate_bucket_date(self.bucket_date)

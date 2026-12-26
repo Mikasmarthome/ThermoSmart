@@ -14,7 +14,9 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
-from .device_commands import async_device_command, is_dispatch_revoked, is_shutting_down
+from .device_commands import (
+    async_device_command, count_device_command, is_dispatch_revoked, is_shutting_down,
+)
 from .device_profiles import DeviceProfile, get_profile, SETPOINT_HVAC_FIRST
 from .temperature_source import (
     SOURCE_OPTIONS, TemperatureSource, async_set_option, option_pair, read_source,
@@ -513,6 +515,7 @@ class TRVControlMixin:
             pending.append((entity_id, async_device_command(
                 self, "climate", "set_hvac_mode",
                 {"entity_id": entity_id, "hvac_mode": wanted},
+                kind="watchdog",
             )))
             if _profile is not None and _profile.setpoint_method == SETPOINT_HVAC_FIRST:
                 settle_seconds = max(settle_seconds, _profile.setpoint_delay_seconds)
@@ -695,7 +698,8 @@ class TRVControlMixin:
                 return
             try:
                 await async_device_command(
-                    self, "number", "set_value", {"entity_id": cal_entity, "value": clamped})
+                    self, "number", "set_value", {"entity_id": cal_entity, "value": clamped},
+                    kind="calibration")
             except Exception as err:             # A failing write is seen, the next cycle retries
                 _LOGGER.warning(
                     "ThermoSmart '%s': calibration of %s was not accepted: %s",
@@ -728,6 +732,40 @@ class TRVControlMixin:
         check["difference"] = difference
         return check["relative"]
 
+    # ── Command counters (diagnostics only) ──────────────────────────
+
+    def note_device_command(self, kind: str, entity_id: str) -> None:
+        """Count one sent command per thermostat and day. Never affects the command itself."""
+        if self._learning_shadow is None:
+            return
+        try:
+            self._learning_shadow.record_device_command_safe(self._trv_slot(entity_id), kind)
+        except Exception:
+            pass
+
+    def _trv_slot(self, entity_id: str) -> str:
+        """``trv_<position in the zone's configuration>``: stored and exported instead of an entity id."""
+        cfg = self.zone_cfg
+        climates = cfg.get("climate_entities", [])
+        climate_id = entity_id if entity_id in climates else None
+        if climate_id is None:
+            for mapping in (self._auto_ext_temp_map, self._auto_temp_source_map, self._auto_valve_map,
+                            self._auto_valve_mode_map, self._auto_calibration_map):
+                climate_id = climate_id or next(
+                    (c for c, e in mapping.items() if e == entity_id), None)
+        manual = cfg.get(CONF_CALIBRATION_ENTITIES, [])
+        if climate_id is None and entity_id in manual[:len(climates)]:
+            climate_id = climates[manual.index(entity_id)]
+        if climate_id is None and len(climates) == 1:
+            climate_id = climates[0]
+        if climate_id is None:                       # a switch of the same device
+            registry = er.async_get(self.hass)
+            entry = registry.async_get(entity_id)
+            device = entry.device_id if entry else None
+            climate_id = next((c for c in climates if device and (e := registry.async_get(c))
+                               and e.device_id == device), None)
+        return f"trv_{climates.index(climate_id) + 1}" if climate_id in climates else "unassigned"
+
     # ── Quirks ───────────────────────────────────────────────────────
 
     @staticmethod
@@ -755,6 +793,7 @@ class TRVControlMixin:
                     "ThermoSmart '%s': disabling quirk %s (was 'on')",
                     self.zone_name, entity_id,
                 )
+                count_device_command(self, "device_setting", entity_id)
                 tasks.append(self.hass.services.async_call(
                     "switch", "turn_off", {"entity_id": entity_id}, blocking=False,
                 ))
@@ -952,6 +991,7 @@ class TRVControlMixin:
                         self, "climate", "set_temperature",
                         {"entity_id": entity_id,
                          "temperature": from_internal_temperature_c(self.hass, frost_temp)},
+                        kind="window_frost",
                     )))
                 if _frost_pending:
                     _results = await asyncio.gather(
@@ -1053,6 +1093,7 @@ class TRVControlMixin:
                         await async_device_command(
                             self, "climate", "set_hvac_mode",
                             {"entity_id": entity_id, "hvac_mode": mode},
+                            kind="mode",
                         )
                     except Exception as err:
                         _LOGGER.warning(
@@ -1067,6 +1108,7 @@ class TRVControlMixin:
                         self, "climate", "set_temperature",
                         {"entity_id": entity_id,
                          "temperature": from_internal_temperature_c(self.hass, effective_setpoint)},
+                        kind="setpoint",
                     )
                     self._last_written_setpoints[entity_id] = effective_setpoint  # success only
                 except Exception as err:
@@ -1083,6 +1125,7 @@ class TRVControlMixin:
                     self, "climate", "set_temperature",
                     {"entity_id": entity_id,
                      "temperature": from_internal_temperature_c(self.hass, effective_setpoint)},
+                    kind="setpoint",
                 )))
 
         if _sp_pending:
@@ -1116,6 +1159,7 @@ class TRVControlMixin:
 
     async def _async_set_valve_percent(
         self, cfg: dict, duty_cycle: float, *, min_change_pct: int = 0,
+        kind: str = "valve",
     ) -> "_DispatchStats":
         """Schreibt TPI Duty-Cycle direkt als Ventilprozent (0–100%) auf unterstützte TRVs.
 
@@ -1190,6 +1234,7 @@ class TRVControlMixin:
                     "ThermoSmart '%s': Valve-Bump %s → %d%% → %d%%",
                     self.zone_name, valve_entity, bump_pct, target_pct,
                 )
+                count_device_command(self, kind, valve_entity)
                 try:
                     await self.hass.services.async_call(
                         "number", "set_value",
@@ -1222,6 +1267,7 @@ class TRVControlMixin:
             try:
                 await async_device_command(
                     self, "number", "set_value", {"entity_id": valve_entity, "value": write_val},
+                    kind=kind,
                     allow_during_shutdown=_bumped)   # the closing half of a started move is sent
             except Exception as err:
                 _LOGGER.debug(
@@ -1328,7 +1374,8 @@ class TRVControlMixin:
                 break
             self._record_external_write(climate_id, clamped, current_val)
             writes.append((climate_id, async_device_command(
-                self, "number", "set_value", {"entity_id": ext_entity, "value": write_value})))
+                self, "number", "set_value", {"entity_id": ext_entity, "value": write_value},
+                kind="external_temperature")))
         if not writes:
             return
         results = await asyncio.gather(*[c for _, c in writes], return_exceptions=True)
@@ -1530,7 +1577,7 @@ class TRVControlMixin:
         if is_dispatch_revoked(self):
             return
         try:
-            await async_set_option(self, select_entity, option)
+            await async_set_option(self, select_entity, option, kind="temperature_source")
         except Exception as err:
             _LOGGER.warning("ThermoSmart '%s': temperature source %s → '%s' failed: %s",
                             self.zone_name, select_entity, option, err)
@@ -1560,7 +1607,8 @@ class TRVControlMixin:
             commanded[select_entity] = {"own": source.own}
             try:
                 await async_set_option(
-                    self, select_entity, source.own, allow_during_shutdown=True)
+                    self, select_entity, source.own, kind="handover",
+                    allow_during_shutdown=True)
             except Exception as err:
                 _LOGGER.warning(
                     "ThermoSmart '%s': Failed to restore %s to %s: %s",

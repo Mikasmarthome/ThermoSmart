@@ -61,12 +61,20 @@ def _abandon(unfinished: dict, device: str, task: asyncio.Future) -> None:
     task.add_done_callback(_ended)
 
 
+def count_device_command(owner: Any, kind: str, device: str) -> None:
+    """Count one command that is being sent now. A zone that is already gone has no counter."""
+    note = getattr(owner, "note_device_command", None)
+    if note is not None:
+        note(kind, device)
+
+
 async def async_device_command(
     owner: Any,
     domain: str,
     service: str,
     data: dict,
     *,
+    kind: str,
     allow_during_shutdown: bool = False,
 ) -> None:
     """Run one blocking device service call with a bounded wait.
@@ -77,6 +85,8 @@ async def async_device_command(
     command is issued to the same device (``DeviceCommandPending``), so calls
     neither pile up nor overtake each other. A timed-out command may still reach
     the device; callers must treat its outcome as unknown.
+
+    ``kind`` (one of ``COMMAND_KINDS``) says why the command is sent; it is only counted.
     """
     if not allow_during_shutdown:
         if is_shutting_down(owner):
@@ -92,6 +102,7 @@ async def async_device_command(
         value = to_internal_temperature_c(owner.hass, data.get("temperature"))
         if isinstance(commanded, dict) and value is not None:
             commanded[device] = value
+    count_device_command(owner, kind, device)
     task = asyncio.ensure_future(
         owner.hass.services.async_call(domain, service, data, blocking=True)
     )

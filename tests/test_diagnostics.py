@@ -150,6 +150,7 @@ class TestZoneEntryDiagnostics:
         coord._learning_mode_enabled.return_value = True
         coord._learning_effective.return_value = False
         coord.handover_snapshot.return_value = {"status": "completed"}
+        coord.maintenance_snapshot.return_value = None
         coord._mode = "auto"
         coord.data = {"learning_confidence": 0.73}
         coord.learning_status_snapshot.return_value = {"maturity_pct": 73.0}
@@ -166,6 +167,7 @@ class TestZoneEntryDiagnostics:
             "setpoint_adaptation": {"status": "not_used"},
             "preheat_factor": 1.0,
             "handover": {"status": "completed"},
+            "valve_maintenance": {"status": "none"},
             "current_mode": "auto",
             "confidence": 0.73,
         }

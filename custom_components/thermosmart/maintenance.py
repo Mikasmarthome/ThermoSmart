@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from datetime import datetime
+from typing import Any
 
 from .const import (
     CONF_VALVE_MAINTENANCE,
@@ -15,9 +17,24 @@ from .const import (
     HEATING_MODE_VACATION,
 )
 from .device_commands import async_device_command, is_shutting_down
-from .temperature_units import from_internal_temperature_c
+from .temperature_units import finite_float, from_internal_temperature_c
 
 _LOGGER = logging.getLogger(__name__)
+
+# Result of a run. "completed" says that Home Assistant accepted every command, not that the
+# valve really moved.
+RUN_RUNNING = "running"
+RUN_COMPLETED = "completed"
+RUN_FAILED = "failed"                  # at least one command was refused or timed out
+RUN_NO_DEVICE = "no_device"            # no thermostat could be reached
+RUN_CANCELLED = "cancelled"            # a switch changed or the zone was unloaded
+RUN_INTERRUPTED = "interrupted"        # Home Assistant ended while it was running
+_RUN_STATES = (RUN_RUNNING, RUN_COMPLETED, RUN_FAILED, RUN_NO_DEVICE, RUN_CANCELLED, RUN_INTERRUPTED)
+_RUN_COUNTS = ("devices", "open_failed", "return_failed")
+
+
+def _failures(results: list) -> int:
+    return sum(isinstance(result, BaseException) for result in results)
 
 
 class MaintenanceMixin:
@@ -103,7 +120,13 @@ class MaintenanceMixin:
                 })
             return payloads
 
+        run = self._maintenance_run = {
+            "status": RUN_RUNNING, "started": self._clock.now_utc(), "duration_s": None,
+            **dict.fromkeys(_RUN_COUNTS, 0)}
+        self._save_handover_state()
+
         async def _run_maintenance() -> None:
+            result = RUN_CANCELLED                       # unless it gets to the end
             try:
                 tasks = [
                     async_device_command(
@@ -111,8 +134,9 @@ class MaintenanceMixin:
                     )
                     for payload in _dispatch_payloads(VALVE_MAINTENANCE_BOOST_TEMP)
                 ]
+                run["devices"] = len(tasks)
                 if tasks:
-                    await asyncio.gather(*tasks, return_exceptions=True)
+                    run["open_failed"] = _failures(await asyncio.gather(*tasks, return_exceptions=True))
 
                 await asyncio.sleep(duration)
                 if generation != self._control_generation:
@@ -125,7 +149,11 @@ class MaintenanceMixin:
                     for payload in _dispatch_payloads(target_after)
                 ]
                 if tasks:
-                    await asyncio.gather(*tasks, return_exceptions=True)
+                    run["return_failed"] = _failures(await asyncio.gather(*tasks, return_exceptions=True))
+                if run["open_failed"] or run["return_failed"]:
+                    result = RUN_FAILED
+                else:
+                    result = RUN_COMPLETED if run["devices"] else RUN_NO_DEVICE
 
                 _LOGGER.info(
                     "ThermoSmart '%s': valve maintenance finished → back to %.1f°C",
@@ -133,6 +161,9 @@ class MaintenanceMixin:
                 )
             finally:
                 self._maintenance_running = False
+                run["status"] = result
+                run["duration_s"] = round((self._clock.now_utc() - run["started"]).total_seconds(), 1)
+                self._save_handover_state()
 
         self._maintenance_task = self.hass.async_create_task(_run_maintenance())
 
@@ -151,3 +182,31 @@ class MaintenanceMixin:
         with contextlib.suppress(asyncio.CancelledError):
             await task
         self._maintenance_running = False
+
+    # ── Last run (diagnostics) ───────────────────────────────────────
+
+    def maintenance_snapshot(self) -> dict[str, Any] | None:
+        """The last run for the diagnostics and the restore state (no entity ids)."""
+        run = self._maintenance_run
+        if run is None:
+            return None
+        return {**run, "started": run["started"].isoformat(),
+                "cancelled": run["status"] in (RUN_CANCELLED, RUN_INTERRUPTED)}
+
+    def maintenance_restore(self, data: Any) -> None:
+        """Take over the last run of an earlier session. Only shown, it triggers nothing."""
+        if self._maintenance_run is not None or not isinstance(data, dict) \
+                or data.get("status") not in _RUN_STATES:
+            return
+        try:
+            started = datetime.fromisoformat(data.get("started"))
+        except (TypeError, ValueError):
+            return
+        if started.tzinfo is None:
+            return
+        counts = {key: finite_float(data.get(key)) for key in _RUN_COUNTS}
+        status = data["status"]
+        self._maintenance_run = {
+            "status": RUN_INTERRUPTED if status == RUN_RUNNING else status,
+            "started": started, "duration_s": finite_float(data.get("duration_s")),
+            **{key: int(value) if value is not None else 0 for key, value in counts.items()}}

@@ -262,7 +262,7 @@ class HandoverMixin:
         self._save_handover_state()
 
     def _save_handover_state(self) -> None:
-        """Write the restore states to disk now: a crash must not lose an open handover."""
+        """Write the restore states to disk now: a crash must not lose an open handover or a valve maintenance run."""
         async def _dump() -> None:
             await asyncio.sleep(0)               # the switch entity shows its new state first
             try:
@@ -666,6 +666,7 @@ class HandoverMixin:
                        for k, v in self._external_supply.items()},
             "owned": dict(self._temp_source_owned),
             "fallback": self.outage_persist(),
+            "maintenance": self.maintenance_snapshot(),
         }
 
     def handover_restore(self, data: Any) -> None:
@@ -707,6 +708,7 @@ class HandoverMixin:
             if isinstance(value, str):
                 self._temp_source_owned.setdefault(entity, value)
         self.outage_restore(data.get("fallback"))
+        self.maintenance_restore(data.get("maintenance"))
         if self._active_control:
             return
         resumes = data.get("resumes")

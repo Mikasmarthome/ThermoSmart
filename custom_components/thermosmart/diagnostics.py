@@ -119,6 +119,8 @@ async def _zone_diagnostics(
                                    ((coord.data or {}).get("zone") or {}).get("preheat_status"))
                                        if coord._learning_shadow is not None else 1.0),
             "handover": coord.handover_snapshot() or {"status": "none"},
+            # Last weekly valve maintenance: time (UTC), duration and result.
+            "valve_maintenance": coord.maintenance_snapshot() or {"status": "none"},
             "current_mode": getattr(coord, "_mode", None),
             "confidence": round(
                 float(coord.learning_status_snapshot().get("maturity_pct", 0.0)) / 100.0, 3),

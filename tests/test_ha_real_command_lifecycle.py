@@ -286,6 +286,18 @@ async def test_valve_maintenance_writes_are_bounded(hass, short_timeout, monkeyp
     await asyncio.wait_for(coordinator._maintenance_task, 5)
     assert len(trv.calls) == writes + 2 and trv.cancelled == 2
     assert not coordinator._maintenance_running
+
+    from custom_components.thermosmart.diagnostics import async_get_config_entry_diagnostics
+
+    async def shown():
+        return (await async_get_config_entry_diagnostics(hass, entry))["runtime_state"]["valve_maintenance"]
+    run = await shown()
+    assert (run["status"], run["open_failed"], run["return_failed"]) == ("failed", 1, 1)
+    trv.hang = False
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.data["thermosmart"][entry.entry_id]["coordinator"] is not coordinator
+    assert await shown() == run, "the last run survives a reload"
     await _unload_all(hass, trv)
 
 

@@ -356,7 +356,7 @@ ThermoSmart uses Home Assistant's built-in diagnostics download — no separate 
 **How to download:**
 - Home Assistant → **Settings** → **Devices & services** → **ThermoSmart** → select an entry (a heating zone, or the global "ThermoSmart System" entry) → **⋮** → **Download diagnostics**
 
-Each heating zone's diagnostics include learning progress, episode history, research-daily buckets, storage health, and recent critical events for that zone — useful for debugging or for sharing with a maintainer. The "ThermoSmart System" entry's diagnostics are a brief overview (versions, configured zone count).
+Each heating zone's diagnostics include learning progress, episode history, research-daily buckets, storage health, the time, duration and result of the last valve maintenance, and recent critical events for that zone — useful for debugging or for sharing with a maintainer. The "ThermoSmart System" entry's diagnostics are a brief overview (versions, configured zone count).
 
 **Privacy — diagnostics contain:**
 - ThermoSmart version, zone count

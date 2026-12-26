@@ -446,6 +446,8 @@ async def test_reseeded_sensor_ends_the_episode_and_settles(world):
         w.states[T][0] = str(round(w.room, 2))
         await w.cycle()
     assert b._active, "learning resumes after settling"
+    pause = w.shadow.builder_lifecycle_safe()["disturbances"]["sensor_settling"]
+    assert pause["spells"] == 1 and pause["cycles"] == SENSOR_SETTLE_S // 300
 
 
 async def test_changed_set_of_sensors_is_a_discontinuity_for_learning_only(world):

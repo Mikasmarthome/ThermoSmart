@@ -29,7 +29,7 @@ from ..contracts import DataQuality
 from ..episode_schemas import ControllerKind
 from ..features import FeatureExtractor
 from ..episode_schemas import Trajectory, TrajectoryPoint
-from ..regime import RegimeInput, RegimeResult, ThermalRegimeClassifier
+from ..regime import DisturbanceCode, RegimeInput, RegimeResult, ThermalRegimeClassifier
 from .capture import CapturedSnapshot
 
 
@@ -96,6 +96,8 @@ MAX_OBSERVATION_GAP_S = 900
 # After the room signal was re-initialised, no episode may start for this long: a sensor
 # that has just recovered can still be settling (moved, battery changed, warming up).
 SENSOR_SETTLE_S = 1800
+# Name of that pause in the disturbance tallies (the classifier does not see these cycles).
+SENSOR_SETTLING = "sensor_settling"
 
 
 class RuntimePipeline:
@@ -237,6 +239,10 @@ class RuntimePipeline:
         if self._settle_until is not None:
             if timedelta(0) < self._settle_until - _now <= timedelta(seconds=SENSOR_SETTLE_S):
                 self._processed_ts.append(snapshot.ts)
+                try:
+                    self._tally_disturbances(self._settling_reasons(snapshot), _now)
+                except Exception:
+                    pass  # diagnostics must never affect the pipeline
                 return PipelineCycleResult(
                     regime=None, previous_regime=None, completed=(), feature_valid_points=0,
                     deduplicated=False, disturbed=True)
@@ -429,6 +435,18 @@ class RuntimePipeline:
                 best = (rate, (o2 - o1) / 1000.0, v2 - v1)
         return None if best is None else (round(best[1], 1), round(best[2], 2))
 
+    @staticmethod
+    def _settling_reasons(snapshot: CapturedSnapshot) -> tuple[str, ...]:
+        """Why learning is paused in a cycle after the room signal was re-initialised.
+
+        An open window or a heating failure goes on in this time, so its run is not split."""
+        reasons = [SENSOR_SETTLING]
+        if snapshot.window_open is True:
+            reasons.append(DisturbanceCode.WINDOW_OPEN.value)
+        if snapshot.heating_failure:
+            reasons.append(DisturbanceCode.HEATING_FAILURE.value)
+        return tuple(reasons)
+
     def _tally_disturbances(self, reasons: tuple[str, ...], now: datetime) -> None:
         active = set(reasons)
         for reason in active:
@@ -457,8 +475,8 @@ class RuntimePipeline:
         """Read-only copy of the disturbance tallies (diagnostics, session-scoped).
 
         Per reason: ``cycles`` disturbed, ``spells`` (separate runs), start and length of the
-        last run, the longest run, and for ``implausible_jump`` the time gap and temperature
-        step of the point pair that started the last run."""
+        last run, the longest run (first to last disturbed cycle), and for
+        ``implausible_jump`` the time gap and temperature step of the point pair that started it."""
         return {k: dict(v) for k, v in self._disturbances.items()}
 
     # -- state ----------------------------------------------------------

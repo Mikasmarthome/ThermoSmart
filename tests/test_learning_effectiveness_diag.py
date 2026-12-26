@@ -14,6 +14,7 @@ paths — that the counters actually increment:
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -433,6 +434,34 @@ class TestDisturbanceTallies:
         assert jump["trigger_gap_s"] == 10.0 and jump["trigger_step_c"] == 0.6
         assert jump["last_spell_start"] == extra.isoformat()
         assert jump["longest_spell_s"] == jump["last_spell_s"] == 900.0
+
+    def _settling_run(self, cycles, **at):
+        """One cycle every 5 minutes; ``at``: snapshot field -> cycles in which it is True."""
+        from custom_components.thermosmart.learning.runtime.pipeline import RuntimePipeline
+        pipe = RuntimePipeline("z")
+        for i in range(cycles):
+            pipe.process(replace(self._snap(self._T0 + timedelta(minutes=5 * i), 20.0),
+                                 **{field: i in when for field, when in at.items()}))
+        return pipe.disturbance_summary()
+
+    def test_the_pause_after_a_sensor_restart_is_counted_with_its_length(self):
+        tallies = self._settling_run(12, indoor_discontinuity=[2])
+        assert set(tallies) == {"sensor_settling"}
+        pause = tallies["sensor_settling"]
+        assert pause["spells"] == 1 and pause["cycles"] == 6, "30 minutes, one cycle every 5"
+        assert pause["last_spell_start"] == (self._T0 + timedelta(minutes=10)).isoformat()
+        assert pause["last_spell_s"] == pause["longest_spell_s"] == 1500.0
+
+    def test_a_second_sensor_restart_prolongs_the_pause_or_starts_another(self):
+        pause = self._settling_run(20, indoor_discontinuity=[2, 5])["sensor_settling"]
+        assert (pause["spells"], pause["cycles"], pause["longest_spell_s"]) == (1, 9, 2400.0)
+        pause = self._settling_run(20, indoor_discontinuity=[2, 11])["sensor_settling"]
+        assert (pause["spells"], pause["cycles"], pause["longest_spell_s"]) == (2, 12, 1500.0)
+
+    @pytest.mark.parametrize("field", ["window_open", "heating_failure"])
+    def test_another_disturbance_is_not_split_by_the_pause(self, field):
+        other = self._settling_run(16, indoor_discontinuity=[4], **{field: range(2, 14)})[field]
+        assert (other["spells"], other["cycles"], other["longest_spell_s"]) == (1, 12, 3300.0)
 
     @pytest.mark.parametrize("gap_s", [0.3, 2, 10])
     @pytest.mark.parametrize("step", [0.1, -0.1])

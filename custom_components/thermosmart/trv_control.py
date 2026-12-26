@@ -476,6 +476,8 @@ class TRVControlMixin:
         if recommendation.get("forecast_suppression", 0) >= 100:
             return
 
+        pending: list = []  # (entity_id, coro)
+        settle_seconds = 0.0
         for entity_id in cfg.get("climate_entities", []):
             state = self._get_trv_state(entity_id)
             if state is None:
@@ -507,12 +509,26 @@ class TRVControlMixin:
                 self.zone_name, entity_id, state.state, wanted,
             )
             if is_dispatch_revoked(self):
-                return
-            await self.hass.services.async_call(
-                "climate", "set_hvac_mode",
+                break
+            pending.append((entity_id, async_device_command(
+                self, "climate", "set_hvac_mode",
                 {"entity_id": entity_id, "hvac_mode": wanted},
-                blocking=False,
-            )
+            )))
+            if _profile is not None and _profile.setpoint_method == SETPOINT_HVAC_FIRST:
+                settle_seconds = max(settle_seconds, _profile.setpoint_delay_seconds)
+        if not pending:
+            return
+        results = await asyncio.gather(*[coro for _, coro in pending], return_exceptions=True)
+        for (entity_id, _), result in zip(pending, results):
+            if isinstance(result, BaseException):  # the next cycle tries again
+                _LOGGER.warning(
+                    "ThermoSmart '%s': watchdog mode command failed for %s: %s",
+                    self.zone_name, entity_id, result,
+                )
+        # The mode may already be reported when the setpoint is written; the pause such a
+        # device needs between both commands then has to happen here.
+        if settle_seconds > 0.0:
+            await asyncio.sleep(settle_seconds)
 
     # ── Kalibrierung ─────────────────────────────────────────────────
 

@@ -11,8 +11,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from custom_components.thermosmart import device_commands, handover as ho
+from custom_components.thermosmart import device_commands, handover as ho, trv_control
 from custom_components.thermosmart.coordinator import ThermoSmartCoordinator
+from custom_components.thermosmart.device_profiles import DeviceProfile
+from custom_components.thermosmart.device_profiles.profiles import EUROTRONIC_SPIRIT
 from custom_components.thermosmart.learning.clock import FakeClock
 from custom_components.thermosmart.learning.runtime.lifecycle import LearningRuntimeMode
 from custom_components.thermosmart.learning.runtime.pipeline import MAX_OBSERVATION_GAP_S
@@ -709,3 +711,112 @@ async def test_pause_never_raises(world):
     with patch.object(w.shadow._runtime, "discard_in_progress", side_effect=RuntimeError("x")):
         w.c.set_active_control(False)
     assert w.c._active_control is False and w.shadow.errors >= 1
+
+
+# ── HVAC watchdog ────────────────────────────────────────────────────────────
+
+WATCHDOG_MODES = ["off", "auto", "heat", "heat_cool", "cool", "dry", "fan_only"]
+
+
+def _watchdog_world(world, monkeypatch, mode, **kw):
+    """Record what the watchdog hands to the command layer, and what reaches the service."""
+    w = world(**kw)
+    w.c._active_control = True
+    for e in w.c.zone_cfg["climate_entities"]:
+        w.states[e][0] = mode
+        w.states[e][1]["hvac_modes"] = list(WATCHDOG_MODES)
+    layer = []
+    real = trv_control.async_device_command
+
+    async def spy(owner, domain, service, data, **kwargs):
+        layer.append((domain, service, dict(data), kwargs))
+        await real(owner, domain, service, data, **kwargs)
+    monkeypatch.setattr(trv_control, "async_device_command", spy)
+    return w, layer
+
+
+@pytest.mark.parametrize(("mode", "corrected"), [
+    ("auto", True), ("off", True), ("heat_cool", True), ("cool", True), ("dry", True),
+    ("fan_only", True), ("heat", False),
+])
+async def test_watchdog_corrects_the_same_modes_through_the_command_layer(
+        world, monkeypatch, mode, corrected):
+    w, layer = _watchdog_world(world, monkeypatch, mode, trvs=(TRV, TRV2))
+    await w.c._watchdog_hvac(w.c.zone_cfg, {})
+    expected = [("climate", "set_hvac_mode", {"entity_id": e, "hvac_mode": "heat"}, {})
+                for e in (TRV, TRV2)] if corrected else []
+    assert layer == expected
+    assert len(w.sent("set_hvac_mode")) == len(expected), "no command bypasses the layer"
+
+
+@pytest.mark.parametrize("case", ["window", "forecast", "profile", "no_heat", "unavailable"])
+async def test_watchdog_conditions_are_unchanged(world, monkeypatch, case):
+    w, layer = _watchdog_world(world, monkeypatch, "auto")
+    recommendation = {"window": {"window_open": True},
+                      "forecast": {"forecast_suppression": 100}}.get(case, {})
+    if case == "profile":
+        w.c._device_profiles[TRV] = DeviceProfile(
+            identifier="t", display_name="t", hvac_watchdog=False)
+    elif case == "no_heat":
+        w.states[TRV][1]["hvac_modes"] = ["auto", "off"]
+    elif case == "unavailable":
+        w.states[TRV][0] = "unavailable"
+    await w.c._watchdog_hvac(w.c.zone_cfg, recommendation)
+    assert not layer and not w.calls
+
+
+@pytest.mark.parametrize("reason", ["switch", "shutdown"])
+async def test_watchdog_sends_nothing_once_the_decision_is_revoked(world, monkeypatch, reason):
+    w, _ = _watchdog_world(world, monkeypatch, "auto", trvs=(TRV, TRV2))
+    if reason == "shutdown":
+        w.c._shutting_down = True
+    else:
+        monkeypatch.setattr(type(w.c), "cycle_obsolete", True)
+    await w.c._watchdog_hvac(w.c.zone_cfg, {})
+    assert not w.calls
+
+
+async def test_watchdog_failure_stays_with_its_device(world, monkeypatch):
+    """One device hangs, one refuses, one answers: the cycle goes on and writes setpoints."""
+    third = "climate.c"
+    monkeypatch.setattr(device_commands, "DEVICE_COMMAND_TIMEOUT_SECONDS", 0.05)
+    w, _ = _watchdog_world(world, monkeypatch, "auto", trvs=(TRV, TRV2, third))
+
+    def answer(domain, service, data):
+        if service != "set_hvac_mode":
+            return None
+        if data["entity_id"] == TRV:
+            return asyncio.sleep(30)
+        if data["entity_id"] == TRV2:
+            raise RuntimeError("rejected")
+        w.states[third][0] = data["hvac_mode"]
+        return None
+    w.on_call = answer
+    await asyncio.wait_for(w.cycle(), 5)
+    assert w.states[third][0] == "heat"
+    assert {c[2] for c in w.sent("set_temperature")} == {TRV, TRV2, third}
+    await w.cycle()
+    assert [c[2] for c in w.sent("set_hvac_mode")] == [TRV, TRV2], "retried, the third is fine"
+
+
+async def test_watchdog_keeps_the_pause_before_the_setpoint(world, monkeypatch):
+    """A device that needs its mode first gets the pause even if it reports the mode at once."""
+    w, _ = _watchdog_world(world, monkeypatch, "off")
+    w.c._device_profiles[TRV] = EUROTRONIC_SPIRIT
+    order = []
+
+    def record(domain, service, data):
+        order.append(service)
+        if service == "set_hvac_mode":
+            w.states[TRV][0] = data["hvac_mode"]
+    w.on_call = record
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds, *args):
+        if seconds == EUROTRONIC_SPIRIT.setpoint_delay_seconds:
+            order.append("pause")
+            seconds = 0
+        await real_sleep(seconds, *args)
+    monkeypatch.setattr(trv_control.asyncio, "sleep", sleep)
+    await w.cycle()
+    assert order[:3] == ["set_hvac_mode", "pause", "set_temperature"]

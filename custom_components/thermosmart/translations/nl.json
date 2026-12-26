@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: verwarmingsstoring – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: de thermostaat moet verwarmen tot **{setpoint}°C**, maar de kamertemperatuur daalt al **{minutes} minuten** (nu **{current}°C**, doel **{target}°C**).\n\nControleer de thermostaat, de radiator en de warmtebron."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: controleer de temperatuurbron"
     },

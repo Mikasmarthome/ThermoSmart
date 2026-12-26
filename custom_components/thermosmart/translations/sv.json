@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: uppvärmningsfel – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: termostaten ska värma till **{setpoint}°C**, men rumstemperaturen har sjunkit i **{minutes} minuter** (nu **{current}°C**, mål **{target}°C**).\n\nKontrollera termostaten, elementet och värmekällan."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: kontrollera temperaturkällan"
     },

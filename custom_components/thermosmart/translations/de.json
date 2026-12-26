@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: Heizungsausfall – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: Das Thermostat soll auf **{setpoint}°C** heizen, aber die Raumtemperatur fällt seit **{minutes} Minuten** (aktuell **{current}°C**, Ziel **{target}°C**).\n\nBitte Thermostat, Heizkörper und Wärmequelle prüfen."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: Bitte die Temperaturquelle prüfen"
     },

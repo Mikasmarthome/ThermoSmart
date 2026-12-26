@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: guasto riscaldamento – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: il termostato dovrebbe riscaldare a **{setpoint}°C**, ma la temperatura della stanza scende da **{minutes} minuti** (attuale **{current}°C**, obiettivo **{target}°C**).\n\nControllare il termostato, il radiatore e la fonte di calore."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: controllare la sorgente di temperatura"
     },

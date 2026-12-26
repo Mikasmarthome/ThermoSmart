@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: βλάβη θέρμανσης – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: ο θερμοστάτης πρέπει να θερμάνει στους **{setpoint}°C**, αλλά η θερμοκρασία δωματίου πέφτει εδώ και **{minutes} λεπτά** (τώρα **{current}°C**, στόχος **{target}°C**).\n\nΕλέγξτε τον θερμοστάτη, το καλοριφέρ και την πηγή θερμότητας."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: ελέγξτε την πηγή θερμοκρασίας"
     },

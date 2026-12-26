@@ -152,12 +152,6 @@ async def async_hand_back_temperature_sources(
 # English texts of the notifications, used when the translations cannot be loaded: these messages
 # ask the user to act, so they must not get lost. Same wording as "exceptions" in strings.json.
 _NOTIFICATION_TEXTS: dict[str, str] = {
-    "notify_heating_failure_title": (
-        "ThermoSmart: heating failure – {zone}"),
-    "notify_heating_failure": (
-        "**{zone}**: the thermostat should heat to **{setpoint}°C**, but the room temperature has "
-        "been falling for **{minutes} minutes** (currently **{current}°C**, target "
-        "**{target}°C**).\n\nPlease check the thermostat, the radiator and the heat source."),
     "notify_source_title": (
         "ThermoSmart: please check the temperature source"),
     "notify_source": (

@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: varmefeil – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: termostaten skal varme til **{setpoint}°C**, men romtemperaturen har falt i **{minutes} minutter** (nå **{current}°C**, mål **{target}°C**).\n\nKontroller termostaten, radiatoren og varmekilden."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: kontroller temperaturkilden"
     },

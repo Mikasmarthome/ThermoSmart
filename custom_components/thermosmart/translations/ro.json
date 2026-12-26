@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: defecțiune încălzire – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: termostatul ar trebui să încălzească la **{setpoint}°C**, dar temperatura camerei scade de **{minutes} minute** (acum **{current}°C**, țintă **{target}°C**).\n\nVerificați termostatul, radiatorul și sursa de căldură."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: verificați sursa de temperatură"
     },

@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart : défaillance du chauffage – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}** : le thermostat doit chauffer à **{setpoint}°C**, mais la température de la pièce baisse depuis **{minutes} minutes** (actuellement **{current}°C**, cible **{target}°C**).\n\nVeuillez vérifier le thermostat, le radiateur et la source de chaleur."
-    },
     "notify_source_title": {
       "message": "ThermoSmart : veuillez vérifier la source de température"
     },

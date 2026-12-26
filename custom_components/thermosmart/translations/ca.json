@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: error de calefacció – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: el termòstat hauria d'escalfar fins a **{setpoint}°C**, però la temperatura de l'habitació baixa des de fa **{minutes} minuts** (ara **{current}°C**, objectiu **{target}°C**).\n\nComproveu el termòstat, el radiador i la font de calor."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: comproveu la font de temperatura"
     },

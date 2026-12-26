@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: fallo de calefacción – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: el termostato debería calentar hasta **{setpoint}°C**, pero la temperatura de la habitación lleva **{minutes} minutos** bajando (ahora **{current}°C**, objetivo **{target}°C**).\n\nCompruebe el termostato, el radiador y la fuente de calor."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: compruebe la fuente de temperatura"
     },

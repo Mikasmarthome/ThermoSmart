@@ -20,6 +20,7 @@ import asyncio
 import logging
 import os
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, callback
@@ -264,6 +265,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return True
 
     # ── Zone-Entry: vollständiger Coordinator ───────────────────────
+    # Heating failures are no longer notified: close a notification left by an earlier version.
+    persistent_notification.async_dismiss(hass, f"thermosmart_heating_failure_{entry.entry_id}")
+
     def _sensor(key: str) -> str | None:
         return cfg.get(key) or None
 

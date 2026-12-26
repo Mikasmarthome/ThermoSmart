@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: повреда на отоплението – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: термостатът трябва да отоплява до **{setpoint}°C**, но стайната температура спада от **{minutes} минути** (в момента **{current}°C**, цел **{target}°C**).\n\nМоля, проверете термостата, радиатора и източника на топлина."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: моля, проверете източника на температура"
     },

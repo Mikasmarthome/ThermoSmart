@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: fűtési hiba – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: a termosztátnak **{setpoint}°C**-ra kellene fűtenie, de a szobahőmérséklet **{minutes} perce** csökken (jelenleg **{current}°C**, cél **{target}°C**).\n\nEllenőrizze a termosztátot, a radiátort és a hőforrást."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: ellenőrizze a hőmérsékletforrást"
     },

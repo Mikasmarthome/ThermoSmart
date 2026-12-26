@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: несправність опалення – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: термостат має нагрівати до **{setpoint}°C**, але температура в кімнаті знижується вже **{minutes} хв** (зараз **{current}°C**, ціль **{target}°C**).\n\nПеревірте термостат, радіатор і джерело тепла."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: перевірте джерело температури"
     },

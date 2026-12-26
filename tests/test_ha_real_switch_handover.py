@@ -196,6 +196,11 @@ def _notification(hass, notification_id):
     return pn._async_get_or_create_notifications(hass).get(notification_id)
 
 
+def _all_notifications(hass):
+    from homeassistant.components import persistent_notification as pn
+    return pn._async_get_or_create_notifications(hass)
+
+
 async def _failure_alarm(hass, c):
     """The room has been falling for longer than the alarm delay although heat is requested."""
     from datetime import timedelta
@@ -207,36 +212,71 @@ async def _failure_alarm(hass, c):
     return rec
 
 
-@pytest.mark.parametrize(("language", "title", "text"), [
-    ("en", "ThermoSmart: heating failure", "has been falling for **40 minutes**"),
-    ("de", "ThermoSmart: Heizungsausfall", "seit **40 Minuten**"),
-    ("xx", "ThermoSmart: heating failure", "has been falling for **40 minutes**"),
-])
-async def test_heating_failure_is_reported_in_the_language_of_the_instance(hass, language, title, text):
+async def test_heating_failure_is_shown_and_logged_but_not_notified(hass, caplog):
     entry, c, _ = await _zone(hass)
     await _on(hass, entry)
-    hass.config.language = language
+    set_sensor(hass, "temp_one", 18.0)
     rec = await _failure_alarm(hass, c)
+    c._check_heating_failure(rec)
+    assert c._heating_failure_notified is True      # the learning pause depends on it
+    assert caplog.text.count("HEATING FAILURE") == 1
+    await c.async_refresh()
     await hass.async_block_till_done()
-    nid = f"thermosmart_heating_failure_{entry.entry_id}"
-    shown = _notification(hass, nid)
-    assert shown["title"].startswith(title) and c.zone_name in shown["title"]
-    assert text in shown["message"] and "25.0°C" in shown["message"] and "{" not in shown["message"]
+    status = hass.states.get(entity_id(hass, "sensor", f"{entry.entry_id}_status"))
+    assert status.state == "heating_failure" and status.attributes["heating_failure"] is True
+    assert hass.states.get(entity_id(hass, "climate", f"{entry.entry_id}_climate")).attributes["heating_failure"] is True
+    assert _all_notifications(hass) == {}
+
     c._check_heating_failure({**rec, "trv_setpoint": 21.0, "current_temp": 21.0})
     await hass.async_block_till_done()
-    assert _notification(hass, nid) is None
+    assert c._heating_failure_notified is False and _all_notifications(hass) == {}
+
+
+async def test_heating_failure_notification_of_an_earlier_version_is_closed_at_setup(hass):
+    from homeassistant.components import persistent_notification as pn
+    assert await async_setup_component(hass, "persistent_notification", {})
+    entry = zone_entry(hass, "one", schedule_enabled=False)
+    kept = {f"thermosmart_handover_{entry.entry_id}", f"thermosmart_source_handback_{entry.entry_id}",
+            "thermosmart_heating_failure_other_zone"}
+    old = f"thermosmart_heating_failure_{entry.entry_id}"
+    for nid in (old, *kept):
+        pn.async_create(hass, "text", "title", nid)
+    removed = []
+    pn.async_register_callback(
+        hass, lambda kind, notes: removed.extend(notes) if kind is pn.UpdateType.REMOVED else None)
+    await add_trvs(hass, "trv_one")
+    await setup_entry(hass, entry)
+    assert removed == [old] and set(_all_notifications(hass)) == kept
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert removed == [old]
+
+
+@pytest.mark.parametrize(("language", "title", "text"), [
+    ("en", "ThermoSmart: please check the temperature source", "was removed or disabled"),
+    ("de", "ThermoSmart: Bitte die Temperaturquelle prüfen", "Die Zone **Room** wurde entfernt"),
+    ("xx", "ThermoSmart: please check the temperature source", "was removed or disabled"),
+])
+async def test_notification_is_in_the_language_of_the_instance(hass, language, title, text):
+    await _zone(hass)
+    hass.config.language = language
+    ho.notify_sources_unconfirmed(hass, "gone", "Room", ["select.source"])
+    await hass.async_block_till_done()
+    shown = _notification(hass, "thermosmart_source_handback_gone")
+    assert shown["title"] == title and text in shown["message"]
+    assert "select.source" in shown["message"] and "{" not in shown["message"]
 
 
 async def test_notification_is_not_lost_when_translations_cannot_be_loaded(hass, monkeypatch):
     async def broken(*_a, **_k):
         raise OSError("no translations")
     entry, c, _ = await _zone(hass)
-    await _on(hass, entry)
     hass.config.language = "de"
     monkeypatch.setattr(ho, "async_get_translations", broken)
-    await _failure_alarm(hass, c)
+    c._notify_handover(["notify_handover_setpoint"])
     await hass.async_block_till_done()
-    assert "heating failure" in _notification(hass, f"thermosmart_heating_failure_{entry.entry_id}")["title"]
+    message = _notification(hass, f"thermosmart_handover_{entry.entry_id}")["message"]
+    assert "Active Control is off" in message and "did not confirm its normal setpoint" in message
 
 
 async def test_handover_notification_lists_translated_reasons(hass):

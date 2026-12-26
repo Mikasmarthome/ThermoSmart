@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: napaka ogrevanja – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: termostat bi moral ogrevati na **{setpoint}°C**, vendar temperatura prostora pada že **{minutes} min** (trenutno **{current}°C**, cilj **{target}°C**).\n\nPreverite termostat, radiator in vir toplote."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: preverite vir temperature"
     },

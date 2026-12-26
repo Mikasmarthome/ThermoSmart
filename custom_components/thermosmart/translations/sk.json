@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: porucha vykurovania – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: termostat má kúriť na **{setpoint}°C**, ale teplota v miestnosti klesá už **{minutes} minút** (aktuálne **{current}°C**, cieľ **{target}°C**).\n\nSkontrolujte termostat, radiátor a zdroj tepla."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: skontrolujte zdroj teploty"
     },

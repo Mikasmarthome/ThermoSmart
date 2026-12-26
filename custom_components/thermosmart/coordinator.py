@@ -18,7 +18,7 @@ from homeassistant.util import dt as dt_util
 
 from .activity import build_heating_activity
 from .learning_view import LearningStatusMixin
-from .handover import HandoverMixin, async_create_notification
+from .handover import HandoverMixin
 from .sensor_outage import SensorOutageMixin
 from .temperature_source import read_source
 from .temperature_units import (
@@ -389,6 +389,7 @@ class ThermoSmartCoordinator(
 
         # Heizungsausfall-Erkennung
         self._heating_failure_since: datetime | None = None
+        # Confirmed failure: status, attributes and the learning pause depend on it (no notification is sent)
         self._heating_failure_notified: bool = False
         # State of the room reference: fresh (a configured sensor gives a valid reading),
         # unavailable (every configured sensor is unavailable, unknown, invalid or rejected) or
@@ -3221,7 +3222,7 @@ class ThermoSmartCoordinator(
           - Temperatur-Slope < –HEATING_FAILURE_SLOPE_THRESH (°C/min) für HEATING_FAILURE_DELAY_MIN
           - Kein offenes Fenster (das wäre erklärter Temperaturabfall)
 
-        Alarm: HA Persistent Notification + Log-Warning.
+        Alarm: Status, Attribute und Log-Warning (keine Benachrichtigung).
         Alarm wird automatisch quittiert wenn Zieltemperatur erreicht ist.
         """
         if not self._active_control:
@@ -3259,30 +3260,11 @@ class ThermoSmartCoordinator(
                     self.zone_name, trv_setpoint, current_temp,
                     f"{slope:.4f}" if slope is not None else "n/a", elapsed_min,
                 )
-                self.hass.async_create_task(
-                    async_create_notification(
-                        self.hass, f"thermosmart_heating_failure_{self.zone_id}",
-                        "notify_heating_failure",
-                        {
-                            "zone": self.zone_name, "setpoint": f"{trv_setpoint:.1f}",
-                            "minutes": f"{elapsed_min:.0f}", "current": f"{current_temp:.1f}",
-                            "target": f"{target:.1f}",
-                        },
-                        still_wanted=lambda: self._heating_failure_notified,
-                    )
-                )
         else:
             self._heating_failure_since = None
             # Alarm quittieren sobald Zieltemperatur erreicht
             if self._heating_failure_notified and current_temp >= target - 0.5:
                 self._heating_failure_notified = False
-                self.hass.async_create_task(
-                    self.hass.services.async_call(
-                        "persistent_notification", "dismiss",
-                        {"notification_id": f"thermosmart_heating_failure_{self.zone_id}"},
-                        blocking=False,
-                    )
-                )
 
     # ── TRV-Setpoint-Beobachtung ──────────────────────────────────────
 

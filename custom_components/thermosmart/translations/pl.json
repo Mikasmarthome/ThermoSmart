@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: awaria ogrzewania – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: termostat powinien grzać do **{setpoint}°C**, ale temperatura w pomieszczeniu spada od **{minutes} min** (obecnie **{current}°C**, cel **{target}°C**).\n\nSprawdź termostat, grzejnik i źródło ciepła."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: sprawdź źródło temperatury"
     },

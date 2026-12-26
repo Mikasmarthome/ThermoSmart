@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: falha de aquecimento – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: o termóstato deveria aquecer até **{setpoint}°C**, mas a temperatura da divisão está a descer há **{minutes} minutos** (atual **{current}°C**, objetivo **{target}°C**).\n\nVerifique o termóstato, o radiador e a fonte de calor."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: verifique a fonte de temperatura"
     },

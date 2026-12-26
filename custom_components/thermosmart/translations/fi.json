@@ -327,12 +327,6 @@
     }
   },
   "exceptions": {
-    "notify_heating_failure_title": {
-      "message": "ThermoSmart: lämmitysvika – {zone}"
-    },
-    "notify_heating_failure": {
-      "message": "**{zone}**: termostaatin pitäisi lämmittää lämpötilaan **{setpoint}°C**, mutta huonelämpötila on laskenut **{minutes} minuuttia** (nyt **{current}°C**, tavoite **{target}°C**).\n\nTarkista termostaatti, patteri ja lämmönlähde."
-    },
     "notify_source_title": {
       "message": "ThermoSmart: tarkista lämpötilalähde"
     },

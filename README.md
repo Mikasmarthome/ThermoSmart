@@ -245,7 +245,7 @@ Sets all zones to the configured vacation temperature (default 12 °C). Takes pr
 | `away` | All persons away *(for longer than the departure delay)* |
 | `vacation` | Vacation mode active |
 | `summer` | Summer mode — frost protection only |
-| `heating_failure` | Heating commanded but temperature falling 35+ min |
+| `heating_failure` | Heating commanded but temperature falling 35+ min (shown here and logged as a warning; no notification is sent) |
 | `disabled` | Active Control OFF, learning OFF |
 
 ---

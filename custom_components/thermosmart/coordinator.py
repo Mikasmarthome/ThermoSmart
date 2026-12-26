@@ -82,9 +82,10 @@ from .const import (
 from .device_profiles import DeviceProfile
 from .learning.clock import Clock, SystemClock
 from .learning.models.preheat_timing import ComfortStartLog
+from .learning.research_daily_schemas import WINDOW_CONTACT, WINDOW_TEMPERATURE_DROP
 from . import schedule
 from .weather_engine import WeatherEngine
-from .window import WindowMixin
+from .window import WindowMixin, WindowPauseLog
 from .season import SeasonMixin
 from .trv_control import TRVControlMixin, _DispatchStats
 from .maintenance import MaintenanceMixin
@@ -229,6 +230,8 @@ class ThermoSmartCoordinator(
         self._false_heating_since: dict[str, datetime] = {}
         # The last comfort starts and how warm the rooms were (diagnostics only).
         self._comfort_start_log = ComfortStartLog()
+        # The last window pauses (diagnostics only).
+        self._window_pause_log = WindowPauseLog()
         self._init_handover()
         self._init_sensor_outage()
         self._init_learning_status()
@@ -1553,6 +1556,7 @@ class ThermoSmartCoordinator(
             # transitions only (never every cycle) — pure event production,
             # no control effect. See _maybe_record_support_hold_events().
             self._maybe_record_support_hold_events(recommendation)
+            self._note_window_pause(cfg, recommendation)
 
             # External Temperature Input: nur bei Active Control (die Methode prüft das
             # selbst) – im Beobachtungsmodus werden keine Geräte beschrieben.
@@ -3157,6 +3161,24 @@ class ThermoSmartCoordinator(
                 heating_failure=self._heating_failure_notified)
         except Exception as err:
             _LOGGER.debug("ThermoSmart '%s': comfort start not logged: %s", self.zone_name, err)
+
+    def _note_window_pause(self, cfg: dict, recommendation: dict) -> None:
+        """Log of window pauses for the diagnostics. Never affects the cycle."""
+        try:
+            trigger = None
+            if recommendation.get("window_open"):
+                trigger = WINDOW_CONTACT if cfg.get("window_sensors") else WINDOW_TEMPERATURE_DROP
+            self._window_pause_log.observe(self._clock.now_utc(), trigger)
+            if self._learning_shadow is not None:
+                for (day, kind), minutes in self._window_pause_log.take_minutes().items():
+                    self._learning_shadow.record_window_pause_safe(day, kind, minutes)
+        except Exception as err:
+            _LOGGER.debug("ThermoSmart '%s': window pause not logged: %s", self.zone_name, err)
+
+    def window_pause_snapshot(self) -> list[dict]:
+        """The last window pauses (diagnostics), the times in the time zone of Home Assistant."""
+        return [{**e, **{k: dt_util.as_local(e[k]).isoformat() for k in ("start", "end") if e[k]}}
+                for e in self._window_pause_log.snapshot()]
 
     def comfort_start_snapshot(self) -> list[dict]:
         """The last comfort starts (diagnostics), the times in the time zone of Home Assistant."""

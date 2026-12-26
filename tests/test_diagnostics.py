@@ -165,6 +165,7 @@ class TestZoneEntryDiagnostics:
         coord.handover_snapshot.return_value = {"status": "completed"}
         coord.maintenance_snapshot.return_value = None
         coord.comfort_start_snapshot.return_value = []
+        coord.window_pause_snapshot.return_value = []
         coord._mode = "auto"
         coord.data = {"learning_confidence": 0.73}
         coord.learning_status_snapshot.return_value = {"maturity_pct": 73.0}
@@ -183,6 +184,7 @@ class TestZoneEntryDiagnostics:
             "handover": {"status": "completed"},
             "valve_maintenance": {"status": "none"},
             "comfort_starts": [],
+            "window_pauses": [],
             "current_mode": "auto",
             "confidence": 0.73,
         }

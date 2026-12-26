@@ -38,6 +38,7 @@ from ..research_daily_schemas import (
     ResearchDailyBucket,
     ResearchDailyObservation,
     add_trv_commands,
+    add_window_minutes,
 )
 from .retention import confirmed_time
 from .research_daily_serialization import (
@@ -175,6 +176,8 @@ def record_research_daily_observation(
         confidence_max=_max(bucket.confidence_max, confidence_sample),
         confidence_last=confidence_sample if confidence_sample is not None else bucket.confidence_last,
         trv_commands=add_trv_commands(bucket.trv_commands, observation.trv_commands),
+        window_pause_minutes=add_window_minutes(
+            bucket.window_pause_minutes, observation.window_pause_minutes),
     )
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from typing import Any, Mapping
 
 from homeassistant.core import CoreState
 
@@ -24,6 +25,10 @@ from .const import (
     WINDOW_SLOPE_MIN_POINTS,
     WINDOW_SLOPE_THRESHOLD,
 )
+from .learning.models.room_response import MAX_GAP_S, _num, _ts
+from .learning.research_daily_schemas import WINDOW_TRIGGERS
+from .learning.storage.capture_registry import EPISODE_RETENTION_DEFAULT
+from .learning.storage.retention import confirmed_time
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -248,3 +253,131 @@ class WindowMixin:
         self._slope_window_since = None
         self._slope_win_consec = 0
         self._slope_window_blocked = True
+
+
+# -- log of window pauses (diagnostics only) ----------------------------------------
+
+PAUSE_LOG_ENTRIES = 20
+PAUSE_CLOSED = "closed"           # the detection said so
+PAUSE_RESTART = "restart"         # a restart or reload ended it; "end" is when it was last seen
+
+
+class WindowPauseLog:
+    """The last window pauses of a zone: start, end, duration and what they were detected by.
+
+    Fed once per cycle with the decision that was made anyway; nothing reads it to control
+    anything. The duration is the observed time, so a gap or a clock change does not count."""
+
+    def __init__(self) -> None:
+        self.entries: list[dict[str, Any]] = []
+        self._run: dict[str, Any] | None = None        # the pause that is going on
+        self._first: datetime | None = None            # first and last cycle of this session
+        self._last: datetime | None = None
+        self._stored: tuple[dict[str, Any], datetime] | None = None   # open when the last session ended
+        self._minutes: dict[tuple[str, str], float] = {}
+
+    def observe(self, ts: datetime, trigger: str | None) -> None:
+        """Take in one cycle. ``trigger``: what detected the open window, None without a pause."""
+        if self._run is not None and self._last is not None:
+            self._count(self._run, self._last, ts)
+            if trigger != self._run["trigger"]:
+                run, self._run = self._run, None
+                self._finish(run, ts, PAUSE_CLOSED)
+        if trigger is not None and self._run is None:
+            self._run = {"start": ts, "trigger": trigger, "seconds": 0.0, "gap": False}
+        self._first, self._last = self._first or ts, ts
+        self._settle()
+
+    def _settle(self) -> None:
+        """Continue or end the pause of the last session. Needs its data and this session's first
+        cycle, which come in either order."""
+        if self._stored is None or self._first is None:
+            return
+        (old, last), self._stored = self._stored, None
+        run = self._run
+        if (run is not None and run["start"] == self._first and run["trigger"] == old["trigger"]
+                and 0 <= (self._first - last).total_seconds() <= MAX_GAP_S):
+            self._count(old, last, self._first)
+            run.update(start=old["start"], seconds=old["seconds"] + run["seconds"],
+                       gap=old["gap"] or run["gap"])
+        else:
+            self._finish(old, last, PAUSE_RESTART)
+
+    def _count(self, run: dict[str, Any], since: datetime, until: datetime) -> None:
+        if not 0 <= (until - since).total_seconds() <= MAX_GAP_S:
+            run["gap"] = True
+            return
+        run["seconds"] += (until - since).total_seconds()
+        since, until = since.astimezone(timezone.utc), until.astimezone(timezone.utc)
+        midnight = until.replace(hour=0, minute=0, second=0, microsecond=0)
+        for start, end in ((since, min(until, midnight)), (max(since, midnight), until)):
+            if end > start:
+                key = (start.date().isoformat(), run["trigger"])
+                self._minutes[key] = self._minutes.get(key, 0.0) + (end - start).total_seconds() / 60
+
+    def _finish(self, run: dict[str, Any], end: datetime, ended_by: str) -> None:
+        self.entries.append({**run, "end": end, "ended_by": ended_by})
+        self._prune(max(end, self._last or end))
+
+    def _prune(self, now: datetime) -> None:
+        """Same age limit and clock check as for the stored episodes, and a fixed number."""
+        reference = confirmed_time((e["end"] for e in self.entries), now)
+        if reference is not None:
+            oldest = reference - timedelta(days=EPISODE_RETENTION_DEFAULT.max_age_days)
+            self.entries = [e for e in self.entries if e["end"] >= oldest]
+        self.entries = self.entries[-PAUSE_LOG_ENTRIES:]
+
+    def take_minutes(self) -> dict[tuple[str, str], float]:
+        """Minutes of pause per (UTC day, trigger) since the last call."""
+        minutes, self._minutes = self._minutes, {}
+        return minutes
+
+    # -- output and persistence -----------------------------------------------------
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """The pauses, the oldest first; one that is still going on has no end."""
+        running = [] if self._run is None else [{**self._run, "end": None, "ended_by": None}]
+        return [{"start": e["start"], "end": e["end"], "duration_min": round(e["seconds"] / 60, 1),
+                 "trigger": e["trigger"], "ended_by": e["ended_by"], "gap": e["gap"]}
+                for e in self.entries + running]
+
+    @staticmethod
+    def _plain(run: Mapping[str, Any]) -> dict[str, Any]:
+        return {k: v.isoformat() if isinstance(v, datetime) else v for k, v in run.items()}
+
+    def serialize(self) -> dict[str, Any]:
+        run, last = self._run, self._last
+        if self._stored is not None:                   # not settled yet: pass it on
+            run, last = self._stored
+        return {"entries": [self._plain(e) for e in self.entries],
+                "run": None if run is None else self._plain(run),
+                "last": None if last is None else last.isoformat()}
+
+    @staticmethod
+    def _parse(data: Any, finished: bool) -> dict[str, Any] | None:
+        if not isinstance(data, Mapping):
+            return None
+        run = {"start": _ts(data.get("start")), "trigger": data.get("trigger"),
+               "seconds": _num(data.get("seconds"), 0.0, 1e9), "gap": data.get("gap") is True}
+        if run["start"] is None or run["seconds"] is None or run["trigger"] not in WINDOW_TRIGGERS:
+            return None
+        if finished:
+            run.update(end=_ts(data.get("end")), ended_by=data.get("ended_by"))
+            if run["end"] is None or run["ended_by"] not in (PAUSE_CLOSED, PAUSE_RESTART):
+                return None
+        return run
+
+    def restore(self, data: Any, now: datetime) -> None:
+        """Take over the log of an earlier session; malformed parts are ignored."""
+        if not isinstance(data, Mapping):
+            return
+        stored = data.get("entries") if isinstance(data.get("entries"), list) else []
+        known = {e["start"] for e in self.entries}
+        parsed = [e for e in (self._parse(d, True) for d in stored) if e is not None]
+        self.entries = [e for e in parsed if e["start"] not in known] + self.entries
+        self._prune(now)
+        run, last = self._parse(data.get("run"), False), _ts(data.get("last"))
+        if run is not None and last is not None and run["start"] not in known \
+                and (self._run is None or self._run["start"] != run["start"]):
+            self._stored = (run, last)
+            self._settle()

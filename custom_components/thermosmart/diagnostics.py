@@ -129,6 +129,8 @@ async def _zone_diagnostics(
             "valve_maintenance": coord.maintenance_snapshot() or {"status": "none"},
             # The last comfort starts of the schedule: planned, started, reached, how late.
             "comfort_starts": coord.comfort_start_snapshot(),
+            # The last window pauses: start, end, duration, contact or temperature drop.
+            "window_pauses": coord.window_pause_snapshot(),
             "current_mode": getattr(coord, "_mode", None),
             "confidence": round(
                 float(coord.learning_status_snapshot().get("maturity_pct", 0.0)) / 100.0, 3),

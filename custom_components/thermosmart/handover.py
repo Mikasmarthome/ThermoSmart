@@ -668,6 +668,7 @@ class HandoverMixin:
             "fallback": self.outage_persist(),
             "maintenance": self.maintenance_snapshot(),
             "comfort_starts": self._comfort_start_log.serialize(),
+            "window_pauses": self._window_pause_log.serialize(),
         }
 
     def handover_restore(self, data: Any) -> None:
@@ -711,6 +712,7 @@ class HandoverMixin:
         self.outage_restore(data.get("fallback"))
         self.maintenance_restore(data.get("maintenance"))
         self._comfort_start_log.restore(data.get("comfort_starts"))
+        self._window_pause_log.restore(data.get("window_pauses"), self._clock.now_utc())
         if self._active_control:
             return
         resumes = data.get("resumes")

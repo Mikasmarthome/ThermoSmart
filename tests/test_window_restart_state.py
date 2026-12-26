@@ -15,14 +15,21 @@ Pure-Python harness (MagicMock hass, FakeClock); runs on the Windows host and in
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
 from homeassistant.core import CoreState
 
+from custom_components.thermosmart.export import _learning_research_daily_export
 from custom_components.thermosmart.learning.clock import FakeClock
+from custom_components.thermosmart.learning.storage.research_daily_serialization import (
+    deserialize_research_daily_bucket,
+)
+from custom_components.thermosmart.window import PAUSE_LOG_ENTRIES, WindowPauseLog
 from tests.helpers import make_coordinator, make_state
+from tests.test_switch_safety_handover import T, world  # noqa: F401  (fixture)
 
 _T0 = datetime(2026, 12, 10, 7, 0, tzinfo=timezone.utc)
 W1, W2, W3 = "binary_sensor.w1", "binary_sensor.w2", "binary_sensor.w3"
@@ -714,3 +721,200 @@ def test_learning_is_untouched_without_a_window_detection():
         lambda h: 21.0 - 1.2 * max(0.0, h - 3.0), lambda h: 21.0 if h < 2.5 else 8.0, 9)
     assert not any(c["window"] or c["blocked"] or c["learning_window"] for c in cycles)
     assert shadow.read_heat_loss_rate_safe()[1] == "valid"
+
+
+# ── Log of window pauses (diagnostics only) ──────────────────────────────────
+
+def _saved(data):
+    return json.loads(json.dumps(data))
+
+
+def _pauses(log):
+    return [(p["trigger"], p["duration_min"], p["ended_by"]) for p in log.snapshot()]
+
+
+def _feed(log, start, triggers, step=5):
+    for i, trigger in enumerate(triggers):
+        log.observe(start + timedelta(minutes=i * step), trigger)
+    return start + timedelta(minutes=(len(triggers) - 1) * step)
+
+
+def test_log_shows_start_end_duration_and_trigger():
+    log = WindowPauseLog()
+    _feed(log, _T0, [None, "contact", "contact", "contact", None, "temperature_drop", None, "contact"])
+    closed, drop, running = log.snapshot()
+    assert closed == {"start": _T0 + timedelta(minutes=5), "end": _T0 + timedelta(minutes=20),
+                      "duration_min": 15.0, "trigger": "contact", "ended_by": "closed", "gap": False}
+    assert (drop["trigger"], drop["duration_min"]) == ("temperature_drop", 5.0)
+    assert running["end"] is None and running["ended_by"] is None
+    assert log.take_minutes() == {("2026-12-10", "contact"): 15.0, ("2026-12-10", "temperature_drop"): 5.0}
+    assert log.take_minutes() == {}, "every minute is handed over once"
+
+
+def test_minutes_are_split_at_midnight_utc():
+    log = WindowPauseLog()
+    _feed(log, datetime(2026, 12, 10, 23, 53, tzinfo=timezone.utc), ["contact", "contact", "contact", None])
+    assert log.take_minutes() == {("2026-12-10", "contact"): 7.0, ("2026-12-11", "contact"): 8.0}
+
+
+@pytest.mark.parametrize("jump", [timedelta(minutes=16), timedelta(hours=-5), timedelta(days=900)])
+def test_a_gap_or_a_clock_change_is_marked_and_not_counted(jump):
+    log = WindowPauseLog()
+    last = _feed(log, _T0, ["contact", "contact"])
+    _feed(log, last + jump, ["contact", None])
+    (pause,) = log.snapshot()
+    assert pause["duration_min"] == 10.0 and pause["gap"] is True
+    assert sum(log.take_minutes().values()) == 10.0
+
+
+@pytest.mark.parametrize("restore_first", [True, False])
+@pytest.mark.parametrize(("minutes", "trigger", "expected"), [
+    (3, "contact", [("contact", 18.0, "closed")]),                        # goes on: one pause
+    (3, None, [("contact", 10.0, "restart")]),                            # not seen open any more
+    (3, "temperature_drop", [("contact", 10.0, "restart"), ("temperature_drop", 5.0, "closed")]),
+    (60, "contact", [("contact", 10.0, "restart"), ("contact", 5.0, "closed")]),
+])
+def test_restart_during_an_open_pause(restore_first, minutes, trigger, expected):
+    old = WindowPauseLog()
+    last = _feed(old, _T0, ["contact"] * 3)
+    data, again = _saved(old.serialize()), last + timedelta(minutes=minutes)
+    log = WindowPauseLog()
+    if restore_first:
+        log.restore(data, again)
+        assert _saved(log.serialize())["run"] == data["run"], "a second restart loses nothing"
+    log.observe(again, trigger)
+    if not restore_first:                                # the first refresh runs before the switch
+        log.restore(data, again)
+    log.observe(again + timedelta(minutes=5), None)
+    assert _pauses(log) == expected
+    assert log.snapshot()[0]["start"] == _T0
+    if expected[0][2] == "restart":
+        assert log.snapshot()[0]["end"] == last, "the last time it was seen"
+    log.restore(data, again)
+    assert _pauses(log) == expected, "restoring twice adds nothing"
+    assert sum(log.take_minutes().values()) == sum(e[1] for e in expected) - 10.0
+
+
+def test_log_is_bounded_and_ages_like_the_episodes():
+    log = WindowPauseLog()
+    for hour in range(PAUSE_LOG_ENTRIES + 5):
+        _feed(log, _T0 + timedelta(hours=hour), ["contact", None])
+    assert len(log.entries) == PAUSE_LOG_ENTRIES and log.entries[0]["start"] == _T0 + timedelta(hours=5)
+
+    log = WindowPauseLog()
+    _feed(log, _T0, ["contact", None])
+    for day in range(100, 106):
+        _feed(log, _T0 + timedelta(days=day), ["contact", None])
+    assert len(log.entries) == 7, "six days do not confirm the clock"
+    for day in (106, 107):
+        _feed(log, _T0 + timedelta(days=day), ["contact", None])
+    assert [e["start"] for e in log.entries][0] == _T0 + timedelta(days=100)
+
+
+def test_log_survives_damaged_data():
+    good = WindowPauseLog()
+    _feed(good, _T0, ["contact", None, "contact"])
+    data = _saved(good.serialize())
+    for bad in (None, 5, {}, {"entries": 5, "run": 5, "last": 5}, {"entries": [5, {}, {"trigger": "contact"}]},
+                {"entries": [{**data["entries"][0], "trigger": W1}], "run": {**data["run"], "start": "x"},
+                 "last": data["last"]},
+                {"entries": [{**data["entries"][0], "ended_by": "x"}], "run": data["run"], "last": None}):
+        log = WindowPauseLog()
+        log.restore(bad, _T0)
+        log.observe(_T0, None)
+        assert log.snapshot() == []
+
+
+def _exported(w):
+    block = _learning_research_daily_export(w.c, now=w.clock.now_utc())
+    assert block["available"], block
+    return [d.get("window_pause_minutes") for d in block["daily"]], block["summary"].get("window_pause_minutes")
+
+
+def _next_session(world, w, **kw):
+    n = world(learning=True, now=w.clock.now_utc(), store=None, **kw)
+    n.shadow._research_daily_buckets = w.shadow.research_daily_snapshot()
+    n.states.update(w.states)
+    n.c._active_control = True
+    return n
+
+
+@pytest.mark.parametrize("still_open", [True, False])
+async def test_contact_pause_over_a_restart_in_the_real_cycle(world, still_open):  # noqa: F811
+    cfg = {"window_sensors": [W1]}
+    w = world(learning=True, cfg=cfg)
+    w.c._active_control = True
+    w.states[W1] = ["off", {}]
+    await w.cycle()
+    w.states[W1][0] = "on"
+    for _ in range(4):
+        assert (await w.cycle())["window_open"] is True
+    n = _next_session(world, w, cfg=cfg)
+    if not still_open:
+        n.states[W1][0] = "unavailable"                  # not known yet after a restart
+    assert (await n.cycle())["window_open"] is still_open     # runs before the switch is restored
+    n.c.handover_restore(_saved(w.c.handover_persist()))
+    n.states[W1][0] = "off"
+    await n.cycle()                                      # close delay (2 min): still a pause
+    await n.cycle()
+    (pause,) = n.c.window_pause_snapshot()
+    assert pause["trigger"] == "contact" and pause["gap"] is False
+    assert (pause["duration_min"], pause["ended_by"]) == ((30.0, "closed") if still_open else (15.0, "restart"))
+    assert _exported(n) == ([{"contact": pause["duration_min"]}], {"contact": pause["duration_min"]})
+    assert W1 not in json.dumps(n.c.window_pause_snapshot()) + json.dumps(n.c.handover_persist()["window_pauses"])
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_temperature_drop_pause_in_the_real_cycle(world, restart):  # noqa: F811
+    w = world(learning=True, room=21.0)
+    w.c._active_control = True
+    room, seen = 21.0, []
+    for i in range(24):
+        room -= 0.75 if 3 <= i < 9 else 0.0
+        w.states[T][0] = str(round(room, 1))
+        seen.append((await w.cycle())["window_open"])
+        if restart and sum(seen) == 3:
+            restart_at, old = i, w
+            w = _next_session(world, w, room=room)
+            w.c.handover_restore(_saved(old.c.handover_persist()))
+            break
+    if restart:
+        assert (await w.cycle())["window_open"] is False, "the fall is measured anew"
+        await w.cycle()
+        assert restart_at and _pauses(w.c._window_pause_log) == [("temperature_drop", 10.0, "restart")]
+        assert _exported(w)[1] == {"temperature_drop": 10.0}
+        return
+    (pause,) = w.c.window_pause_snapshot()
+    assert (pause["trigger"], pause["ended_by"]) == ("temperature_drop", "closed")
+    assert pause["duration_min"] == sum(seen) * 5.0 > 0
+    assert _exported(w) == ([{"temperature_drop": pause["duration_min"]}],
+                            {"temperature_drop": pause["duration_min"]})
+
+
+async def test_watching_changes_neither_detection_nor_commands_nor_learning(world):  # noqa: F811
+    async def run(how):
+        w = world(learning=True, cfg={"window_sensors": [W1]})
+        w.c._active_control = True
+        if how == "off":
+            w.c._note_window_pause = lambda *a: None
+        elif how == "broken":
+            w.c._window_pause_log = None
+        out = []
+        for i in range(20):
+            w.states[W1] = ["on" if 5 <= i < 12 else "off", {}]
+            zone = await w.cycle()
+            out.append((zone["window_open"], zone["effective_target"], list(w.calls)))
+        return out, w.zr.orchestrator.serialize_models()
+
+    expected = await run("off")
+    assert any(window for window, *_ in expected[0])
+    assert await run("on") == expected
+    assert await run("broken") == expected, "a failure of the log never reaches the cycle"
+
+
+def test_damaged_stored_minutes_are_dropped_and_the_day_is_kept():
+    raw = {"schema_version": 1, "bucket_date": "2026-01-13", "window_hold_count": 2}
+    for bad, kept in (({"contact": 5, "temperature_drop": -1, W1: 3}, {"contact": 5.0}), (7, {}), (None, {}),
+                      ({"contact": float("nan"), "temperature_drop": True}, {})):
+        bucket = deserialize_research_daily_bucket({**raw, "window_pause_minutes": bad})
+        assert bucket.window_hold_count == 2 and bucket.window_pause_minutes == kept

@@ -1059,6 +1059,16 @@ class LearningShadowController:
         except Exception as err:
             self._research_daily_last_error = str(err)
 
+    def record_window_pause_safe(self, day: str, trigger: str, minutes: float) -> None:
+        """Add minutes of window pause to a day's bucket (diagnostics only). Never raises."""
+        from ..research_daily_schemas import ResearchDailyObservation
+
+        try:
+            self.record_research_daily_observation_safe(ResearchDailyObservation(
+                bucket_date=day, window_pause_minutes={trigger: minutes}))
+        except Exception as err:
+            self._research_daily_last_error = str(err)
+
     async def _async_load_research_daily_safe(self) -> None:
         """Load persisted research daily buckets via
         LearningCaptureStores.research_daily_store().

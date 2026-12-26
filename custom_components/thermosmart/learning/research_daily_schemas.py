@@ -112,6 +112,24 @@ def add_trv_commands(*parts: Any) -> dict[str, dict[str, int]]:
     return clean_trv_commands(total)
 
 
+# What a window pause was detected by: a window contact, or the drop of the room temperature.
+WINDOW_CONTACT, WINDOW_TEMPERATURE_DROP = WINDOW_TRIGGERS = ("contact", "temperature_drop")
+
+
+def clean_window_minutes(raw: Any) -> dict[str, float]:
+    """``{trigger: minutes}`` with known triggers and positive, finite minutes only."""
+    if not isinstance(raw, Mapping):
+        return {}
+    return {t: float(v) for t in WINDOW_TRIGGERS
+            if type(v := raw.get(t)) in (int, float) and math.isfinite(v) and v > 0}
+
+
+def add_window_minutes(*parts: Any) -> dict[str, float]:
+    """Sum of several ``{trigger: minutes}`` mappings; the inputs stay unchanged."""
+    cleaned = [clean_window_minutes(part) for part in parts]
+    return clean_window_minutes({t: sum(c.get(t, 0.0) for c in cleaned) for t in WINDOW_TRIGGERS})
+
+
 @dataclass(frozen=True)
 class ResearchDailyBucket:
     """One materialised, bounded per-day aggregate for one zone's Research
@@ -167,6 +185,9 @@ class ResearchDailyBucket:
 
     # {"trv_<position in the zone's configuration>": {command kind: count}}
     trv_commands: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+
+    # {trigger: minutes of window pause}
+    window_pause_minutes: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _validate_bucket_date(self.bucket_date)
@@ -248,6 +269,7 @@ class ResearchDailyObservation:
     confidence: Optional[float] = None              # one new confidence reading, if any
 
     trv_commands: Mapping[str, Mapping[str, int]] = field(default_factory=dict)  # newly sent
+    window_pause_minutes: Mapping[str, float] = field(default_factory=dict)       # newly passed
 
     def __post_init__(self) -> None:
         _validate_bucket_date(self.bucket_date)

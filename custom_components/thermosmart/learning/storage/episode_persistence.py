@@ -25,13 +25,13 @@ mutates the ``episode`` objects passed in, nor the input ``payload`` in place
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Mapping, Sequence
 
 from ..registry import EpisodeRegistry
 from .episode_serialization import serialize_episode
-from .retention import evaluate_episode_retention
+from .retention import _episode_timestamp, confirmed_time, evaluate_episode_retention
 
 
 @dataclass(frozen=True)
@@ -70,8 +70,15 @@ def _prune_entries_by_type(
     of ``entries``. Mutates and returns the SAME dict (caller already owns a
     private copy). Never raises — a failed evaluation for one type leaves
     that type's entries untouched and continues with the others.
+
+    The age is measured from a time that the episodes of all types confirm, not from the system
+    clock alone. Without such a time only the record limit applies.
     """
     pruned: list[str] = []
+    try:
+        reference = confirmed_time(map(_episode_timestamp, entries.values()), now_utc)
+    except Exception:
+        reference = None  # no usable clock -> nothing is too old
     for etype_value in episode_type_values:
         try:
             definition = _definition_for_type(episode_registry, etype_value)
@@ -81,8 +88,11 @@ def _prune_entries_by_type(
                 eid: e for eid, e in entries.items()
                 if isinstance(e, Mapping) and e.get("episode_type") == etype_value
             }
+            policy = definition.retention
+            if reference is None:
+                policy = replace(policy, max_age_days=None)
             decision = evaluate_episode_retention(
-                {"episodes": group}, policy=definition.retention, now_utc=now_utc,
+                {"episodes": group}, policy=policy, now_utc=reference or now_utc,
             )
         except Exception:
             continue  # non-fatal: registry/retention failure leaves entries as-is
@@ -177,7 +187,7 @@ def prune_episode_entries(
 
     A standalone maintenance pass with per-type grouping,
     purely in-memory (no storage I/O). Useful for re-running retention on an
-    already-loaded payload, e.g. right before a save. Never raises.
+    already-loaded payload, e.g. right after a load. Never raises.
     """
     entries = _episodes_dict(payload)
     present_types = {

@@ -403,8 +403,9 @@ class TestEpisodeRetentionAllTypes:
         stored = {
             "old_cooling": {"episode_type": "passive_cooling",
                             "end_ts": (now - timedelta(days=105)).isoformat()},
-            "recent_cooling": {"episode_type": "passive_cooling",
-                               "end_ts": (now - timedelta(days=10)).isoformat()},
+            **{f"recent_cooling_{d}": {"episode_type": "passive_cooling",
+                                       "end_ts": (now - timedelta(days=d)).isoformat()}
+               for d in range(1, 8)},
         }
         result = append_completed_episode(
             {"episodes": stored}, self._outcome(now),
@@ -412,5 +413,164 @@ class TestEpisodeRetentionAllTypes:
         )
         kept = result.updated_payload["episodes"]
         assert result.pruned_episode_ids == ("old_cooling",)
-        assert set(kept) == {"recent_cooling", "new"}
+        assert set(kept) == set(stored) - {"old_cooling"} | {"new"}
         assert "old_cooling" in stored      # input payload not mutated
+
+
+# ── H. A wrong system clock must not delete what is still valid ───────────────────
+
+_NOW = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+
+
+def _episode(eid, end):
+    return dataclasses.replace(TestEpisodeRetentionAllTypes()._outcome(end), episode_id=eid)
+
+
+def _daily(days, now=_NOW):
+    """One stored episode a day; the id says how many days ago it was."""
+    from custom_components.thermosmart.learning.storage.episode_serialization import serialize_episode
+    return {f"d{d}": serialize_episode(_episode(f"d{d}", now - timedelta(days=d))) for d in days}
+
+
+class _EpisodeFile:
+    def __init__(self, episodes):
+        self.payload = {"episodes": episodes}
+        self.saves = 0
+
+    async def load(self):
+        return self.payload
+
+    async def save(self, payload, *, now_utc=None, flush=False):
+        self.payload = payload
+        self.saves += 1
+
+
+async def _session(file, now):
+    """A new Home Assistant session that starts with this clock."""
+    from custom_components.thermosmart.learning.clock import FakeClock
+    clock = FakeClock(now)
+    coord = make_recording_coordinator()
+    sh = attach_shadow(coord, store=FakeStore(), clock=clock)
+    if sh._capture_stores is None:
+        await sh.async_setup()
+        sh._episode_history, sh._episode_store_blocked = {}, False
+    sh._capture_stores.episodes_store = lambda: file
+    await sh._async_load_episode_history_safe()
+    assert sh.episode_last_error() is None
+    return sh, clock
+
+
+# Real age in days that must survive everything: the limit is 90.
+_VALID = {f"d{d}" for d in range(0, 90)}
+_WRONG = [timedelta(days=d) for d in (-20000, -400, -200, -91, -30, -1, 1, 30, 60, 89, 91, 200, 400, 20000)]
+
+
+class TestWrongClock:
+    @pytest.mark.parametrize("off", _WRONG, ids=lambda o: f"{o.days}d")
+    @pytest.mark.parametrize("days_wrong", [0, 1, 5])
+    async def test_nothing_valid_is_lost_while_wrong_nor_after_the_correction(self, off, days_wrong):
+        file = _EpisodeFile(_daily(range(0, 100)))
+        sh, clock = await _session(file, _NOW + off)
+        assert _VALID <= set(sh.episode_history_snapshot()), "the start alone"
+        for day in range(days_wrong + 1):                  # several episodes, all with the wrong time
+            for hour in (0, 4):
+                clock.set_utc(_NOW + off + timedelta(days=day, hours=hour))
+                sh.record_completed_episode_safe(_episode(f"w{day}_{hour}", clock.now_utc()))
+        assert _VALID <= set(sh.episode_history_snapshot()), "recording with a wrong clock"
+        await sh._async_save_episode_history_safe(flush=True)
+        assert _VALID <= set(file.payload["episodes"])
+
+        real = _NOW + timedelta(days=days_wrong, hours=6)
+        sh, clock = await _session(file, real)             # the clock is right again
+        sh.record_completed_episode_safe(_episode("after", clock.now_utc()))
+        await sh._async_save_episode_history_safe(flush=True)
+        kept = set(file.payload["episodes"])
+        assert {f"d{d}" for d in range(0, 90 - days_wrong)} | {"after"} <= kept
+
+    async def test_clock_corrected_within_the_session(self):
+        file = _EpisodeFile(_daily(range(0, 90)))
+        sh, clock = await _session(file, _NOW)
+        for off in (timedelta(days=200), timedelta(0), timedelta(days=-200), timedelta(0)):
+            clock.set_utc(_NOW + off)
+            sh.record_completed_episode_safe(_episode(f"x{off.days}", clock.now_utc()))
+            assert _VALID <= set(sh.episode_history_snapshot()), off
+
+    async def test_the_record_limit_does_not_favour_a_wrong_clock(self):
+        """A full store with the clock behind: the wrongly dated record gives way, not a valid one."""
+        full = _daily([h / 24 for h in range(500)])        # one an hour, the limit of 500
+        sh, clock = await _session(_EpisodeFile(full), _NOW - timedelta(days=200))
+        assert set(sh.episode_history_snapshot()) == set(full)
+        sh.record_completed_episode_safe(_episode("behind", clock.now_utc()))
+        assert set(sh.episode_history_snapshot()) == set(full)
+
+    async def test_after_a_long_break_old_episodes_go_once_a_week_confirms_the_time(self):
+        file = _EpisodeFile(_daily(range(0, 30)))
+        later = _NOW + timedelta(days=150)
+        sh, clock = await _session(file, later)
+        for day in range(7):
+            assert {f"d{d}" for d in range(30)} <= set(sh.episode_history_snapshot()), day
+            clock.set_utc(later + timedelta(days=day))
+            sh.record_completed_episode_safe(_episode(f"n{day}", clock.now_utc()))
+        assert set(sh.episode_history_snapshot()) == {f"n{d}" for d in range(7)}
+
+
+class TestOldFileIsLimitedOnLoad:
+    async def test_episodes_past_the_limit_are_dropped_and_the_old_file_stays(self):
+        import copy
+
+        from custom_components.thermosmart.learning.storage import naming
+        from custom_components.thermosmart.learning.storage.stores import EpisodesStore
+        pair = naming.episodes_key_pair("lz")
+        old = {"store_schema_version": 1, "data": {"episodes": _daily([*range(0, 97), 105, 300])}}
+        before = copy.deepcopy(old)
+        files = {pair.current: _Store(), pair.legacy: _Store(data=old)}
+
+        class Factory:
+            def create(self, key, version):
+                return files[key]
+        store = EpisodesStore(Factory(), "lz")
+        sh, _clock = await _session(store, _NOW)
+        kept = set(sh.episode_history_snapshot())
+        assert _VALID <= kept and not kept & {"d105", "d300"}
+        assert kept == {f"d{d}" for d in range(0, 97)}, "90 days and the week that confirms the time"
+        await sh._async_save_episode_history_safe(flush=True)
+        assert set(files[pair.current].data["data"]["episodes"]) == kept
+        assert files[pair.legacy].saves == 0 and files[pair.legacy].data == before
+
+    async def test_a_file_within_the_limit_is_not_written_again(self):
+        sh, _clock = await _session(_EpisodeFile(_daily(range(0, 80))), _NOW)
+        assert len(sh.episode_history_snapshot()) == 80 and not sh._episode_save_needed
+
+    async def test_undated_and_few_episodes_are_kept(self):
+        sh, _clock = await _session(_EpisodeFile(_daily([0, 1, 2, 3, 4, 200])), _NOW)
+        assert "d200" in sh.episode_history_snapshot(), "five days do not confirm a time"
+
+
+class TestDailyDataWithAWrongClock:
+    @pytest.mark.parametrize("off", _WRONG, ids=lambda o: f"{o.days}d")
+    def test_no_day_of_the_last_year_is_lost(self, off):
+        from custom_components.thermosmart.learning.storage.research_daily_persistence import (
+            prune_research_daily_buckets as prune,
+        )
+        today = _NOW.date()
+
+        def add(buckets, day):
+            return {**buckets, day.isoformat(): {"bucket_date": day.isoformat()}}
+        buckets = {}
+        for d in range(0, 380):
+            buckets = add(buckets, today - timedelta(days=d))
+        valid = {(today - timedelta(days=d)).isoformat() for d in range(0, 360)}
+        for day in range(5):
+            wrong = _NOW + off + timedelta(days=day)
+            buckets = prune({"buckets": add(buckets, wrong.date())}, now_utc=wrong).updated_payload["buckets"]
+            assert valid <= set(buckets)
+        buckets = prune({"buckets": buckets}, now_utc=_NOW).updated_payload["buckets"]
+        assert valid <= set(buckets)
+
+    def test_days_past_the_limit_still_go(self):
+        from custom_components.thermosmart.learning.storage.research_daily_persistence import (
+            prune_research_daily_buckets as prune,
+        )
+        days = [(_NOW - timedelta(days=d)).date().isoformat() for d in range(0, 390)]
+        result = prune({"buckets": {d: {"bucket_date": d} for d in days}}, now_utc=_NOW)
+        assert len(result.keep_bucket_dates) == 372 and result.keep_bucket_dates[-1] == days[0]

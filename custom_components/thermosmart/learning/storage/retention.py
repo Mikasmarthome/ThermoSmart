@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Mapping, Optional
+from typing import Iterable, Mapping, Optional
 
 from ..registry import RetentionPolicy
 
@@ -39,6 +39,34 @@ def _parse_iso_utc(value: object) -> Optional[datetime]:
         return dt
     except (ValueError, AttributeError):
         return None
+
+
+# ── Clock check ───────────────────────────────────────────────────────────────
+
+# Records of this many different days have to agree that a time has been reached before
+# anything is deleted for its age.
+CLOCK_CONFIRM_DAYS = 7
+
+
+def confirmed_time(timestamps: Iterable[Optional[datetime]], now_utc: datetime) -> Optional[datetime]:
+    """The time to measure an age from, or None when nothing may be deleted for its age.
+
+    The system clock alone is no reason to delete: it can be months ahead, e.g. right after a
+    start without a network, and what it stamps then is ahead as well. So the age is measured
+    from the newest record on the CLOCK_CONFIRM_DAYS-th newest day, never from later than now.
+    A wrong clock has no effect as long as it stamped records on fewer days than that, however
+    far it is off. The price is that records live a few days longer, and longer after a break.
+    A clock that is behind never makes a record older.
+    """
+    newest_of_day: dict = {}
+    for ts in timestamps:
+        if ts is not None:
+            day = ts.astimezone(timezone.utc).date()
+            newest_of_day[day] = max(ts, newest_of_day.get(day, ts))
+    if len(newest_of_day) < CLOCK_CONFIRM_DAYS:
+        return None
+    day = sorted(newest_of_day, reverse=True)[CLOCK_CONFIRM_DAYS - 1]
+    return min(now_utc, newest_of_day[day])
 
 
 # ── Episode retention ─────────────────────────────────────────────────────────
@@ -86,7 +114,7 @@ def evaluate_episode_retention(
             episode's end_ts (or start_ts fallback). ``max_records`` (if set)
             caps the total episode count, evicting the oldest known timestamp
             first.
-        now_utc: reference clock for age comparisons.
+        now_utc: reference time for age comparisons (see ``confirmed_time()``).
 
     Returns:
         EpisodeRetentionDecision. Never raises.

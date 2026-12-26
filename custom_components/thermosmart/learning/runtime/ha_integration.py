@@ -408,6 +408,15 @@ class LearningShadowController:
                     continue  # unknown type / schema mismatch / malformed -> skip
                 rebuilt[eid] = dict(entry)
             self._episode_history = rebuilt
+            # Data of an earlier version was never limited; a file that is only read stays as it is.
+            from datetime import datetime
+            from ..storage.episode_persistence import prune_episode_entries
+            result = prune_episode_entries(
+                {"episodes": rebuilt}, episode_registry=self._capture_stores.episode_registry,
+                now_utc=datetime.fromisoformat(self._utcnow_iso()))
+            if result.pruned_episode_ids:
+                self._episode_history = result.updated_payload["episodes"]
+                self._episode_save_needed = True
         except Exception as err:
             self._episode_last_error = str(err)
 

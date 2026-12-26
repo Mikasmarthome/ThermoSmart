@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Mapping, Optional
 
 from ..registry import RetentionPolicy
@@ -39,6 +39,7 @@ from ..research_daily_schemas import (
     ResearchDailyObservation,
     add_trv_commands,
 )
+from .retention import confirmed_time
 from .research_daily_serialization import (
     deserialize_research_daily_bucket,
     serialize_research_daily_bucket,
@@ -271,25 +272,35 @@ def prune_research_daily_buckets(
 
     Age (``policy.max_age_days``) is evaluated first, using each entry's own
     ``bucket_date`` — an entry with a missing/malformed ``bucket_date`` is
-    always kept (mirrors ``retention.py``'s conservative "unknown timestamp
-    -> keep" contract for episodes: it can never be safely aged
-    out). If ``policy.max_records`` still caps the survivors, eviction is
+    always kept, and the age is measured from a time that the buckets confirm, not from the
+    system clock alone (``retention.confirmed_time()``). Both mirror the conservative contract
+    for episodes: what cannot be dated safely is never aged out. If
+    ``policy.max_records`` still caps the survivors, eviction is
     oldest-``bucket_date``-first among entries with a KNOWN date — unknown-
     date entries are excluded from eviction, never assumed oldest (same
     conservative pattern). Output is stable-sorted by ``bucket_date``.
     """
     entries = _buckets_dict(payload)
-    now_date = now_utc.date() if isinstance(now_utc, datetime) else now_utc
+
+    def _day_start(key: str) -> Optional[datetime]:
+        entry = entries.get(key)
+        day = _parse_bucket_date(entry.get("bucket_date") if isinstance(entry, Mapping) else key)
+        return None if day is None else datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+
+    try:
+        reference = confirmed_time(map(_day_start, entries), now_utc)
+    except Exception:
+        reference = None  # no usable clock -> nothing is too old
 
     def _is_age_candidate(key: str) -> bool:
-        if policy.max_age_days is None:
+        if policy.max_age_days is None or reference is None:
             return False
         entry = entries.get(key)
         bucket_date_value = entry.get("bucket_date") if isinstance(entry, Mapping) else key
         parsed = _parse_bucket_date(bucket_date_value)
         if parsed is None:
             return False  # missing/malformed date -> conservative keep
-        age_days = (now_date - parsed).days
+        age_days = (reference.date() - parsed).days
         return age_days > policy.max_age_days
 
     to_delete: set = {key for key in entries if _is_age_candidate(key)}

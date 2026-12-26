@@ -201,13 +201,13 @@ def _all_notifications(hass):
     return pn._async_get_or_create_notifications(hass)
 
 
-async def _failure_alarm(hass, c):
-    """The room has been falling for longer than the alarm delay although heat is requested."""
+async def _failure_alarm(hass, c, minutes=60):
+    """The room has been falling for so many minutes although heat is requested."""
     from datetime import timedelta
     rec = {"trv_setpoint": 25.0, "current_temp": 18.0, "effective_target": 21.0}
     c._heating_failure_notified = False
     c._indoor_temp_slope = -0.05
-    c._heating_failure_since = c._clock.now_utc() - timedelta(minutes=40)
+    c._heating_failure_since = c._clock.now_utc() - timedelta(minutes=minutes)
     c._check_heating_failure(rec)
     return rec
 
@@ -218,7 +218,7 @@ async def test_heating_failure_is_shown_and_logged_but_not_notified(hass, caplog
     set_sensor(hass, "temp_one", 18.0)
     rec = await _failure_alarm(hass, c)
     c._check_heating_failure(rec)
-    assert c._heating_failure_notified is True      # the learning pause depends on it
+    assert c._heating_failure_notified is True and c._heating_failure_pauses_learning is True
     assert caplog.text.count("HEATING FAILURE") == 1
     await c.async_refresh()
     await hass.async_block_till_done()
@@ -229,7 +229,25 @@ async def test_heating_failure_is_shown_and_logged_but_not_notified(hass, caplog
 
     c._check_heating_failure({**rec, "trv_setpoint": 21.0, "current_temp": 21.0})
     await hass.async_block_till_done()
-    assert c._heating_failure_notified is False and _all_notifications(hass) == {}
+    assert c._heating_failure_notified is False and c._heating_failure_pauses_learning is False
+    assert _all_notifications(hass) == {}
+
+
+async def test_heating_failure_is_not_shown_before_an_hour_but_learning_pauses(hass, caplog):
+    entry, c, _ = await _zone(hass)
+    await _on(hass, entry)
+    set_sensor(hass, "temp_one", 18.0)
+    await _failure_alarm(hass, c, minutes=34)
+    assert c._heating_failure_pauses_learning is False
+    for minutes in (35, 59):
+        await _failure_alarm(hass, c, minutes=minutes)
+        assert c._heating_failure_pauses_learning is True and c._heating_failure_notified is False
+    await c.async_refresh()
+    await hass.async_block_till_done()
+    status = hass.states.get(entity_id(hass, "sensor", f"{entry.entry_id}_status"))
+    assert status.state != "heating_failure" and status.attributes["heating_failure"] is False
+    assert hass.states.get(entity_id(hass, "climate", f"{entry.entry_id}_climate")).attributes["heating_failure"] is False
+    assert "HEATING FAILURE" not in caplog.text
 
 
 async def test_heating_failure_notification_of_an_earlier_version_is_closed_at_setup(hass):

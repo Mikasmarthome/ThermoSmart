@@ -977,3 +977,67 @@ def test_damaged_stored_counts_are_dropped_and_the_day_is_kept():
     bucket = deserialize_research_daily_bucket(raw)
     assert bucket.window_hold_count == 2 and bucket.trv_commands == {"trv_1": {"setpoint": 3}}
     assert deserialize_research_daily_bucket({**raw, "trv_commands": 5}).trv_commands == {}
+
+
+# ── No heat for a while: shown after an hour, learning pauses earlier ─────
+
+async def _no_heat(world, *, cold_min, valve):
+    w = world(learning=True, room=19.0)
+    if valve:
+        w.states[VALVE] = ["20", {"min": 0, "max": 100}]
+        w.c._auto_valve_map = {TRV: VALVE}
+    await w.shadow.async_setup()
+    w.c.set_active_control(True)
+    seen: dict[str, list] = {"episodes": [], "adaptation": [], "preheat": [], "comfort_log": []}
+
+    def spy(owner, name, key, arg):
+        real = getattr(owner, name)
+
+        def wrapped(*a, **k):
+            seen[key].append(k[arg])
+            return real(*a, **k)
+        setattr(owner, name, wrapped)
+    spy(w.shadow, "observe_safe", "episodes", "heating_failure")
+    spy(w.shadow, "observe_valve_tpi_safe" if valve else "observe_setpoint_tpi_safe", "adaptation", "disturbed")
+    spy(w.shadow, "observe_preheat_timing_safe", "preheat", "disturbed")
+    spy(w.c._comfort_start_log, "observe", "comfort_log", "heating_failure")
+    room, shown, commands = 19.0, [], []
+    for i in range(40):
+        z = await w.cycle()
+        shown.append(z["heating_failure"])
+        commands.append((z["trv_setpoint"], z["tpi_duty_cycle"], list(w.calls)))
+        room = room - 0.2 if (i + 1) * 5 <= cold_min else min(21.0, room + 0.3)
+        w.states[T][0] = str(round(room, 1))
+    learned = (w.zr.valve_tpi if valve else w.zr.setpoint_tpi).serialize()
+    return shown, seen, commands, learned
+
+
+def _minutes_until(flags, suspected):
+    """From the start of the suspicion to the first cycle in which the flag is set."""
+    first = flags.index(True)
+    start = first
+    while start and suspected[start - 1]:
+        start -= 1
+    return (first - start) * 5
+
+
+@pytest.mark.parametrize("valve", [False, True])
+async def test_heating_failure_is_shown_after_an_hour_and_pauses_learning_after_35_minutes(
+        world, monkeypatch, caplog, valve):
+    from custom_components.thermosmart import coordinator as mod
+    shown, seen, commands, learned = await _no_heat(world, cold_min=80, valve=valve)
+    assert _minutes_until(shown, seen["episodes"]) == 60 and caplog.text.count("HEATING FAILURE") == 1
+    assert shown[-1] is False, "ends when the room is warm again"
+    for key in ("adaptation", "preheat", "comfort_log"):
+        assert _minutes_until(seen[key], seen["episodes"]) == 35, key
+    # The time until it is shown changes nothing but the display.
+    monkeypatch.setattr(mod, "HEATING_FAILURE_DELAY_MIN", 35)
+    earlier = await _no_heat(world, cold_min=80, valve=valve)
+    assert _minutes_until(earlier[0], earlier[1]["episodes"]) == 35
+    assert earlier[1:] == (seen, commands, learned)
+
+
+async def test_no_heat_for_less_than_an_hour_is_never_shown(world, caplog):
+    shown, seen, _, _ = await _no_heat(world, cold_min=55, valve=False)
+    assert not any(shown) and "HEATING FAILURE" not in caplog.text
+    assert _minutes_until(seen["comfort_log"], seen["episodes"]) == 35 and seen["comfort_log"][-1] is False

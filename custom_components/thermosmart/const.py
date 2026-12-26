@@ -269,7 +269,10 @@ WINDOW_SLOPE_CLOSE_TOLERANCE = 0.005  # °C/min: no clear fall any more, the det
 WINDOW_SLOPE_MAX_MINUTES = 60   # Longest time one detection without a contact may last
 
 # Heizungsausfall-Erkennung
-HEATING_FAILURE_DELAY_MIN = 35      # Minuten fallender Temp trotz Heizbefehl bis zur Warnung
+# Minutes of falling temperature despite a heat request. Shown (status, attributes, log) only after the
+# longer time: while the heat source makes hot water, no heat arrives for that long.
+HEATING_FAILURE_DELAY_MIN = 60
+HEATING_FAILURE_LEARNING_PAUSE_MIN = 35  # learning pause and log of comfort starts
 HEATING_FAILURE_SLOPE_THRESH = -0.01  # °C/min – negativer Trend trotz aktivem Heizbefehl
 HEATING_FAILURE_CMD_DELTA = 2.0     # °C – Mindest-Delta Setpoint > Ist für "Heizbefehl aktiv"
 

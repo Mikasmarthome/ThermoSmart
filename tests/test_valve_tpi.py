@@ -757,7 +757,7 @@ async def test_disturbed_cycles_interrupt_the_observation(world, disturb):
     elif disturb == "jump":
         w.c._sensor_reseeded = True
     elif disturb == "failure":
-        w.c._check_heating_failure = lambda rec: setattr(w.c, "_heating_failure_notified", True)
+        w.c._check_heating_failure = lambda rec: setattr(w.c, "_heating_failure_pauses_learning", True)
     else:
         w.states[VALVE][0] = "90"
 

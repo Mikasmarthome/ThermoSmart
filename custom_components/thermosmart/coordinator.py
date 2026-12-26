@@ -66,6 +66,7 @@ from .const import (
     HEATING_MODE_AWAY,
     HEATING_MODE_VACATION,
     HEATING_FAILURE_DELAY_MIN,
+    HEATING_FAILURE_LEARNING_PAUSE_MIN,
     HEATING_FAILURE_SLOPE_THRESH,
     HEATING_FAILURE_CMD_DELTA,
     DISPATCH_FAILURE_SUPPORT_EVENT_THRESHOLD,
@@ -391,8 +392,10 @@ class ThermoSmartCoordinator(
 
         # Heizungsausfall-Erkennung
         self._heating_failure_since: datetime | None = None
-        # Confirmed failure: status, attributes and the learning pause depend on it (no notification is sent)
+        # Shown failure: status, attributes and log warning (no notification is sent)
         self._heating_failure_notified: bool = False
+        # Set earlier than the shown failure: learning pause and log of comfort starts
+        self._heating_failure_pauses_learning: bool = False
         # State of the room reference: fresh (a configured sensor gives a valid reading),
         # unavailable (every configured sensor is unavailable, unknown, invalid or rejected) or
         # none. A valid, plausible reading is trusted however long its value stays unchanged.
@@ -1808,7 +1811,7 @@ class ThermoSmartCoordinator(
                         _window_for_learning or effective_summer
                         # Confirmed only: at the start of a recovery the room still
                         # cools for a while, which already raises a suspicion.
-                        or self._heating_failure_notified
+                        or self._heating_failure_pauses_learning
                         or not recommendation.get("room_reference_available")
                         or self._room_reference_unusable(recommendation)
                         or recommendation.get("room_signal_discontinuity")
@@ -3170,7 +3173,7 @@ class ThermoSmartCoordinator(
                 planned_min=recommendation.get("preheat_minutes"),
                 source=recommendation.get("preheat_source"),
                 window_open=bool(recommendation.get("window_open")),
-                heating_failure=self._heating_failure_notified)
+                heating_failure=self._heating_failure_pauses_learning)
         except Exception as err:
             _LOGGER.debug("ThermoSmart '%s': comfort start not logged: %s", self.zone_name, err)
 
@@ -3231,7 +3234,8 @@ class ThermoSmartCoordinator(
           - Kein offenes Fenster (das wäre erklärter Temperaturabfall)
 
         Alarm: Status, Attribute und Log-Warning (keine Benachrichtigung).
-        Alarm wird automatisch quittiert wenn Zieltemperatur erreicht ist.
+        Die Lernpause beginnt schon nach HEATING_FAILURE_LEARNING_PAUSE_MIN.
+        Beides wird automatisch quittiert wenn Zieltemperatur erreicht ist.
         """
         if not self._active_control:
             self._heating_failure_since = None
@@ -3260,6 +3264,8 @@ class ThermoSmartCoordinator(
                 )
 
             elapsed_min = (self._clock.now_utc() - self._heating_failure_since).total_seconds() / 60
+            if elapsed_min >= HEATING_FAILURE_LEARNING_PAUSE_MIN:
+                self._heating_failure_pauses_learning = True
             if elapsed_min >= HEATING_FAILURE_DELAY_MIN and not self._heating_failure_notified:
                 self._heating_failure_notified = True
                 _LOGGER.warning(
@@ -3270,9 +3276,10 @@ class ThermoSmartCoordinator(
                 )
         else:
             self._heating_failure_since = None
-            # Alarm quittieren sobald Zieltemperatur erreicht
-            if self._heating_failure_notified and current_temp >= target - 0.5:
+            # Alarm und Lernpause quittieren sobald Zieltemperatur erreicht
+            if current_temp >= target - 0.5:
                 self._heating_failure_notified = False
+                self._heating_failure_pauses_learning = False
 
     # ── TRV-Setpoint-Beobachtung ──────────────────────────────────────
 

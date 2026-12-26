@@ -293,6 +293,8 @@ class LearningShadowController:
         # _async_save_research_daily_safe() — same rationale as the support
         # critical events counterpart above. Cleared on save.
         self._research_daily_first_dirty_ts: Optional[str] = None
+        # Since when only data that may wait (comfort minutes) are unsaved.
+        self._research_daily_waiting_since: Optional[str] = None
         self._research_daily_last_error: Optional[str] = None
         # Last freshness-gate verdict per model key (diagnostics only).
         self._freshness_gate: dict = {}
@@ -647,8 +649,12 @@ class LearningShadowController:
     # setup must not write Learning store files. `force=True` (unload/shutdown)
     # always bypasses this so genuinely accumulated data is never lost.
     _SUPPORT_RESEARCH_SAVE_DEBOUNCE_S = 30.0
+    _RESEARCH_DAILY_WAIT_S = 3600.0
 
-    def _save_debounce_elapsed(self, first_dirty_ts: Optional[str]) -> bool:
+    def _save_debounce_elapsed(
+        self, first_dirty_ts: Optional[str],
+        wait_s: float = _SUPPORT_RESEARCH_SAVE_DEBOUNCE_S,
+    ) -> bool:
         """True once ``first_dirty_ts`` is at least the debounce window old.
 
         Fails open (returns True) on a missing/unparseable timestamp so a
@@ -662,7 +668,7 @@ class LearningShadowController:
             first_utc = datetime.fromisoformat(first_dirty_ts)
         except Exception:
             return True
-        return (now_utc - first_utc).total_seconds() >= self._SUPPORT_RESEARCH_SAVE_DEBOUNCE_S
+        return (now_utc - first_utc).total_seconds() >= wait_s
 
     async def _async_mark_storage_written_safe(self, store_name: str, reason: Any) -> None:
         """Best-effort Storage-Metadata bookkeeping after a successful store save.
@@ -1069,6 +1075,18 @@ class LearningShadowController:
         except Exception as err:
             self._research_daily_last_error = str(err)
 
+    def record_comfort_minutes_safe(self, day: str, minutes: Mapping[str, float]) -> None:
+        """Add minutes of the comfort period to a day's bucket (diagnostics only). Never raises.
+
+        They grow with every cycle, so on their own they are written once an hour at most."""
+        from ..research_daily_schemas import ResearchDailyObservation
+
+        try:
+            self.record_research_daily_observation_safe(ResearchDailyObservation(
+                bucket_date=day, comfort_minutes=minutes), may_wait=True)
+        except Exception as err:
+            self._research_daily_last_error = str(err)
+
     async def _async_load_research_daily_safe(self) -> None:
         """Load persisted research daily buckets via
         LearningCaptureStores.research_daily_store().
@@ -1117,7 +1135,9 @@ class LearningShadowController:
         except Exception as err:
             self._research_daily_last_error = str(err)
 
-    async def _async_save_research_daily_safe(self, *, force: bool = False) -> None:
+    async def _async_save_research_daily_safe(
+        self, *, force: bool = False, wait_long: bool = True,
+    ) -> None:
         """Persist research daily buckets best-effort. Non-fatal on error.
 
         Only writes when a capture-store foundation exists AND
@@ -1126,10 +1146,14 @@ class LearningShadowController:
         ``_SUPPORT_RESEARCH_SAVE_DEBOUNCE_S`` window) so a bare setup-time
         aggregation does not itself write a `.storage` file on the very
         first coordinator refresh; ``force=True`` (unload/shutdown) always
-        bypasses this. Dirty flag remains True when save fails, ensuring
+        bypasses this, and waits longer for the write unless ``wait_long`` is False. Dirty flag remains True when save fails, ensuring
         the next periodic save opportunity retries; success clears it.
         Never raises.
         """
+        waiting = self._research_daily_waiting_since
+        if waiting is not None and (
+                force or self._save_debounce_elapsed(waiting, self._RESEARCH_DAILY_WAIT_S)):
+            self._research_daily_save_needed = True
         if self._capture_stores is None or not self._research_daily_save_needed:
             return
         if self._research_store_blocked:
@@ -1147,8 +1171,10 @@ class LearningShadowController:
             now_utc = datetime.fromisoformat(self._utcnow_iso())
             # Optimistic: a bucket updated while the write runs sets the flag again.
             self._research_daily_save_needed = False
+            self._research_daily_waiting_since = None
             status = await store.save(
-                {"buckets": dict(self._research_daily_buckets)}, now_utc=now_utc, flush=force)
+                {"buckets": dict(self._research_daily_buckets)}, now_utc=now_utc,
+                flush=force and wait_long)
             if not self._save_confirmed(status):
                 self._research_daily_save_needed = True
                 return
@@ -1178,7 +1204,9 @@ class LearningShadowController:
         """Return the last error message from research daily load/save, or None."""
         return self._research_daily_last_error
 
-    def record_research_daily_observation_safe(self, observation: Any) -> None:
+    def record_research_daily_observation_safe(
+        self, observation: Any, *, may_wait: bool = False,
+    ) -> None:
         """Synchronous, memory-only hand-off for one research daily observation.
 
         Called from ``_maybe_aggregate_research_daily_from_support_event()``
@@ -1196,7 +1224,8 @@ class LearningShadowController:
         ``_research_daily_save_needed`` is set only when the resulting
         payload actually differs from the payload before this call (a
         genuinely no-op observation, e.g. one whose bucket_date is malformed
-        and gets silently ignored, does not mark it dirty).
+        and gets silently ignored, does not mark it dirty). With ``may_wait``
+        the change is written with the next save, after an hour at the latest.
 
         Never raises: a missing capture-store foundation, a malformed
         observation, or any internal failure is captured in
@@ -1224,6 +1253,10 @@ class LearningShadowController:
             after = result.updated_payload["buckets"]
             if after != before:
                 self._research_daily_buckets = after
+                if may_wait:
+                    if self._research_daily_waiting_since is None:
+                        self._research_daily_waiting_since = self._utcnow_iso()
+                    return
                 if not self._research_daily_save_needed:
                     self._research_daily_first_dirty_ts = self._utcnow_iso()
                 self._research_daily_save_needed = True
@@ -2797,6 +2830,9 @@ class LearningShadowController:
             await self._runtime.async_flush()
         except Exception as err:
             self._record_error("flush", err)
+        # Home Assistant stops without an unload: write what is still waiting. A storage that
+        # hangs must not delay the stop for these diagnostic data.
+        await self._async_save_research_daily_safe(force=True, wait_long=False)
 
     def block_all_persistence(self, reason: str) -> None:
         """Run without writing any Learning store for the rest of this session."""

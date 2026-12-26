@@ -116,18 +116,41 @@ def add_trv_commands(*parts: Any) -> dict[str, dict[str, int]]:
 WINDOW_CONTACT, WINDOW_TEMPERATURE_DROP = WINDOW_TRIGGERS = ("contact", "temperature_drop")
 
 
-def clean_window_minutes(raw: Any) -> dict[str, float]:
-    """``{trigger: minutes}`` with known triggers and positive, finite minutes only."""
+# Minutes of the comfort period: all of them, and those in which the room was not at its target.
+COMFORT_TOTAL, COMFORT_TOO_COLD, COMFORT_TOO_WARM, COMFORT_WINDOW, COMFORT_NO_VALUE = COMFORT_KINDS = (
+    "total", "too_cold", "too_warm", "window_open", "no_value")
+
+
+def _clean_minutes(raw: Any, kinds: tuple[str, ...]) -> dict[str, float]:
     if not isinstance(raw, Mapping):
         return {}
-    return {t: float(v) for t in WINDOW_TRIGGERS
-            if type(v := raw.get(t)) in (int, float) and math.isfinite(v) and v > 0}
+    return {k: float(v) for k in kinds
+            if type(v := raw.get(k)) in (int, float) and math.isfinite(v) and v > 0}
+
+
+def _add_minutes(parts: tuple[Any, ...], kinds: tuple[str, ...]) -> dict[str, float]:
+    cleaned = [_clean_minutes(part, kinds) for part in parts]
+    return _clean_minutes({k: sum(c.get(k, 0.0) for c in cleaned) for k in kinds}, kinds)
+
+
+def clean_window_minutes(raw: Any) -> dict[str, float]:
+    """``{trigger: minutes}`` with known triggers and positive, finite minutes only."""
+    return _clean_minutes(raw, WINDOW_TRIGGERS)
 
 
 def add_window_minutes(*parts: Any) -> dict[str, float]:
     """Sum of several ``{trigger: minutes}`` mappings; the inputs stay unchanged."""
-    cleaned = [clean_window_minutes(part) for part in parts]
-    return clean_window_minutes({t: sum(c.get(t, 0.0) for c in cleaned) for t in WINDOW_TRIGGERS})
+    return _add_minutes(parts, WINDOW_TRIGGERS)
+
+
+def clean_comfort_minutes(raw: Any) -> dict[str, float]:
+    """``{kind: minutes}`` with known kinds and positive, finite minutes only."""
+    return _clean_minutes(raw, COMFORT_KINDS)
+
+
+def add_comfort_minutes(*parts: Any) -> dict[str, float]:
+    """Sum of several ``{kind: minutes}`` mappings; the inputs stay unchanged."""
+    return _add_minutes(parts, COMFORT_KINDS)
 
 
 @dataclass(frozen=True)
@@ -188,6 +211,9 @@ class ResearchDailyBucket:
 
     # {trigger: minutes of window pause}
     window_pause_minutes: Mapping[str, float] = field(default_factory=dict)
+
+    # {kind: minutes of the comfort period}
+    comfort_minutes: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _validate_bucket_date(self.bucket_date)
@@ -270,6 +296,7 @@ class ResearchDailyObservation:
 
     trv_commands: Mapping[str, Mapping[str, int]] = field(default_factory=dict)  # newly sent
     window_pause_minutes: Mapping[str, float] = field(default_factory=dict)       # newly passed
+    comfort_minutes: Mapping[str, float] = field(default_factory=dict)            # newly passed
 
     def __post_init__(self) -> None:
         _validate_bucket_date(self.bucket_date)

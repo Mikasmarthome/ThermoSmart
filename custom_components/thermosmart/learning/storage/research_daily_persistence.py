@@ -37,6 +37,7 @@ from ..registry import RetentionPolicy
 from ..research_daily_schemas import (
     ResearchDailyBucket,
     ResearchDailyObservation,
+    add_comfort_minutes,
     add_trv_commands,
     add_window_minutes,
 )
@@ -178,6 +179,7 @@ def record_research_daily_observation(
         trv_commands=add_trv_commands(bucket.trv_commands, observation.trv_commands),
         window_pause_minutes=add_window_minutes(
             bucket.window_pause_minutes, observation.window_pause_minutes),
+        comfort_minutes=add_comfort_minutes(bucket.comfort_minutes, observation.comfort_minutes),
     )
 
 

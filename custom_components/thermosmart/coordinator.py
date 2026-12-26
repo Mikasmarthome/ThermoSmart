@@ -81,7 +81,7 @@ from .const import (
 )
 from .device_profiles import DeviceProfile
 from .learning.clock import Clock, SystemClock
-from .learning.models.preheat_timing import ComfortStartLog
+from .learning.models.preheat_timing import ComfortMinutes, ComfortStartLog
 from .learning.research_daily_schemas import WINDOW_CONTACT, WINDOW_TEMPERATURE_DROP
 from . import schedule
 from .weather_engine import WeatherEngine
@@ -232,6 +232,8 @@ class ThermoSmartCoordinator(
         self._comfort_start_log = ComfortStartLog()
         # The last window pauses (diagnostics only).
         self._window_pause_log = WindowPauseLog()
+        # How long the room was too cold or too warm in the comfort period (diagnostics only).
+        self._comfort_minutes = ComfortMinutes()
         self._init_handover()
         self._init_sensor_outage()
         self._init_learning_status()
@@ -1764,6 +1766,7 @@ class ThermoSmartCoordinator(
                 self._false_heating_since.clear()
 
             self._note_comfort_start(cfg, recommendation)
+            self._note_comfort_minutes(cfg, recommendation)
 
             # ── Learning passive shadow observation ───────────────────────
             # Runs AFTER the control decision is fully determined and applied.
@@ -3161,6 +3164,27 @@ class ThermoSmartCoordinator(
                 heating_failure=self._heating_failure_notified)
         except Exception as err:
             _LOGGER.debug("ThermoSmart '%s': comfort start not logged: %s", self.zone_name, err)
+
+    def _note_comfort_minutes(self, cfg: dict, recommendation: dict) -> None:
+        """Minutes of the comfort period for the daily data. Never affects the cycle."""
+        try:
+            days = self._comfort_minutes.observe(
+                self._clock.now_utc(),
+                applies=bool(self._active_control
+                             and recommendation.get("mode") == HEATING_MODE_AUTO
+                             and not recommendation.get("is_summer")
+                             and recommendation.get("override_temp") is None),
+                target=cfg.get("comfort_temp", 21.0),
+                room=None if recommendation.get("room_reference_degraded")
+                else recommendation.get("fast_room_temp"),
+                window_open=bool(recommendation.get("window_open")),
+                in_comfort=lambda ts: schedule.current_schedule_period(
+                    dt_util.as_local(ts), cfg).endswith("comfort"))
+            if self._learning_shadow is not None:
+                for day, minutes in days.items():
+                    self._learning_shadow.record_comfort_minutes_safe(day, minutes)
+        except Exception as err:
+            _LOGGER.debug("ThermoSmart '%s': comfort minutes not logged: %s", self.zone_name, err)
 
     def _note_window_pause(self, cfg: dict, recommendation: dict) -> None:
         """Log of window pauses for the diagnostics. Never affects the cycle."""

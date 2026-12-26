@@ -796,6 +796,8 @@ def _learning_research_daily_compact_entry(bucket) -> dict:
         entry["trv_commands"] = bucket.trv_commands
     if bucket.window_pause_minutes:
         entry["window_pause_minutes"] = {t: round(m, 1) for t, m in bucket.window_pause_minutes.items()}
+    if bucket.comfort_minutes:
+        entry["comfort_minutes"] = {k: round(m, 1) for k, m in bucket.comfort_minutes.items()}
     return entry
 
 
@@ -851,7 +853,7 @@ def _learning_research_daily_export(coord, *, now: datetime) -> dict:
             RESEARCH_DAILY_RETENTION_MAX_DAYS,
         )
         from .learning.research_daily_schemas import (
-            RESEARCH_DAILY_SCHEMA_VERSION, add_trv_commands, add_window_minutes,
+            RESEARCH_DAILY_SCHEMA_VERSION, add_comfort_minutes, add_trv_commands, add_window_minutes,
         )
 
         malformed_skipped = 0
@@ -975,6 +977,8 @@ def _learning_research_daily_export(coord, *, now: datetime) -> dict:
                 summary["trv_commands"] = commands
             if minutes := add_window_minutes(*(b.window_pause_minutes for b in buckets)):
                 summary["window_pause_minutes"] = {t: round(m, 1) for t, m in minutes.items()}
+            if minutes := add_comfort_minutes(*(b.comfort_minutes for b in buckets)):
+                summary["comfort_minutes"] = {k: round(m, 1) for k, m in minutes.items()}
 
             block["summary"] = summary
 

@@ -12,9 +12,12 @@ deterministic formula have different errors and therefore separate factors.
 """
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any, Mapping, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Mapping, Optional
 
+from ..research_daily_schemas import (
+    COMFORT_NO_VALUE, COMFORT_TOO_COLD, COMFORT_TOO_WARM, COMFORT_TOTAL, COMFORT_WINDOW,
+)
 from .base import clamp
 from .room_response import MAX_GAP_S, RECOVERY_MIN_DEFICIT_K, _days, _num, _ts
 
@@ -291,3 +294,52 @@ def late_rooms_per_day(logs: list[list[dict]]) -> dict[str, dict[str, int]]:
             count["rooms"] += 1
             count["late"] += late
     return dict(sorted(days.items())[-LOG_ENTRIES:])
+
+
+COMFORT_BAND_K = 0.5              # further away from the target counts as too cold or too warm
+
+
+class ComfortMinutes:
+    """How long a room was too cold or too warm during the comfort period.
+
+    It only watches; nothing reads it to control anything. The time between two cycles counts for
+    what the first of them saw. A gap or a clock change does not count."""
+
+    def __init__(self) -> None:
+        self._last: Optional[datetime] = None
+        self._seen: Optional[tuple[str, ...]] = None
+
+    def observe(self, ts: datetime, *, applies: bool, target: Any, room: Any, window_open: bool,
+                in_comfort: Callable[[datetime], bool]) -> dict[str, dict[str, float]]:
+        """Take in one cycle; returns the new minutes as ``{UTC day: {kind: minutes}}``.
+
+        ``applies``: the schedule decides now. ``target``: comfort temperature. ``in_comfort``:
+        is this time in the comfort period?"""
+        last, seen = self._last, self._seen
+        self._last, self._seen = ts, self._kinds(target, room, window_open) if applies else None
+        out: dict[str, dict[str, float]] = {}
+        if last is None or seen is None or not 0 < (ts - last).total_seconds() <= MAX_GAP_S:
+            return out
+        at, end = last.astimezone(timezone.utc), ts.astimezone(timezone.utc)
+        while at < end:                                 # a period and a day begin at a full minute
+            until = min(end, at.replace(second=0, microsecond=0) + timedelta(minutes=1))
+            if in_comfort(at):
+                day = out.setdefault(at.date().isoformat(), {})
+                for kind in seen:
+                    day[kind] = day.get(kind, 0.0) + (until - at).total_seconds() / 60.0
+            at = until
+        return out
+
+    @staticmethod
+    def _kinds(target: Any, room: Any, window_open: bool) -> Optional[tuple[str, ...]]:
+        target, room = _num(target, -50.0, 100.0), _num(room, -50.0, 100.0)
+        if target is None:
+            return None
+        if window_open:
+            return COMFORT_TOTAL, COMFORT_WINDOW
+        if room is None:
+            return COMFORT_TOTAL, COMFORT_NO_VALUE
+        off = round(room - target, 2)
+        if abs(off) <= COMFORT_BAND_K:
+            return (COMFORT_TOTAL,)
+        return COMFORT_TOTAL, COMFORT_TOO_COLD if off < 0 else COMFORT_TOO_WARM

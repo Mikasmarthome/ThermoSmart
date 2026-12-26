@@ -28,6 +28,7 @@ from ..research_daily_schemas import (
     RESEARCH_DAILY_SCHEMA_VERSION,
     InvalidBucketDateError,
     ResearchDailyBucket,
+    clean_comfort_minutes,
     clean_trv_commands,
     clean_window_minutes,
 )
@@ -103,6 +104,8 @@ def serialize_research_daily_bucket(bucket: ResearchDailyBucket) -> Optional[dic
             out["trv_commands"] = commands
         if minutes := clean_window_minutes(bucket.window_pause_minutes):
             out["window_pause_minutes"] = minutes
+        if minutes := clean_comfort_minutes(bucket.comfort_minutes):
+            out["comfort_minutes"] = minutes
         return out
     except Exception:
         return None
@@ -142,6 +145,7 @@ def deserialize_research_daily_bucket(raw: Mapping[str, Any]) -> Optional[Resear
                 kwargs[name] = _clean_stat(raw[name])
         kwargs["trv_commands"] = clean_trv_commands(raw.get("trv_commands"))
         kwargs["window_pause_minutes"] = clean_window_minutes(raw.get("window_pause_minutes"))
+        kwargs["comfort_minutes"] = clean_comfort_minutes(raw.get("comfort_minutes"))
         return ResearchDailyBucket(**kwargs)
     except (InvalidBucketDateError, ValueError, TypeError):
         return None

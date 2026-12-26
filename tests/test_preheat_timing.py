@@ -6,10 +6,18 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from custom_components.thermosmart.export import _learning_research_daily_export
 from custom_components.thermosmart.learning.models.preheat_timing import (
-    FACTOR_MAX, FACTOR_MIN, GOAL_MIN, LOG_ENTRIES, ComfortStartLog, PreheatTimingModel,
+    FACTOR_MAX, FACTOR_MIN, GOAL_MIN, LOG_ENTRIES, ComfortMinutes, ComfortStartLog, PreheatTimingModel,
 )
 from custom_components.thermosmart.learning.runtime.lifecycle import LearningRuntimeMode
+from custom_components.thermosmart.learning.storage.research_daily_persistence import (
+    RESEARCH_DAILY_RETENTION_MAX_DAYS,
+)
+from custom_components.thermosmart.learning.storage.retention import CLOCK_CONFIRM_DAYS
+from custom_components.thermosmart.learning.storage.research_daily_serialization import (
+    deserialize_research_daily_bucket,
+)
 from tests.helpers_ha_runtime import FakeStore, attach_shadow, make_dispatching_coordinator
 from tests.test_switch_safety_handover import T, world  # noqa: F401  (fixture)
 
@@ -331,3 +339,189 @@ async def test_log_in_the_real_cycle(world, learning_on):
     assert without == planned, "watching changes neither pre-heating nor setpoints"
     (after,), _ = await _night(world, learning_on, restart=True)
     assert after == entry, "a restart in between"
+
+
+# ── Minutes of the comfort period (diagnostics only) ─────────────────────────
+
+W1 = "binary_sensor.w1"
+
+
+def _comfort(ts):
+    return 6 <= ts.hour < 22
+
+
+def _minutes(points, **kw):
+    """Feed ``(minutes after T0, room)``; returns the sum per day."""
+    log, days = ComfortMinutes(), {}
+    for minute, room in points:
+        args = dict(applies=True, target=21.0, room=room, window_open=False, in_comfort=_comfort)
+        for day, new in log.observe(T0 + timedelta(minutes=minute), **{**args, **kw}).items():
+            total = days.setdefault(day, {})
+            for kind, value in new.items():
+                total[kind] = total.get(kind, 0.0) + value
+    return days
+
+
+@pytest.mark.parametrize("room, kind", [
+    (20.5, None), (20.4, "too_cold"), (21.5, None), (21.6, "too_warm"), (None, "no_value"),
+    (float("nan"), "no_value")])
+def test_minutes_count_from_more_than_half_a_degree(room, kind):
+    expected = {"total": 10.0, **({kind: 10.0} if kind else {})}
+    assert _minutes([(0, room), (5, room), (10, room)]) == {"2026-01-05": expected}
+    assert _minutes([(0, room), (10, room)], window_open=True) == {
+        "2026-01-05": {"total": 10.0, "window_open": 10.0}}
+    assert _minutes([(0, room), (10, room)], applies=False) == {}
+    assert _minutes([(0, room), (10, room)], target=None) == {}
+
+
+def test_minutes_begin_and_end_with_the_comfort_period():
+    assert _minutes([(-8, 18.0), (2, 18.0)]) == {"2026-01-05": {"total": 2.0, "too_cold": 2.0}}
+    assert _minutes([(16 * 60 - 3.5, 21.0), (16 * 60 + 4, 21.0)]) == {"2026-01-05": {"total": 3.5}}
+    assert _minutes([(-20, 18.0), (-10, 18.0), (0, 18.0)]) == {}
+
+
+def test_minutes_belong_to_their_utc_day():
+    days = _minutes([(17 * 60 + 53, 21.0), (18 * 60 + 5, 21.0)], in_comfort=lambda ts: True)
+    assert days == {"2026-01-05": {"total": 7.0}, "2026-01-06": {"total": 5.0}}
+
+
+@pytest.mark.parametrize("jump", [15.1, 600, -30, 0])
+def test_minutes_of_a_gap_or_a_clock_change_do_not_count(jump):
+    assert _minutes([(60, 18.0), (65, 18.0), (65 + jump, 18.0), (70 + jump, 18.0)]) == {
+        "2026-01-05": {"total": 10.0, "too_cold": 10.0}}
+    assert _minutes([(60, 18.0), (75, 18.0)]) == {"2026-01-05": {"total": 15.0, "too_cold": 15.0}}
+
+
+async def _day(world, *, learning_on=True, room=lambda m: 21.0, cfg=None, note=None, act=None, skip=()):
+    """A Tuesday from 03:00 to 23:30, comfort 06:00-22:00; ``room`` gets the minutes since 06:00."""
+    w = world(learning=True, room=18.0, now=datetime(2026, 1, 13, 3, 0, tzinfo=timezone.utc),
+              cfg={"schedule_enabled": True, "window_sensors": [W1], **(cfg or {})})
+    w.states[W1] = ["off", {}]
+    w.c.set_mode("auto")
+    w.c.set_learning_switch(learning_on)
+    w.c.set_active_control(True)
+    if note is not None:
+        w.c._note_comfort_minutes = note
+    seen = []
+    for minute in range(-180, 1050, 5):
+        if minute in skip:
+            w.clock.advance(300)
+            continue
+        if act is not None:
+            act(w, minute)
+        value = room(minute)
+        w.states[T][0] = "unavailable" if value is None else str(value)
+        z = await w.cycle()
+        seen.append((z["effective_target"], z["preheat_active"], z["window_open"], list(w.calls)))
+    block = _learning_research_daily_export(w.c, now=w.clock.now_utc())
+    (day,) = block["daily"]
+    assert day["bucket_date"] == "2026-01-13"
+    assert day.get("comfort_minutes") == block["summary"].get("comfort_minutes")
+    return day.get("comfort_minutes"), seen, w
+
+
+@pytest.mark.parametrize("learning_on", [True, False])
+async def test_a_day_that_was_warm_in_time(world, learning_on):  # noqa: F811
+    minutes, _, _ = await _day(world, learning_on=learning_on)
+    assert minutes == {"total": 960.0}
+
+
+async def test_a_day_that_was_warm_too_late(world):  # noqa: F811
+    # 18 to 20.5 degrees in steps of 0.1 every 5 minutes: from 06:00 on, 20.5 is reached at 08:05.
+    minutes, _, _ = await _day(
+        world, room=lambda m: 18.0 if m < 0 else round(min(21.0, 18.0 + 0.02 * m), 1))
+    assert minutes == {"total": 960.0, "too_cold": 125.0}
+
+
+async def test_a_day_that_was_too_warm(world):  # noqa: F811
+    minutes, _, _ = await _day(
+        world, room=lambda m: round(21.0 + 0.02 * min(max(0, m - 300), max(0, 500 - m), 50), 1))
+    assert minutes["total"] == 960.0 and set(minutes) == {"total", "too_warm"}
+    assert 100.0 <= minutes["too_warm"] <= 160.0
+
+
+async def test_an_open_window_counts_on_its_own(world):  # noqa: F811
+    def act(w, minute):
+        w.states[W1][0] = "on" if 300 <= minute < 360 else "off"
+    # Far too cold while the window is open.
+    minutes, seen, _ = await _day(world, act=act, room=lambda m: 21.0 if not 305 <= m < 360 else 20.0)
+    opened = sum(window for _, _, window, _ in seen) * 5.0
+    assert opened >= 55.0 and minutes["window_open"] == opened and minutes["total"] == 960.0
+    assert minutes.get("too_cold", 0.0) <= 5.0, "at most until the opening is confirmed"
+
+
+async def test_a_gap_and_a_room_without_a_value(world):  # noqa: F811
+    minutes, _, _ = await _day(world, skip=range(305, 325, 5))         # 25 minutes without a cycle
+    assert minutes == {"total": 935.0}
+    minutes, _, _ = await _day(world, room=lambda m: None if 300 <= m < 360 else 21.0)
+    assert minutes == {"total": 960.0, "no_value": 60.0}
+
+
+@pytest.mark.parametrize("change", [
+    lambda w: w.c.set_mode("away"), lambda w: w.c.set_active_control(False),
+    lambda w: w.c.set_override(19.0)])
+async def test_only_while_the_schedule_decides(world, change):  # noqa: F811
+    minutes, _, _ = await _day(world, act=lambda w, m: change(w) if m == 240 else None)
+    assert minutes == {"total": 240.0}
+
+
+async def test_counting_changes_neither_setpoints_nor_learning(world):  # noqa: F811
+    def broken(w, minute):
+        w.c._comfort_minutes = None
+
+    def warm(m):
+        return round(18.0 + 0.02 * min(150, max(0, m + 60)), 1)
+    results = []
+    for kw in ({"note": lambda *a: None}, {}, {"act": broken}):
+        minutes, seen, w = await _day(world, room=warm, **kw)
+        results.append((seen, w.zr.orchestrator.serialize_models()))
+        assert (minutes is not None) is (kw == {})
+    assert any(calls for *_, calls in results[0][0])
+    assert results[0] == results[1] == results[2]
+
+
+async def test_minutes_wait_up_to_an_hour_and_are_written_when_home_assistant_stops(world):  # noqa: F811
+    w = world(learning=True)
+    store, sh = FakeStore(), w.shadow
+    saved = []
+
+    async def save(data, *, now_utc=None, flush=False):
+        saved.append((w.clock.now_utc(), json.loads(json.dumps(data))))
+        return await store.async_save(data)
+    store.save = save
+    sh._capture_stores.research_daily_store = lambda: store
+    start = w.clock.now_utc()
+
+    def total():
+        return saved[-1][1]["buckets"]["2026-01-13"]["comfort_minutes"]["total"]
+    for _ in range(24):
+        sh.record_comfort_minutes_safe("2026-01-13", {"total": 5.0})
+        await sh._async_save_research_daily_safe()
+        w.clock.advance(300)
+    assert [(at - start).total_seconds() / 60 for at, _ in saved] == [60.0]
+    sh.record_window_pause_safe("2026-01-13", "contact", 5.0)       # written soon, as before
+    w.clock.advance(60)
+    await sh._async_save_research_daily_safe()
+    assert len(saved) == 2 and total() == 120.0
+    sh.record_comfort_minutes_safe("2026-01-13", {"total": 5.0})
+    await sh.async_flush()
+    assert len(saved) == 3 and total() == 125.0
+    await sh.async_flush()
+    assert len(saved) == 3, "nothing new, nothing written"
+
+
+def test_minutes_follow_the_age_limit_of_the_daily_data(world):  # noqa: F811
+    w = world(learning=True)
+    for days in [RESEARCH_DAILY_RETENTION_MAX_DAYS + 10] + [1] * CLOCK_CONFIRM_DAYS:
+        w.shadow.record_comfort_minutes_safe(w.clock.now_utc().date().isoformat(), {"total": 5.0})
+        w.clock.advance(days * 86400)
+    kept = w.shadow.research_daily_snapshot()
+    assert len(kept) == CLOCK_CONFIRM_DAYS and "2026-01-13" not in kept
+
+
+def test_damaged_comfort_minutes_are_dropped_and_the_day_is_kept():
+    raw = {"schema_version": 1, "bucket_date": "2026-01-13", "window_hold_count": 2}
+    for bad, kept in (({"total": 5, "too_cold": -1, T: 3}, {"total": 5.0}), (7, {}), (None, {}),
+                      ({"total": float("inf"), "too_warm": True}, {})):
+        bucket = deserialize_research_daily_bucket({**raw, "comfort_minutes": bad})
+        assert bucket.window_hold_count == 2 and bucket.comfort_minutes == kept

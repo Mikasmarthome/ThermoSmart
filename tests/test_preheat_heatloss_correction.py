@@ -125,3 +125,45 @@ class TestPreservedBehaviour:
 
     async def test_unavailable_when_no_temperature(self):
         assert await _read(_preds(), current=None) == (0.0, "unavailable")
+
+    async def test_medium_confidence_limits_the_heating_time_between_baseline_and_maximum(self):
+        # 3.5 / 1.0 * 60 = 210 min. Confidence 0.4 is a fifth of the way from the gate (0.35)
+        # to full trust (0.6): baseline 145 + 0.2 * (180 - 145) = 152, + onset prior 5.
+        minutes, _ = await _read(_preds(heat_rate=1.0, hr_conf=0.4))
+        assert minutes == pytest.approx(157.0, abs=0.1)
+
+    async def test_a_tiny_heat_rate_is_limited_by_the_minimum_rate(self):
+        # (0.6 - 0.4) / 0.2 * 60 = 60 min, + onset prior 5; at 0.05 C/h it would be 240 min.
+        minutes, _ = await _read(_preds(heat_rate=0.05, afterheat=0.4), current=20.4)
+        assert minutes == pytest.approx(65.0, abs=0.1)
+
+
+# ── what counts as a learned value ────────────────────────────────────────────
+
+class TestLearnedValueGates:
+    @pytest.mark.parametrize("onset, expected", [
+        (_p({"onset_delay": 20.0}), (20.0, "valid")),
+        (_p({"onset_delay": 20.0}, fallback=True), (5.0, "cold_start_prior")),
+        (_p({"onset_delay": 20.0}, confidence=0.2), (5.0, "cold_start_prior")),
+        (_p({"onset_delay": 120.0}), (45.0, "valid")),
+    ], ids=["learned", "model_prior", "low_confidence", "above_the_limit"])
+    async def test_onset_delay(self, onset, expected):
+        shadow = await _shadow_with({**_preds(), PredictionType.ONSET_DELAY: onset})
+        assert shadow.read_onset_delay_safe() == expected
+
+    @pytest.mark.parametrize("kw, expected", [
+        (dict(heat_rate=4.0), (4.0, "valid")),
+        (dict(heat_rate=4.0, hr_conf=0.2), (0.0, "low_confidence")),
+        (dict(heat_rate=4.0, hr_fallback=True), (0.0, "cold_start")),
+        (dict(heat_rate=-1.0), (0.0, "cold_start")),
+    ], ids=["learned", "low_confidence", "model_prior", "negative"])
+    async def test_displayed_heat_rate(self, kw, expected):
+        assert (await _shadow_with(_preds(**kw))).read_heat_rate_safe() == expected
+
+    @pytest.mark.parametrize("kw, expected", [
+        (dict(heat_loss=0.8), (0.8, "valid")),
+        (dict(heat_loss=0.8, hl_fallback=True), (0.0, "cold_start")),
+        (dict(heat_loss=-0.8), (0.0, "cold_start")),
+    ], ids=["learned", "model_prior", "negative"])
+    async def test_displayed_heat_loss(self, kw, expected):
+        assert (await _shadow_with(_preds(**kw))).read_heat_loss_rate_safe() == expected

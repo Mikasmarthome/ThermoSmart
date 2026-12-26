@@ -8,6 +8,7 @@ persist over the original. Deterministic heating is unaffected throughout.
 from __future__ import annotations
 
 import dataclasses
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -574,3 +575,52 @@ class TestDailyDataWithAWrongClock:
         days = [(_NOW - timedelta(days=d)).date().isoformat() for d in range(0, 390)]
         result = prune({"buckets": {d: {"bucket_date": d} for d in days}}, now_utc=_NOW)
         assert len(result.keep_bucket_dates) == 372 and result.keep_bucket_dates[-1] == days[0]
+
+
+# ── learned models across a restart ─────────────────────────────────────────────
+
+_LEARNED = ("heat_rate", "heat_loss", "afterheat", "onset_delay")
+
+
+async def _saved_learned_zone():
+    from tests.test_learned_state_golden import _cycle, _zone
+    coord, shadow, clock, _ = await _zone(17.5, learned=True)
+    await _cycle(coord, clock)
+    await shadow.async_flush()
+    return shadow, clock, json.loads(json.dumps(shadow.runtime._persistence._store.data))
+
+
+async def _restarted(data, clock):
+    coord = make_recording_coordinator(indoor="17.5", clock=clock)
+    coord.set_active_control(True)
+    shadow = attach_shadow(coord, store=FakeStore(data=data), clock=clock)
+    await shadow.async_setup()
+    await coord._async_update_data()
+    return shadow
+
+
+def _model_states(shadow):
+    models = shadow.runtime._zone(shadow._zone).orchestrator.models
+    return {name: models[name].serialize_state() for name in _LEARNED}
+
+
+class TestLearnedModelsSurviveARestart:
+    async def test_every_model_and_every_value_read_from_it_is_the_same(self):
+        before, clock, data = await _saved_learned_zone()
+        after = await _restarted(data, clock)
+        assert _model_states(after) == _model_states(before)
+        assert after.read_heat_rate_safe() == (4.0, "valid")
+        assert after.read_heat_loss_rate_safe() == (0.8, "valid")
+        assert after.read_onset_delay_safe() == (8.0, "valid")
+        assert after.read_preheat_minutes_safe(17.5, 21.0) == (51.5, "valid")
+
+    @pytest.mark.parametrize("broken", _LEARNED)
+    async def test_one_damaged_model_does_not_cost_the_others(self, broken):
+        before, clock, data = await _saved_learned_zone()
+        (zone,) = data["zones"].values()
+        zone["models"][broken] = {"bad": True}
+        after = await _restarted(data, clock)
+        kept = [name for name in _LEARNED if name != broken]
+        old, new = _model_states(before), _model_states(after)
+        assert [name for name in kept if new[name] != old[name]] == []
+        assert new[broken] != old[broken]

@@ -12,10 +12,13 @@ import asyncio
 
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from custom_components.thermosmart.coordinator import ThermoSmartCoordinator
 from custom_components.thermosmart.const import HEATING_MODE_AUTO
 
 from tests.helpers import make_coordinator, make_state, set_hass_states
+from tests.helpers_ha_runtime import attach_shadow, make_dispatching_coordinator
 
 
 class _TestableCoordinator(ThermoSmartCoordinator):
@@ -281,3 +284,71 @@ class TestMaintenanceCancel:
 
         assert coord._maintenance_task.cancelled()
         assert coord._maintenance_running is False
+
+
+# ── Learning never stops the heating cycle ────────────────────────────────────
+
+
+class TestLearningFailuresDoNotStopHeating:
+    @pytest.mark.parametrize("method", [
+        "enrich_live_decision_pre_dispatch", "observe_safe", "async_save_if_due",
+    ])
+    async def test_the_setpoint_is_sent_and_the_cycle_ends_normally(self, method):
+        coord = make_dispatching_coordinator({"schedule_enabled": False}, indoor="18.0")
+        shadow = attach_shadow(coord)
+        await shadow.async_setup()
+        with patch.object(shadow, method, side_effect=RuntimeError("boom")) as failing:
+            result = await coord._async_update_data()
+        assert failing.called
+        assert result["zone"]["current_temp"] == 18.0
+        assert [c["service"] for c in coord._service_calls] == ["set_temperature"]
+
+
+# ── Sensor and thermostat failures ────────────────────────────────────────────
+
+
+class TestSensorAndThermostatFailures:
+    _TWO = ["climate.trv_a", "climate.trv_b"]
+
+    def _fallback(self, state_a, temp_a):
+        coord = make_coordinator({"climate_entities": self._TWO})
+        set_hass_states(coord, {
+            "climate.trv_a": make_state(state_a, {"current_temperature": temp_a}),
+            "climate.trv_b": make_state("heat", {"current_temperature": 20.0}),
+        })
+        return coord._read_trv_avg_temp(self._TWO)
+
+    def test_the_fallback_averages_all_thermostats(self):
+        assert self._fallback("heat", 22.0) == 21.0
+
+    @pytest.mark.parametrize("state, temp", [
+        ("unavailable", 30.0), ("unknown", 30.0), ("heat", 127.0), ("heat", None),
+        ("heat", float("nan")),
+    ])
+    def test_the_fallback_ignores_an_unusable_thermostat(self, state, temp):
+        assert self._fallback(state, temp) == 20.0
+
+    async def test_no_temperature_at_all_means_no_heating_demand(self):
+        coord = make_dispatching_coordinator({"schedule_enabled": False}, indoor="unavailable")
+        zone = (await coord._async_update_data())["zone"]
+        assert zone["current_temp"] is None
+        assert zone["tpi_duty_cycle"] == 0.0
+        assert ("set_valve_percent", 0.0) in coord.control_calls
+
+    async def test_an_open_window_closes_the_valve(self):
+        coord = make_dispatching_coordinator({"schedule_enabled": False}, indoor="18.0")
+        with patch.object(coord, "_check_window_open", return_value=True):
+            await coord._async_update_data()
+        assert coord.control_calls == [("set_valve_percent", 0.0)]
+
+    async def test_a_failed_thermostat_does_not_affect_the_other_and_is_not_remembered(self):
+        def _service(domain, service, data, **kw):
+            if data["entity_id"] == "climate.trv_a":
+                raise RuntimeError("no answer")
+        coord = make_dispatching_coordinator(
+            {"schedule_enabled": False}, indoor="18.0", climate_entities=self._TWO,
+            service_side_effect=_service)
+        await coord._async_update_data()
+        sent = [c["data"]["entity_id"] for c in coord._service_calls]
+        assert sorted(sent) == self._TWO
+        assert list(coord._last_written_setpoints) == ["climate.trv_b"]

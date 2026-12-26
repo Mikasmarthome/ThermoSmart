@@ -200,7 +200,7 @@ class ThermoSmartGlobalSummerSelect(SelectEntity, RestoreEntity):
             self._unsub_listeners.append(unsub)
 
         _LOGGER.debug(
-            "ThermoSmart GlobalSummerSelect: wiederhergestellt als '%s'",
+            "ThermoSmart GlobalSummerSelect: restored as '%s'",
             self._current_option,
         )
 
@@ -242,6 +242,6 @@ class ThermoSmartGlobalSummerSelect(SelectEntity, RestoreEntity):
         )
         self.async_write_ha_state()
         _LOGGER.info(
-            "ThermoSmart GlobalSummerSelect: '%s' gesetzt (override=%s)",
+            "ThermoSmart GlobalSummerSelect: '%s' set (override=%s)",
             option, override_val,
         )

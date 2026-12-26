@@ -319,7 +319,7 @@ class WeatherEngine:
             solar_reduction = min((solar - SOLAR_OFFSET_THRESHOLD_W) / 600 * 0.5, 0.5)
             offset -= solar_reduction
             _LOGGER.debug(
-                "Solarbonus: %.0f W/m² → Offset −%.2f°C", solar, solar_reduction
+                "Solar bonus: %.0f W/m² → offset −%.2f°C", solar, solar_reduction
             )
 
         # Round to nearest 0.5 °C – matches the config-step for all temperatures.

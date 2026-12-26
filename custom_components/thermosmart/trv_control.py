@@ -503,7 +503,7 @@ class TRVControlMixin:
                 continue
 
             _LOGGER.info(
-                "ThermoSmart Watchdog '%s': %s ist im Modus '%s' → erzwinge '%s'",
+                "ThermoSmart Watchdog '%s': %s is in mode '%s' → forcing '%s'",
                 self.zone_name, entity_id, state.state, wanted,
             )
             if is_dispatch_revoked(self):
@@ -736,7 +736,7 @@ class TRVControlMixin:
                 continue
             if state.state == "on":
                 _LOGGER.info(
-                    "ThermoSmart '%s': Quirk deaktivieren %s (war 'on')",
+                    "ThermoSmart '%s': disabling quirk %s (was 'on')",
                     self.zone_name, entity_id,
                 )
                 tasks.append(self.hass.services.async_call(

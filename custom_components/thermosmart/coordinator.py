@@ -636,8 +636,8 @@ class ThermoSmartCoordinator(
             self._mode = self._pre_vacation_mode or HEATING_MODE_AUTO
             self._pre_vacation_mode = None
         _LOGGER.info(
-            "ThermoSmart '%s': Urlaubs-Override %s (Modus: %s)",
-            self.zone_name, "AN" if active else "AUS", self._mode,
+            "ThermoSmart '%s': Vacation override %s (mode: %s)",
+            self.zone_name, "ON" if active else "OFF", self._mode,
         )
 
     def set_summer_override(self, value: bool | None) -> None:
@@ -661,10 +661,10 @@ class ThermoSmartCoordinator(
             self._is_summer = False
         # value is None: _is_summer unverändert, nächster _update_summer_mode-Zyklus übernimmt
         _LOGGER.info(
-            "ThermoSmart '%s': Sommer-Override %s",
+            "ThermoSmart '%s': Summer override %s",
             self.zone_name,
-            "EIN (erzwungen)" if value is True
-            else ("AUS (erzwungen)" if value is False else "Automatik – 72h-Erkennung aktiv"),
+            "ON (forced)" if value is True
+            else ("OFF (forced)" if value is False else "automatic – 72 h detection active"),
         )
 
     def set_override(self, value: float, period: str | None = None) -> None:
@@ -2511,8 +2511,8 @@ class ThermoSmartCoordinator(
                 self._preheat_latch_learned = False
             if preheat_active:
                 _LOGGER.debug(
-                    "ThermoSmart '%s': Vorheizen%s – %d min bis Komfortphase, %.1f min Aufheizzeit [%s]",
-                    self.zone_name, " (gehalten)" if preheat_latched else "",
+                    "ThermoSmart '%s': Preheat%s – %d min until comfort period, %.1f min heat-up time [%s]",
+                    self.zone_name, " (held)" if preheat_latched else "",
                     mins_until_comfort, preheat_minutes, preheat_status,
                 )
         else:
@@ -2523,7 +2523,7 @@ class ThermoSmartCoordinator(
             current_period = self._current_schedule_period()
             if current_period != self._override_schedule_period:
                 _LOGGER.info(
-                    "ThermoSmart '%s': Manueller Override abgelaufen (Slot %s → %s)",
+                    "ThermoSmart '%s': Manual override expired (slot %s → %s)",
                     self.zone_name, self._override_schedule_period, current_period,
                 )
                 self._override = None
@@ -2633,7 +2633,7 @@ class ThermoSmartCoordinator(
                         comfort_floor = round(current_temp - 0.5, 1)
                         if effective_target < comfort_floor:
                             _LOGGER.debug(
-                                "ThermoSmart '%s': Komfort-Boden greift (%.1f°C → %.1f°C)",
+                                "ThermoSmart '%s': comfort floor applied (%.1f°C → %.1f°C)",
                                 self.zone_name, effective_target, comfort_floor,
                             )
                             effective_target = comfort_floor
@@ -2911,7 +2911,7 @@ class ThermoSmartCoordinator(
             self._sensor_noise_count[sensor_id] = count
             if count == 1:
                 _LOGGER.debug(
-                    "ThermoSmart '%s': Sensor %s Spike ignoriert %.1f°C (EMA=%.1f°C)",
+                    "ThermoSmart '%s': Sensor %s spike ignored %.1f°C (EMA=%.1f°C)",
                     self.zone_name, sensor_id, raw, ema,
                 )
             return None, None

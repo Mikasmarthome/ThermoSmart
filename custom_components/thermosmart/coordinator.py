@@ -366,6 +366,8 @@ class ThermoSmartCoordinator(
         self._slope_win_ema: float | None = None
         self._slope_win_consec: int = 0
         self._slope_window_active: bool = False
+        self._slope_window_since: datetime | None = None
+        self._slope_window_blocked: bool = False
 
         # Heizungsausfall-Erkennung
         self._heating_failure_since: datetime | None = None

@@ -445,3 +445,107 @@ class TestW2SharedTransition:
         assert z.open() is True
         z.advance(seconds=2)
         assert z.open() is False
+
+
+# ── Detection without a window contact: it always ends, and the same fall never restarts it ──
+
+class _SlopeZone(_Zone):
+    """No contact. Feeds the temperature slope the coordinator would have computed."""
+
+    def __init__(self, sensors=()):
+        super().__init__(CoreState.running, sensors=sensors)
+
+    def cycle(self, slope, temp=17.7, minutes=5.0):
+        self.advance(minutes=minutes)
+        self.c._indoor_temp_slope = slope
+        return self.c._check_window_open(self.c.zone_cfg, current_temp=temp)
+
+    def trigger(self):
+        assert self.cycle(-0.1) is False
+        assert self.cycle(-0.1) is True
+
+
+def test_slope_detection_closes_at_a_constant_temperature():
+    z = _SlopeZone()
+    z.trigger()
+    seen = [z.cycle(0.0) for _ in range(72)]             # 6 h constant
+    assert seen.index(False) <= 5
+    assert not any(seen[seen.index(False):])
+
+
+def test_slope_detection_keeps_a_real_fall_until_the_maximum_duration():
+    z = _SlopeZone()
+    z.trigger()
+    assert all(z.cycle(-0.1) for _ in range(11))         # 55 min after the trigger
+    assert z.cycle(-0.1) is False                        # 60 min
+
+
+def test_slope_detection_ends_a_slow_cool_down_at_the_maximum_duration():
+    # Cooling at 0.02 °C/min after a false alarm is above the close tolerance: only the limit ends it.
+    z = _SlopeZone()
+    z.trigger()
+    seen = [z.cycle(-0.02) for _ in range(24)]
+    assert seen.index(False) == 11
+    assert not any(seen[11:])
+
+
+def test_same_old_slope_does_not_trigger_again_after_the_maximum_duration():
+    z = _SlopeZone()
+    z.trigger()
+    for _ in range(12):
+        z.cycle(-0.1)
+    # Unchanged old slope: normal cycles, cycles seconds apart, and a fall that only slows down.
+    assert not any(z.cycle(-0.1) for _ in range(48))
+    assert not any(z.cycle(-0.1, minutes=0.2) for _ in range(20))
+    assert not any(z.cycle(-0.03) for _ in range(12))
+    assert not any(z.cycle(-0.1) for _ in range(12))
+
+
+def test_a_new_fall_after_the_temperature_settled_is_detected_again():
+    z = _SlopeZone()
+    z.trigger()
+    for _ in range(20):
+        z.cycle(-0.1)
+    assert not any(z.cycle(0.0) for _ in range(6))
+    # The smoothed slope starts near zero now, so a new detection needs three fresh points.
+    assert [z.cycle(-0.1) for _ in range(3)] == [False, False, True]
+    assert all(z.cycle(-0.1) for _ in range(11))         # and gets the full duration again
+    assert z.cycle(-0.1) is False
+
+
+def test_maximum_duration_holds_without_a_room_temperature():
+    z = _SlopeZone()
+    z.trigger()
+    seen = [z.cycle(-0.1, temp=None) for _ in range(14)]
+    assert seen.index(False) == 11 and not any(seen[11:])
+    assert z.cycle(-0.1) is False                        # reading back, slope still the old one
+
+
+def test_maximum_duration_survives_a_clock_set_back():
+    z = _SlopeZone()
+    z.trigger()
+    z.advance(hours=-5)
+    seen = [z.cycle(-0.1) for _ in range(14)]
+    assert seen.index(False) <= 12
+
+
+def test_maximum_duration_is_not_changed_by_daylight_saving(monkeypatch):
+    from zoneinfo import ZoneInfo
+    berlin = ZoneInfo("Europe/Berlin")
+    for start in (datetime(2026, 10, 25, 0, 20, tzinfo=timezone.utc),
+                  datetime(2027, 3, 28, 0, 20, tzinfo=timezone.utc)):
+        z = _SlopeZone()
+        z.clock.set_utc(start)
+        monkeypatch.setattr(z.c, "_now_local", lambda z=z: z.now.astimezone(berlin))
+        z.trigger()
+        assert [z.cycle(-0.1) for _ in range(12)].index(False) == 11
+
+
+def test_a_contact_zone_ignores_the_slope_and_has_no_maximum_duration():
+    z = _SlopeZone(sensors=(W1,))
+    z.set(W1, "off", z.ago(hours=3))
+    assert not any(z.cycle(-0.1) for _ in range(6))
+    z.set(W1, "on")
+    assert z.cycle(0.0) is True                          # open delay (5 min) elapsed
+    assert all(z.cycle(0.0) for _ in range(24))          # 2 h open, constant temperature
+    assert not z.c._slope_window_active and not z.c._slope_window_blocked

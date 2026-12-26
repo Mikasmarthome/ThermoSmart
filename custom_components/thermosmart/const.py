@@ -261,6 +261,8 @@ EMA_1H_ALPHA = 0.08
 WINDOW_SLOPE_THRESHOLD = 0.06   # °C/min – Abfallrate die auf offenes Fenster hindeutet (= 3.6°C/h)
 WINDOW_SLOPE_EMA_ALPHA = 0.5    # EMA-Glättung der Slope (träger = weniger Fehlalarme)
 WINDOW_SLOPE_MIN_POINTS = 2     # Mindest-Messpunkte unter Schwellwert bevor Alarm
+WINDOW_SLOPE_CLOSE_TOLERANCE = 0.005  # °C/min: no clear fall any more, the detection ends
+WINDOW_SLOPE_MAX_MINUTES = 60   # Longest time one detection without a contact may last
 
 # Heizungsausfall-Erkennung
 HEATING_FAILURE_DELAY_MIN = 35      # Minuten fallender Temp trotz Heizbefehl bis zur Warnung

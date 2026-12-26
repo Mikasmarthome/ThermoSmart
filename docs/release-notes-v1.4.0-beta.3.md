@@ -1,7 +1,8 @@
 # ThermoSmart v1.4.0-beta.3 — release notes
 
 **Pre-release (beta).** Baseline: v1.4.0-beta.2. This release fixes long pauses in learning, makes notifications
-readable in your language and the diagnostics more honest. The regulation itself is unchanged. Entity IDs, unique IDs,
+readable in your language and the diagnostics more honest, and ends a window detection that could get stuck in rooms
+without a window contact. The regulation itself is unchanged. Entity IDs, unique IDs,
 configuration, stored learning state and the adaptive baseline of a running beta.2 installation are preserved. Minimum
 Home Assistant version: 2024.12.0.
 
@@ -39,11 +40,18 @@ Every statement comes from tests with simulated devices; nothing has been confir
 * **Why learning paused is shown.** The diagnostics now count, per reason, how often and how long a disturbance kept a
   room from learning. For an implausible temperature jump they also show the time gap and the temperature step that
   started it. This is display only.
+* **Window detection without a window contact no longer gets stuck.** In rooms without a contact, ThermoSmart detects an
+  open window from a fast temperature drop. The detection ended only once the temperature stopped falling completely in
+  the calculation, which a constant reading never reached because of rounding. A room could stay at the window setpoint for
+  hours. The detection now ends as soon as the temperature no longer clearly falls (less than 0.005 °C per minute), and at
+  the latest at the first control cycle after 60 minutes. After those 60 minutes the same drop does not trigger it again;
+  the temperature has to stop falling first. If the window really is still open by then, the room is heated again. When
+  the detection triggers has not changed, and rooms with a window contact are not affected.
 * **Log messages in English.** Messages in the Home Assistant log that were still in German are now in English.
 * **No false "recommendation only" event at startup.** The event log noted `learning_recommendation_only` for each zone at
   every start, because the Active Control switch had not been restored yet. The event is now recorded only after that.
 
 Not changed: adaptive setpoint and valve TPI, the baseline regulation, the learning models and their limits, the preheat
-calculation, presence, window handling, rollback and recovery, and the storage format (apart from the removal of old
+calculation, presence, window handling with contacts, rollback and recovery, and the storage format (apart from the removal of old
 episodes described above). The known limitations of beta.1 and beta.2 still apply; in particular, a sensor frozen at a
 plausible value is not detected.

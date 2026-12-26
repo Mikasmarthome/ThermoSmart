@@ -273,6 +273,23 @@ class TestUnusableReadings:
         assert not c._slope_window_active
         assert all(e["trv_setpoint"] != 5.0 for e in after)
 
+    def test_window_detection_ends_after_a_drop_to_a_constant_reading(self):
+        # Fast drop, then a constant reading for hours, through the real slope calculation.
+        c, held = _coord(), []
+        check = c._check_window_open
+
+        def _record(cfg, current_temp=None):
+            result = check(cfg, current_temp=current_temp)
+            if result:
+                held.append((c._clock.now_utc() - T0).total_seconds() / 3600)
+            return result
+
+        c._check_window_open = _record
+        run(8, lambda h: max(17.7, 20.5 - max(0.0, h - 1.0) * 9.0), lambda h: 21.0,
+            full_cycle=True, coord=c)
+        assert held and held[-1] - held[0] < 1.0
+        assert not c._slope_window_active
+
 
 class TestConsumers:
     @pytest.mark.parametrize("learning", [True, False])

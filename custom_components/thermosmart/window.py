@@ -5,17 +5,20 @@ Zwei Erkennungsstrategien:
   2. Slope-basiert:   Automatische Erkennung aus Temperaturverlauf – kein Sensor nötig.
      Aktiviert wenn keine window_sensors konfiguriert sind.
      Logik: EMA-geglätteter Slope < –WINDOW_SLOPE_THRESHOLD für MIN_POINTS Messpunkte
-     → Fenster offen; Slope ≥ 0 → Fenster geschlossen.
+     → Fenster offen; Slope nicht mehr klar fallend (> –WINDOW_SLOPE_CLOSE_TOLERANCE)
+     oder WINDOW_SLOPE_MAX_MINUTES erreicht → Fenster geschlossen.
 """
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from homeassistant.core import CoreState
 
 from .const import (
+    WINDOW_SLOPE_CLOSE_TOLERANCE,
     WINDOW_SLOPE_EMA_ALPHA,
+    WINDOW_SLOPE_MAX_MINUTES,
     WINDOW_SLOPE_MIN_POINTS,
     WINDOW_SLOPE_THRESHOLD,
 )
@@ -142,6 +145,9 @@ class WindowMixin:
         Normal-Abkühlung (Heizung aus): 0.01–0.03°C/min
         Fenster offen: 0.05–0.15°C/min → klar erkennbar
         """
+        # Checked before anything else, so the limit also holds without a room temperature.
+        self._expire_slope_window()
+
         if current_temp is None:
             return getattr(self, "_slope_window_active", False)
 
@@ -158,6 +164,13 @@ class WindowMixin:
             )
 
         ema = self._slope_win_ema
+
+        # After the maximum duration the same fall must not trigger again: a new detection
+        # needs the temperature to have stopped falling once.
+        if self._slope_window_blocked:
+            if ema <= -WINDOW_SLOPE_CLOSE_TOLERANCE:
+                return False
+            self._slope_window_blocked = False
 
         # Zähler erhöhen wenn Slope unterhalb Schwellwert
         if ema < -WINDOW_SLOPE_THRESHOLD:
@@ -176,9 +189,11 @@ class WindowMixin:
                 -WINDOW_SLOPE_THRESHOLD,
             )
             self._slope_window_active = True
+            self._slope_window_since = self._now_local().astimezone(timezone.utc)
 
-        # Fenster schließen: Slope positiv oder neutral
-        if ema >= 0.0 and self._slope_window_active:
+        # Fenster schließen: Slope positiv, neutral oder nicht mehr klar fallend. The rounded EMA
+        # settles just below zero at a constant temperature and would never reach exactly 0.
+        if ema > -WINDOW_SLOPE_CLOSE_TOLERANCE and self._slope_window_active:
             _LOGGER.info(
                 "ThermoSmart '%s': window slope detection – window closed again "
                 "(EMA slope=%.4f°C/min)",
@@ -186,6 +201,28 @@ class WindowMixin:
                 ema,
             )
             self._slope_window_active = False
+            self._slope_window_since = None
             self._slope_win_consec = 0
 
         return self._slope_window_active
+
+    def _expire_slope_window(self) -> None:
+        """End a detection without a contact after WINDOW_SLOPE_MAX_MINUTES.
+
+        Measured in UTC so a daylight saving change neither shortens nor extends it."""
+        if not self._slope_window_active or self._slope_window_since is None:
+            return
+        now = self._now_local().astimezone(timezone.utc)
+        if now < self._slope_window_since:
+            self._slope_window_since = now     # clock set back: do not extend the limit by the jump
+        if now - self._slope_window_since < timedelta(minutes=WINDOW_SLOPE_MAX_MINUTES):
+            return
+        _LOGGER.info(
+            "ThermoSmart '%s': window slope detection ended after %d min – "
+            "a new detection needs the temperature to stop falling first",
+            self.zone_name, WINDOW_SLOPE_MAX_MINUTES,
+        )
+        self._slope_window_active = False
+        self._slope_window_since = None
+        self._slope_win_consec = 0
+        self._slope_window_blocked = True

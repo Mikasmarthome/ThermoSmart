@@ -1339,7 +1339,7 @@ class LearningShadowController:
             return {}
 
     def observe_valve_tpi_safe(self, *, target, room, fast, outdoor, duty, hold_used,
-                               anticipation_c, disturbed: bool) -> None:
+                               anticipation_c, disturbed: bool, airing: bool = False) -> None:
         """Train the direct-valve parameters with one executed cycle. Never raises."""
         if not self._enabled:
             return
@@ -1357,7 +1357,8 @@ class LearningShadowController:
                     ts=datetime.fromisoformat(now), target=float(target), room=float(room),
                     fast=float(fast), outdoor=None if outdoor is None else float(outdoor),
                     duty=float(duty), hold_used=float(hold_used),
-                    anticipation_k=float(anticipation_c), disturbed=bool(disturbed))):
+                    anticipation_k=float(anticipation_c), disturbed=bool(disturbed),
+                    airing=bool(airing))):
                 self._runtime.mark_dirty()
         except Exception as err:
             self._record_error("valve_tpi_observe", err)
@@ -1414,7 +1415,8 @@ class LearningShadowController:
     def observe_setpoint_tpi_safe(self, *, target, room, fast, outdoor, setpoint, offset_c,
                                   anticipation_c, adaptive: bool, recovering: bool,
                                   commands: float, devices: list, disturbed: bool,
-                                  duty: float = 0.0, fine_steps: bool = True) -> None:
+                                  duty: float = 0.0, fine_steps: bool = True,
+                                  airing: bool = False) -> None:
         """Train the setpoint parameters with one executed cycle. Never raises."""
         if not self._enabled:
             return
@@ -1438,7 +1440,7 @@ class LearningShadowController:
                     setpoint=float(setpoint), offset_k=float(offset_c),
                     anticipation_k=float(anticipation_c), adaptive=bool(adaptive),
                     commands=float(commands), recovering=bool(recovering), duty=float(duty),
-                    disturbed=bool(disturbed))):
+                    disturbed=bool(disturbed), airing=bool(airing))):
                 self._runtime.mark_dirty()
         except Exception as err:
             self._record_error("setpoint_tpi_observe", err)

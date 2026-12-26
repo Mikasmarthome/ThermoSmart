@@ -246,6 +246,8 @@ class ThermoSmartCoordinator(
         # Fenster-Tracking (genutzt von WindowMixin)
         self._window_open_at: dict[str, datetime] = {}
         self._window_close_at: dict[str, datetime] = {}
+        # A contact was open since the last cycle that learning has seen (_take_window_airing).
+        self._window_airing: bool = False
         # Sensors whose open/close transitions this coordinator has observed live
         # (event listener). For those, _window_open_at/_window_close_at are
         # authoritative; HA's last_changed is only used to reconstruct an
@@ -1769,6 +1771,8 @@ class ThermoSmartCoordinator(
             self._note_comfort_start(cfg, recommendation)
             self._note_comfort_minutes(cfg, recommendation)
 
+            _window_airing = self._take_window_airing()
+
             # ── Learning passive shadow observation ───────────────────────
             # Runs AFTER the control decision is fully determined and applied.
             # Only when Learning Mode is ON — Learning OFF → no shadow observation.
@@ -1788,7 +1792,7 @@ class ThermoSmartCoordinator(
                         recommendation.get("window_open") or self._slope_window_blocked)
                     self._learning_shadow.observe_safe(
                         {**recommendation, "window_open": True}
-                        if self._slope_window_blocked else recommendation,
+                        if self._slope_window_blocked or _window_airing else recommendation,
                         weather=weather_data,
                         schedule_comfort_time_utc=_sched_time,
                         schedule_comfort_temperature_c=_sched_temp,
@@ -1814,10 +1818,13 @@ class ThermoSmartCoordinator(
                         preheating=bool(recommendation.get("preheat_active")),
                         status=recommendation.get("preheat_status"),
                         planned_min=recommendation.get("preheat_minutes"),
-                        disturbed=bool(_disturbed or recommendation.get("override_active")))
+                        disturbed=bool(_disturbed or _window_airing
+                                       or recommendation.get("override_active")))
+                    # Within the open delay control goes on, and it uses the rise of the room that
+                    # these models follow: they learn nothing, but keep following it.
                     if self._all_trvs_valve_controlled(cfg):
                         self._learning_shadow.observe_valve_tpi_safe(
-                            **_observed, disturbed=_disturbed,
+                            **_observed, disturbed=_disturbed, airing=_window_airing,
                             duty=(recommendation.get("tpi_duty_cycle") or 0.0) / 100.0,
                             hold_used=recommendation.get("tpi_coef_ext") or 0.0)
                     elif _trvs := self._setpoint_trvs(cfg):
@@ -1826,6 +1833,7 @@ class ThermoSmartCoordinator(
                             # A TRV that did not get its setpoint is not what the model judges.
                             disturbed=bool(_disturbed or _sp_stats.targets_failed
                                            or _sp_stats.targets_excluded),
+                            airing=_window_airing,
                             setpoint=recommendation.get("trv_setpoint"),
                             offset_c=recommendation.get("tpi_setpoint_offset_c") or 0.0,
                             adaptive=bool(recommendation.get("tpi_setpoint_adaptive")),

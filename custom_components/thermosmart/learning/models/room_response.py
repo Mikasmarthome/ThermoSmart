@@ -177,9 +177,11 @@ class RoomResponse:
             if gap <= 0 or gap > MAX_GAP_S:
                 self.reset_session()
         self._last = s.ts
-        if s.disturbed:
+        if s.disturbed or s.airing:
+            # While a window is open but control still heats, the rise it uses goes on.
+            points = [] if s.disturbed else (self._points + [(s.ts, s.fast)])[-RISE_POINTS:]
             self.reset_session()
-            self._last = s.ts
+            self._last, self._points = s.ts, points
             return False
         if self.first_seen is None:
             self.first_seen = s.ts

@@ -155,6 +155,7 @@ class SetpointSample:
     recovering: bool = False      # the recovery part of the command was active
     disturbed: bool = False
     duty: float = 0.0             # heat demand 0..1, used while the TRVs are pulsed
+    airing: bool = False          # a window is open, but its open delay is not over
 
 
 @dataclass(frozen=True)
@@ -305,7 +306,7 @@ class SetpointTpiModel(RoomResponse):
             self._climb = {"target": s.target, "last": [], "reached": None, "peak": -math.inf,
                            "start": s.ts, "from": s.fast}
         changed = self._observe_peak(s) or changed
-        if self._last is not None and not s.disturbed:
+        if self._last is not None and not (s.disturbed or s.airing):
             self._count(s, before)
         return changed
 

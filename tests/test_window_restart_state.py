@@ -636,8 +636,10 @@ def test_a_contact_zone_ignores_the_slope_and_has_no_maximum_duration():
 
 # ── After the maximum duration the window may still be open: control resumes, learning does not ──
 
-def _learning_run(room, target, hours):
-    """Real control cycle and real learning controller, 5-minute cycles, no window contact."""
+def _learning_run(room, target, hours, *, contact=None, open_delay=5):
+    """Real control cycle and real learning controller, 5-minute cycles.
+
+    ``contact``: (hour, state) changes of a window contact, reported by event between the cycles."""
     from custom_components.thermosmart.const import HEATING_MODE_COMFORT
     from custom_components.thermosmart.coordinator import ThermoSmartCoordinator
     from tests import test_sensor_trust as sim
@@ -649,8 +651,10 @@ def _learning_run(room, target, hours):
     async def _service(*_a, **_k):
         return None
 
-    base = make_coordinator({"temp_sensors": [sim.T], "climate_entities": [sim.TRV],
-                             "learning_enabled": True})
+    zone = {"temp_sensors": [sim.T], "climate_entities": [sim.TRV], "learning_enabled": True}
+    if contact is not None:
+        zone.update(window_sensors=[W1], window_open_delay=open_delay, window_close_delay=2)
+    base = make_coordinator(zone)
     with patch("homeassistant.helpers.frame.report_usage"):
         c = _Coordinator(base.hass, base.entry, base.weather_engine)
     c._clock = FakeClock(sim.T0)
@@ -677,12 +681,40 @@ def _learning_run(room, target, hours):
     for name in ("observe_safe", "observe_preheat_timing_safe", "observe_setpoint_tpi_safe"):
         _spy(name)
     real_check = c._check_window_open
-    control = []
-    c._check_window_open = lambda *a, **k: control.append(real_check(*a, **k)) or control[-1]
-    sim.run(hours, room, target, coord=c, full_cycle=True, trv_temp=lambda h, r: r + 0.5)
-    assert len(control) == len(cycles) and shadow._errors == 0
-    for cycle, window in zip(cycles, control):
-        cycle["window"] = window
+    control, pending = [], list(contact or ())
+    now = {"state": _st("off", sim.T0 - timedelta(days=1))}
+    if contact is not None:
+        listeners = {}
+        with patch("custom_components.thermosmart.coordinator.async_track_state_change_event",
+                   side_effect=lambda _h, ids, cb: listeners.update(dict.fromkeys(ids, cb)) or (lambda: None)):
+            c.setup_event_listeners()
+
+    def _check(*args, **kwargs):
+        if contact is not None:
+            ts = c._clock.now_utc()
+            while pending and sim.T0 + timedelta(hours=pending[0][0]) <= ts:
+                hour, value = pending.pop(0)
+                c._clock.set_utc(sim.T0 + timedelta(hours=hour))
+                old, now["state"] = now["state"], _st(value, c._clock.now_utc())
+                event = MagicMock()
+                event.data = {"entity_id": W1, "old_state": old, "new_state": now["state"]}
+                with patch("custom_components.thermosmart.coordinator.async_call_later"):
+                    listeners[W1](event)
+            c._clock.set_utc(ts)
+            others = c.hass.states.get
+            c.hass.states.get = lambda eid: now["state"] if eid == W1 else others(eid)
+        control.append(real_check(*args, **kwargs))
+        return control[-1]
+
+    c._check_window_open = _check
+    model = shadow._runtime._zone(shadow._zone).setpoint_tpi
+    real_window, shadow.settled_windows = model._observe_window, []
+    model._observe_window = lambda w: (
+        shadow.settled_windows.append((w[0].ts, w[-1].ts)) or real_window(w))
+    _c, log = sim.run(hours, room, target, coord=c, full_cycle=True, trv_temp=lambda h, r: r + 0.5)
+    assert len(control) == len(cycles) == len(log) and shadow._errors == 0
+    for cycle, window, entry in zip(cycles, control, log):
+        cycle.update(window=window, h=entry["h"], command=(entry["trv_setpoint"], entry["duty"]))
     return shadow, cycles
 
 
@@ -721,6 +753,68 @@ def test_learning_is_untouched_without_a_window_detection():
         lambda h: 21.0 - 1.2 * max(0.0, h - 3.0), lambda h: 21.0 if h < 2.5 else 8.0, 9)
     assert not any(c["window"] or c["blocked"] or c["learning_window"] for c in cycles)
     assert shadow.read_heat_loss_rate_safe()[1] == "valid"
+
+
+# ── An open contact disturbs learning at once, control only after the open delay ──
+
+def _cooling(h):
+    """Heated until 2.5 h; the window opened at 3 h cools the room by 1.2 K/h."""
+    return 21.0 - 1.2 * max(0.0, h - 3.0)
+
+
+def _learned_from(shadow, opened, closed):
+    """Everything learned from a time in which the window was open (hours)."""
+    from tests.test_sensor_trust import T0
+    since, until = (T0 + timedelta(hours=h) for h in (opened, closed))
+    spans = [("settled window", *w) for w in shadow.settled_windows]
+    spans += [(e["episode_type"], *(datetime.fromisoformat(e[k]) for k in ("start_ts", "end_ts")))
+              for e in shadow.episode_history_snapshot().values()]
+    return [s for s in spans if s[1] < until and s[2] > since]
+
+
+def test_nothing_is_learned_during_the_open_delay():
+    shadow, cycles = _learning_run(_cooling, lambda h: 21.0 if h < 2.5 else 8.0, 4.0,
+                                   contact=[(3.01, "on")], open_delay=60)
+    delay = [c for c in cycles if c["h"] > 3.01]
+    assert not any(c["window"] for c in delay)                    # control: delay not over
+    assert all(c["learning_window"] is True for c in delay)
+    assert _learned_from(shadow, 3.01, 4.0) == []
+
+
+def test_a_short_airing_is_not_part_of_the_heat_loss():
+    shadow, cycles = _learning_run(_cooling, lambda h: 21.0 if h < 2.5 else 8.0, 12,
+                                   contact=[(7.52, "on"), (7.56, "off")])
+    assert not any(c["window"] for c in cycles)
+    assert _learned_from(shadow, 7.52, 7.56) == []
+    assert shadow.read_heat_loss_rate_safe()[1] == "valid"        # learned from the time after it
+
+
+@pytest.mark.parametrize("opened, closed", [(5.02, 5.06), (5.02, 5.1), (5.0, 5.07)],
+                         ids=["between_two_cycles", "over_one_cycle", "on_a_cycle"])
+def test_a_short_airing_is_in_no_settled_window_and_learning_goes_on(opened, closed):
+    from tests.test_sensor_trust import T0
+    shadow, cycles = _learning_run(lambda h: 21.0, lambda h: 21.0, 12,
+                                   contact=[(opened, "on"), (closed, "off")])
+    assert not any(c["window"] for c in cycles)
+    assert _learned_from(shadow, opened, closed) == []
+    assert any(end < T0 + timedelta(hours=opened) for _start, end in shadow.settled_windows)
+    assert any(start > T0 + timedelta(hours=closed) for start, _end in shadow.settled_windows)
+    assert not any(c["learning_window"] for c in cycles if c["h"] > closed + 0.1)
+
+
+@pytest.mark.parametrize("contact", [[(1.27, "on"), (1.31, "off")], [(1.27, "on"), (1.34, "off")],
+                                     [(1.27, "on")]],
+                         ids=["between_two_cycles", "over_one_cycle", "stays_open"])
+def test_the_open_delay_leaves_the_commands_of_a_recovery_unchanged(contact):
+    # Warms up by 2 K/h: the end of the recovery depends on the rise the model has seen.
+    def run(events):
+        return _learning_run(lambda h: min(21.0, 18.0 + 2.0 * max(0.0, h - 0.25)),
+                             lambda h: 18.0 if h < 0.25 else 21.0, 3, contact=events, open_delay=240)
+    _s, plain = run([])
+    _s, aired = run(contact)
+    assert any(c["learning_window"] for c in aired) and not any(c["window"] for c in aired)
+    assert len({c["command"] for c in plain}) > 3
+    assert [c["command"] for c in aired] == [c["command"] for c in plain]
 
 
 # ── Log of window pauses (diagnostics only) ──────────────────────────────────

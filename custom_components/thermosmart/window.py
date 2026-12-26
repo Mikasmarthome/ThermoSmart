@@ -81,6 +81,8 @@ class WindowMixin:
             elif ws.state != "off":
                 # unknown/unavailable: no transition. A confirmed open window stays open (last
                 # reliable state) and a running close delay keeps running; nothing new starts.
+                if ws_id in self._window_open_at:
+                    self._window_airing = True
                 if ws_id in self._window_open_at and now - self._window_open_at[ws_id] >= open_delay:
                     sensor_detected = True
                 if ws_id in self._window_close_at:
@@ -128,18 +130,28 @@ class WindowMixin:
         running close delay; a second observation of the same opening keeps the first time."""
         self._window_close_at.pop(ws_id, None)
         self._window_open_at.setdefault(ws_id, at)
+        self._window_airing = True
 
     def _window_mark_closed(self, ws_id: str, at: datetime, open_delay: timedelta) -> bool:
         """Shared, idempotent close transition. Starts the close delay only for a window that was
         open for at least the open delay, and only once: the first observer consumes the open
         timer, so a later observation of the same close neither restarts nor extends it."""
         opened = self._window_open_at.pop(ws_id, None)
+        if opened is not None:
+            self._window_airing = True         # open until now, i.e. since the last cycle
         if opened is None or ws_id in self._window_close_at:
             return False
         if at - opened < open_delay:
             return False                       # short airing: never confirmed open
         self._window_close_at[ws_id] = at
         return True
+
+    def _take_window_airing(self) -> bool:
+        """Was a contact open at any time since the last call, whatever the open delay says?
+
+        For learning only: control waits for the open delay, but the room cools from the start."""
+        airing, self._window_airing = self._window_airing, False
+        return airing
 
     def _check_window_slope(self, current_temp: float | None) -> bool:
         """Slope-basierte Fenstererkennung ohne Sensor.

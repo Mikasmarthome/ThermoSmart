@@ -89,6 +89,7 @@ class ValveSample:
     hold_used: float
     anticipation_k: float
     disturbed: bool = False
+    airing: bool = False          # a window is open, but its open delay is not over
 
 
 @dataclass(frozen=True)

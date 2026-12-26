@@ -2,9 +2,9 @@
 
 **Pre-release (beta).** Baseline: v1.4.0-beta.2. This release fixes long pauses in learning, makes notifications
 readable in your language and the diagnostics more honest, and ends a window detection that could get stuck in rooms
-without a window contact. The regulation itself is unchanged. Entity IDs, unique IDs,
-configuration, stored learning state and the adaptive baseline of a running beta.2 installation are preserved. Minimum
-Home Assistant version: 2024.12.0.
+without a window contact. The regulation itself is unchanged, except in rooms without a window contact around such a
+detection (see window detection below). Entity IDs, unique IDs, configuration, stored learning state and the
+adaptive baseline of a running beta.2 installation are preserved. Minimum Home Assistant version: 2024.12.0.
 
 Every statement comes from tests with simulated devices; nothing has been confirmed on real hardware.
 
@@ -49,13 +49,15 @@ Every statement comes from tests with simulated devices; nothing has been confir
   the temperature has to stop falling first. If the window really is still open by then, the room is heated again. If the
   window stays open longer than that and the room keeps cooling, a heating failure notification can appear. While the room
   keeps cooling by roughly 0.75 °C per hour or more, a newly opened window is not detected. Until the temperature has
-  stopped falling, the room does not learn, and the diagnostics count this time as an open window. When the detection first
-  triggers has not changed, and rooms with a window contact are not affected.
+  stopped falling, the room does not learn, and the diagnostics count this time as an open window. After this pause,
+  the room may heat slightly more for up to about 25 minutes, because the anticipation of the temperature rise starts
+  fresh. When the detection first triggers has not changed, and rooms with a window contact are not affected.
 * **Log messages in English.** Messages in the Home Assistant log that were still in German are now in English.
 * **No false "recommendation only" event at startup.** The event log noted `learning_recommendation_only` for each zone at
   every start, because the Active Control switch had not been restored yet. The event is now recorded only after that.
 
-Not changed: adaptive setpoint and valve TPI, the baseline regulation, the learning models and their limits, the preheat
-calculation, presence, window handling with contacts, rollback and recovery, and the storage format (apart from the removal of old
-episodes described above). The known limitations of beta.1 and beta.2 still apply; in particular, a sensor frozen at a
+Not changed: adaptive setpoint and valve TPI, the baseline regulation (apart from the effect after a window
+detection without a contact described above), the learning models and their limits, the preheat calculation, presence,
+window handling with contacts, rollback and recovery, and the storage format (apart from the removal of old episodes
+described above). The known limitations of beta.1 and beta.2 still apply; in particular, a sensor frozen at a
 plausible value is not detected.

@@ -113,6 +113,19 @@ class TestSystemEntryDiagnostics:
         assert "historical_learning_snapshot" not in result
 
 
+    async def test_late_rooms_are_counted_per_day_over_all_zones(self, monkeypatch):
+        entries = [_entry("sys_1", "system"), *(_entry(f"zone_{i}") for i in range(4))]
+        hass = _base_hass(entries)
+        for i, results in enumerate((["late", "on_time"], ["not_reached", "on_time"], ["on_time", "cancelled"])):
+            coord = MagicMock()
+            coord.comfort_start_snapshot.return_value = [
+                {"comfort_start": f"2026-01-0{5 + d}T06:00:00+01:00", "result": r} for d, r in enumerate(results)]
+            hass.data[DOMAIN][f"zone_{i}"] = {"coordinator": coord}      # zone_3 is not loaded
+        result = await async_get_config_entry_diagnostics(hass, entries[0])
+        assert result["late_comfort_starts"] == {
+            "2026-01-05": {"rooms": 3, "late": 2}, "2026-01-06": {"rooms": 2, "late": 0}}
+
+
 class TestZoneEntryDiagnostics:
     async def test_no_coordinator_returns_full_shape_without_crashing(self, monkeypatch):
         zone = _entry("zone_1")
@@ -151,6 +164,7 @@ class TestZoneEntryDiagnostics:
         coord._learning_effective.return_value = False
         coord.handover_snapshot.return_value = {"status": "completed"}
         coord.maintenance_snapshot.return_value = None
+        coord.comfort_start_snapshot.return_value = []
         coord._mode = "auto"
         coord.data = {"learning_confidence": 0.73}
         coord.learning_status_snapshot.return_value = {"maturity_pct": 73.0}
@@ -168,6 +182,7 @@ class TestZoneEntryDiagnostics:
             "preheat_factor": 1.0,
             "handover": {"status": "completed"},
             "valve_maintenance": {"status": "none"},
+            "comfort_starts": [],
             "current_mode": "auto",
             "confidence": 0.73,
         }

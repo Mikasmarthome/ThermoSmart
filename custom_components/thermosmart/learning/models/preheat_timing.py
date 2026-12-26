@@ -130,3 +130,164 @@ class PreheatTimingModel:
                         self.events[source].append((_ts(item[0]), value))
             self.events[source] = self.events[source][-EVENTS:]
         return True
+
+
+# -- log of comfort starts (diagnostics only) ---------------------------------------
+
+LOG_ENTRIES = 10
+LATE_TOLERANCE_MIN = 10.0         # two cycles: a room is not late because a cycle was
+LOG_WATCH_MIN = 180.0             # how long a room is watched after the comfort start
+ON_TIME, LATE, NOT_REACHED = "on_time", "late", "not_reached"
+CANCELLED = "cancelled"           # mode, target or schedule changed, Active Control off, summer
+INTERRUPTED = "interrupted"       # not observed when it mattered (restart, no room temperature)
+_RESULTS = (ON_TIME, LATE, NOT_REACHED, CANCELLED, INTERRUPTED)
+_TIMES = ("comfort_start", "preheat_start", "reached")
+_VALUES = ("planned_min", "target_c", "start_c", "comfort_c", "late_min")
+_FLAGS = ("window_open", "heating_failure", "gap")
+
+
+class ComfortStartLog:
+    """The last comfort starts of the schedule: planned, started, reached, how late.
+
+    Works with and without Learning. It only watches; nothing reads it to control anything."""
+
+    def __init__(self) -> None:
+        self.entries: list[dict[str, Any]] = []
+        self._run: Optional[dict[str, Any]] = None     # the next comfort start, or a running one
+        self._last: Optional[datetime] = None
+
+    def observe(self, ts: datetime, *, event: Optional[datetime], applies: bool, target: Any,
+                goal: Any, room: Any, preheating: bool, planned_min: Any, source: Any,
+                window_open: bool, heating_failure: bool) -> None:
+        """Take in one cycle.
+
+        ``event``: the next comfort start, None in the comfort period. ``applies``: the schedule
+        decides now. ``target``: comfort temperature; ``goal``: what the zone is heated to."""
+        gap = self._last is not None and not 0 <= (ts - self._last).total_seconds() <= MAX_GAP_S
+        self._last = ts
+        target, goal, room = (_num(v, -50.0, 100.0) for v in (target, goal, room))
+        run = self._run
+        if run is not None:
+            begun = ts >= run["comfort_start"]
+            moved = not begun and event != run["comfort_start"]
+            if moved or not applies or target is None or abs(target - run["target_c"]) > 0.05:
+                self._finish(CANCELLED if run["preheat_start"] or run["watched"] else None)
+                run = None
+        if run is None:
+            if not applies or event is None or target is None or ts >= event:
+                return
+            run = self._run = {
+                "comfort_start": event, "preheat_start": None, "reached": None, "planned_min": None,
+                "target_c": target, "start_c": None, "comfort_c": None, "late_min": None,
+                "source": None, "window_open": False, "heating_failure": False, "gap": False,
+                "watched": False}
+            gap = False
+        begun = ts >= run["comfort_start"]
+        if preheating and run["preheat_start"] is None and not begun:
+            run.update(preheat_start=ts, start_c=room, planned_min=_num(planned_min, 0.0, 1e4),
+                       source=source if source in ("learned", "deterministic") else None)
+        elif run["preheat_start"] is not None or begun:
+            run["gap"] = run["gap"] or gap
+        if run["preheat_start"] is None and not begun:
+            return
+        if run["reached"] is None:
+            run["window_open"] = run["window_open"] or bool(window_open)
+            run["heating_failure"] = run["heating_failure"] or bool(heating_failure)
+            # A lower goal (forecast) is what the room can reach; an open window lowers it too,
+            # but then the room is simply not warm.
+            limit = target if window_open or goal is None else min(target, goal)
+            if room is not None and room >= limit - REACHED_BAND_K:
+                run["reached"] = ts
+        if not begun:
+            return
+        after = (ts - run["comfort_start"]).total_seconds() / 60.0
+        if not run["watched"]:
+            run["watched"] = True
+            if after <= LATE_TOLERANCE_MIN:
+                run["comfort_c"] = room
+        if run["reached"] is not None:
+            late = (run["reached"] - run["comfort_start"]).total_seconds() / 60.0
+            if late <= LATE_TOLERANCE_MIN:
+                self._finish(ON_TIME, late)
+            elif gap:
+                self._finish(INTERRUPTED)               # it became warm unobserved
+            else:
+                self._finish(LATE, late)
+        elif after >= LOG_WATCH_MIN:
+            self._finish(INTERRUPTED if gap or room is None else NOT_REACHED)
+
+    def _finish(self, result: Optional[str], late: Optional[float] = None) -> None:
+        run, self._run = self._run, None
+        if run is None or result is None:
+            return
+        if result == INTERRUPTED:
+            run["reached"] = None
+        run.pop("watched")
+        run.update(result=result, late_min=None if late is None else round(late, 1))
+        self.entries = (self.entries + [run])[-LOG_ENTRIES:]
+
+    # -- output and persistence -----------------------------------------------------
+
+    @staticmethod
+    def _plain(run: Mapping[str, Any]) -> dict:
+        return {k: v.isoformat() if isinstance(v, datetime) else v for k, v in run.items()}
+
+    def snapshot(self) -> list[dict]:
+        """The finished comfort starts, the oldest first."""
+        return [self._plain(e) for e in self.entries]
+
+    def serialize(self) -> dict:
+        run = self._run
+        if run is not None and run["preheat_start"] is None and not run["watched"]:
+            run = None                                  # nothing happened yet
+        return {"entries": self.snapshot(), "run": None if run is None else self._plain(run),
+                "last": self._last.isoformat() if self._last is not None else None}
+
+    @staticmethod
+    def _parse(data: Any, finished: bool) -> Optional[dict]:
+        if not isinstance(data, Mapping):
+            return None
+        out: dict[str, Any] = {k: _ts(data.get(k)) for k in _TIMES}
+        out.update({k: _num(data.get(k), -1e5, 1e5) for k in _VALUES})
+        out.update({k: data.get(k) is True for k in _FLAGS})
+        out["source"] = data.get("source") if data.get("source") in ("learned", "deterministic") else None
+        if out["comfort_start"] is None or out["target_c"] is None:
+            return None
+        if finished:
+            out["result"] = data.get("result")
+            return out if out["result"] in _RESULTS else None
+        out["watched"] = data.get("watched") is True
+        return out
+
+    def restore(self, data: Any) -> None:
+        """Take over the log of an earlier session; malformed parts are ignored."""
+        if not isinstance(data, Mapping):
+            return
+        stored = data.get("entries") if isinstance(data.get("entries"), list) else []
+        known = {e["comfort_start"] for e in self.entries}
+        parsed = [e for e in (self._parse(d, True) for d in stored) if e is not None]
+        self.entries = ([e for e in parsed if e["comfort_start"] not in known]
+                        + self.entries)[-LOG_ENTRIES:]
+        run, last = self._parse(data.get("run"), False), _ts(data.get("last"))
+        if run is None or last is None or run["comfort_start"] in known:
+            return
+        if self._run is None or self._run["comfort_start"] == run["comfort_start"]:
+            self._run, self._last = run, last           # the next cycle sees how long nobody watched
+
+
+def late_rooms_per_day(logs: list[list[dict]]) -> dict[str, dict[str, int]]:
+    """How many rooms had a comfort start on a day and how many were not warm in time.
+
+    Many late rooms on one day point to the heat supply rather than to a room."""
+    days: dict[str, dict[str, int]] = {}
+    for log in logs:
+        results: dict[str, bool] = {}
+        for entry in log:
+            if entry.get("result") in (ON_TIME, LATE, NOT_REACHED):
+                day = str(entry["comfort_start"])[:10]
+                results[day] = results.get(day, False) or entry["result"] != ON_TIME
+        for day, late in results.items():
+            count = days.setdefault(day, {"rooms": 0, "late": 0})
+            count["rooms"] += 1
+            count["late"] += late
+    return dict(sorted(days.items())[-LOG_ENTRIES:])

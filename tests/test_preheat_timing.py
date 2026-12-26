@@ -1,15 +1,17 @@
 """Comfort-start feedback: the measured result of pre-heating corrects the pre-heating time."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from custom_components.thermosmart.learning.models.preheat_timing import (
-    FACTOR_MAX, FACTOR_MIN, GOAL_MIN, PreheatTimingModel,
+    FACTOR_MAX, FACTOR_MIN, GOAL_MIN, LOG_ENTRIES, ComfortStartLog, PreheatTimingModel,
 )
 from custom_components.thermosmart.learning.runtime.lifecycle import LearningRuntimeMode
 from tests.helpers_ha_runtime import FakeStore, attach_shadow, make_dispatching_coordinator
+from tests.test_switch_safety_handover import T, world  # noqa: F401  (fixture)
 
 T0 = datetime(2026, 1, 5, 6, 0, tzinfo=timezone.utc)
 STEP = timedelta(minutes=5)
@@ -199,3 +201,133 @@ async def test_training_and_storage():
     model._run = {}
     zone.discard_in_progress()
     assert model._run is None
+
+
+# ── Log of comfort starts ────────────────────────────────────────────────────
+
+def watch(log, takes, *, lead=60, until=240, skip=(), day=0, restart_at=None, at=None):
+    """One morning in 5-minute cycles; the room is warm ``takes`` minutes after the start."""
+    comfort = T0 + timedelta(days=day)
+    for minute in range(-lead - 30, until, 5):
+        if minute in skip:
+            continue
+        if restart_at == minute:
+            stored = json.loads(json.dumps(log.serialize()))
+            log = ComfortStartLog()
+            log.restore(stored)
+        since = minute + lead
+        kw = dict(event=comfort if minute < 0 else None, applies=True, target=21.0,
+                  goal=21.0 if since >= 0 else 17.0, room=21.0 if since >= takes else 18.0,
+                  preheating=0 <= since and minute < 0, planned_min=float(lead), source="learned",
+                  window_open=False, heating_failure=False)
+        kw.update((at or {}).get(minute, {}))
+        log.observe(comfort + timedelta(minutes=minute), **kw)
+    return log
+
+
+@pytest.mark.parametrize("takes, result, late", [
+    (30, "on_time", -30.0), (60, "on_time", 0.0), (70, "on_time", 10.0), (75, "late", 15.0),
+    (200, "late", 140.0), (999, "not_reached", None)])
+def test_log_says_when_the_room_was_warm(takes, result, late):
+    (entry,) = watch(ComfortStartLog(), takes).snapshot()
+    assert (entry["result"], entry["late_min"]) == (result, late)
+    assert entry["comfort_start"] == T0.isoformat()
+    assert entry["preheat_start"] == (T0 - timedelta(minutes=60)).isoformat()
+    assert (entry["planned_min"], entry["source"], entry["start_c"]) == (60.0, "learned", 18.0)
+    assert entry["comfort_c"] == (21.0 if takes <= 60 else 18.0)
+    assert not (entry["gap"] or entry["window_open"] or entry["heating_failure"])
+    assert (entry["reached"] is None) is (late is None)
+
+
+def test_log_without_pre_heating_and_what_went_wrong():
+    warm = watch(ComfortStartLog(), 0, lead=0).snapshot()
+    assert [(e["result"], e["preheat_start"], e["planned_min"]) for e in warm] == [("on_time", None, None)]
+    (entry,) = watch(ComfortStartLog(), 120, at={
+        20: {"window_open": True, "goal": 5.0}, 40: {"heating_failure": True}}).snapshot()
+    assert entry["result"] == "late" and entry["window_open"] and entry["heating_failure"]
+
+
+@pytest.mark.parametrize("change", [{"applies": False}, {"target": 22.0}, {"event": T0 + timedelta(hours=1)}])
+def test_log_of_a_cancelled_start(change):
+    log = watch(ComfortStartLog(), 999, until=0, at={-20: change})
+    assert log.snapshot()[0]["result"] == "cancelled"
+    log = watch(ComfortStartLog(), 999, until=0, at={-80: change})
+    assert log.snapshot() == [], "nothing had started yet"
+
+
+@pytest.mark.parametrize("at", [-75, -30, 0, 30])
+def test_log_goes_on_after_a_short_restart(at):
+    straight = watch(ComfortStartLog(), 100).snapshot()
+    assert watch(ComfortStartLog(), 100, restart_at=at).snapshot() == straight
+
+
+def test_log_after_a_long_interruption():
+    (entry,) = watch(ComfortStartLog(), 100, skip=range(-20, 90, 5), restart_at=90).snapshot()
+    assert entry["result"] == "interrupted" and entry["late_min"] is None and entry["reached"] is None
+    (entry,) = watch(ComfortStartLog(), 100, skip=range(-40, -10, 5), restart_at=-10).snapshot()
+    assert entry["result"] == "late" and entry["gap"], "watched again before the room was warm"
+    (entry,) = watch(ComfortStartLog(), 999, skip=range(-20, 230, 5), restart_at=230).snapshot()
+    assert entry["result"] == "interrupted"
+
+
+def test_log_is_bounded_and_survives_damage():
+    log = ComfortStartLog()
+    for day in range(LOG_ENTRIES + 3):
+        watch(log, 30, day=day)
+    kept = log.snapshot()
+    assert len(kept) == LOG_ENTRIES and kept[-1]["comfort_start"] == (T0 + timedelta(days=12)).isoformat()
+    again = ComfortStartLog()
+    again.restore(json.loads(json.dumps(log.serialize())))
+    again.restore(log.serialize())
+    assert again.snapshot() == kept, "restoring twice adds nothing"
+    for bad in (None, 5, {}, {"entries": 5, "run": 5, "last": 5}, {"entries": [5, {}, {"result": "late"}]},
+                {"entries": [{**kept[0], "result": "x"}], "run": {**kept[0], "comfort_start": "x"}}):
+        empty = ComfortStartLog()
+        empty.restore(bad)
+        assert empty.snapshot() == [] and empty._run is None
+
+
+async def _night(world, learning_on, log=True, restart=False, heats=0.1, cancel=False):
+    start = datetime(2026, 1, 13, 2, 0, tzinfo=timezone.utc)
+    cfg = {"schedule_enabled": True}
+
+    async def session(now, room, saved=None):
+        w = world(learning=True, room=room, now=now, cfg=cfg)
+        await w.shadow.async_setup()
+        w.c.set_mode("auto")
+        w.c.set_learning_switch(learning_on)
+        w.c.set_active_control(True)
+        if saved is not None:
+            w.c.handover_restore(saved)
+        if not log:
+            w.c._note_comfort_start = lambda *a: None
+        return w
+    w, room, planned = await session(start, 18.5), 18.5, []
+    for i in range(110):
+        z = await w.cycle()
+        planned.append((z["preheat_minutes"], z["preheat_active"], z["effective_target"], w.sp()))
+        if z["effective_target"] > 20:
+            room = min(21.0, room + heats)
+            if restart and z["preheat_active"] and room > 19.5:
+                restart = False
+                w = await session(w.clock.now_utc(), round(room, 1),
+                                  json.loads(json.dumps(w.c.handover_persist())))
+            if cancel and z["preheat_active"] and room > 19.5:
+                w.c.set_mode("away")
+        w.states[T][0] = str(round(room, 1))
+    return w.c.comfort_start_snapshot(), planned
+
+
+@pytest.mark.parametrize("learning_on", [True, False])
+async def test_log_in_the_real_cycle(world, learning_on):
+    (entry,), planned = await _night(world, learning_on)
+    assert entry["result"] == "on_time" and entry["source"] == "deterministic"
+    assert entry["planned_min"] > 0 and entry["start_c"] == pytest.approx(18.5) and entry["comfort_c"] > 20.5
+    (slow,), _ = await _night(world, learning_on, heats=0.05)
+    assert slow["result"] == "late" and slow["late_min"] > 10 and slow["comfort_c"] < 20.5
+    (stopped,), _ = await _night(world, learning_on, cancel=True)
+    assert stopped["result"] == "cancelled"
+    _, without = await _night(world, learning_on, log=False)
+    assert without == planned, "watching changes neither pre-heating nor setpoints"
+    (after,), _ = await _night(world, learning_on, restart=True)
+    assert after == entry, "a restart in between"

@@ -667,6 +667,7 @@ class HandoverMixin:
             "owned": dict(self._temp_source_owned),
             "fallback": self.outage_persist(),
             "maintenance": self.maintenance_snapshot(),
+            "comfort_starts": self._comfort_start_log.serialize(),
         }
 
     def handover_restore(self, data: Any) -> None:
@@ -709,6 +710,7 @@ class HandoverMixin:
                 self._temp_source_owned.setdefault(entity, value)
         self.outage_restore(data.get("fallback"))
         self.maintenance_restore(data.get("maintenance"))
+        self._comfort_start_log.restore(data.get("comfort_starts"))
         if self._active_control:
             return
         resumes = data.get("resumes")

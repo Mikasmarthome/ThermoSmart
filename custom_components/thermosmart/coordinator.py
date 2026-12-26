@@ -81,6 +81,7 @@ from .const import (
 )
 from .device_profiles import DeviceProfile
 from .learning.clock import Clock, SystemClock
+from .learning.models.preheat_timing import ComfortStartLog
 from . import schedule
 from .weather_engine import WeatherEngine
 from .window import WindowMixin
@@ -219,6 +220,8 @@ class ThermoSmartCoordinator(
         # True while the latched preheat is justified ONLY by a learned duration.
         # Cleared as soon as the deterministic rule would have started it as well.
         self._preheat_latch_learned: bool = False
+        # The last comfort starts and how warm the rooms were (diagnostics only).
+        self._comfort_start_log = ComfortStartLog()
         self._init_handover()
         self._init_sensor_outage()
         self._init_learning_status()
@@ -1757,6 +1760,8 @@ class ThermoSmartCoordinator(
                             _zone_hvac_action = _ha
                 recommendation["_hvac_action"] = _zone_hvac_action
 
+            self._note_comfort_start(cfg, recommendation)
+
             # ── Learning passive shadow observation ───────────────────────
             # Runs AFTER the control decision is fully determined and applied.
             # Only when Learning Mode is ON — Learning OFF → no shadow observation.
@@ -3082,6 +3087,34 @@ class ThermoSmartCoordinator(
         else:
             self._room_reference_state = "unavailable" if configured else "none"
         return ema_avg, fast_avg
+
+    def _note_comfort_start(self, cfg: dict, recommendation: dict) -> None:
+        """Log of comfort starts for the diagnostics. Never affects the cycle."""
+        try:
+            event = self._next_comfort_event(cfg)
+            self._comfort_start_log.observe(
+                self._clock.now_utc(),
+                event=None if event is None else event.astimezone(timezone.utc),
+                applies=bool(self._active_control and cfg.get(CONF_SCHEDULE_ENABLED, True)
+                             and recommendation.get("mode") == HEATING_MODE_AUTO
+                             and not recommendation.get("is_summer")
+                             and not recommendation.get("override_active")),
+                target=cfg.get("comfort_temp", 21.0), goal=recommendation.get("effective_target"),
+                room=None if recommendation.get("room_reference_degraded")
+                else recommendation.get("fast_room_temp"),
+                preheating=bool(recommendation.get("preheat_active")),
+                planned_min=recommendation.get("preheat_minutes"),
+                source=recommendation.get("preheat_source"),
+                window_open=bool(recommendation.get("window_open")),
+                heating_failure=self._heating_failure_notified)
+        except Exception as err:
+            _LOGGER.debug("ThermoSmart '%s': comfort start not logged: %s", self.zone_name, err)
+
+    def comfort_start_snapshot(self) -> list[dict]:
+        """The last comfort starts (diagnostics), the times in the time zone of Home Assistant."""
+        return [{**e, **{k: dt_util.as_local(datetime.fromisoformat(e[k])).isoformat()
+                         for k in ("comfort_start", "preheat_start", "reached") if e[k]}}
+                for e in self._comfort_start_log.snapshot()]
 
     # ── Heizungsausfall-Erkennung ─────────────────────────────────────
 

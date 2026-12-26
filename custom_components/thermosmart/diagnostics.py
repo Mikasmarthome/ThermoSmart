@@ -51,6 +51,7 @@ from .export import (
     _zone_hash,
     _zone_meta,
 )
+from .learning.models.preheat_timing import late_rooms_per_day
 
 DIAGNOSTICS_SCHEMA_VERSION = 1
 
@@ -83,6 +84,11 @@ def _system_diagnostics(hass: HomeAssistant, *, now: datetime) -> dict[str, Any]
         "generated_at_utc": now.isoformat(),
         "zone_count": len(zone_entries),
         "zones": [{"zone_hash": _zone_hash(e.entry_id)} for e in zone_entries],
+        # Many late rooms on the same day point to the heat supply, not to a room.
+        "late_comfort_starts": late_rooms_per_day([
+            data["coordinator"].comfort_start_snapshot() for e in zone_entries
+            if isinstance(data := hass.data.get(DOMAIN, {}).get(e.entry_id), dict)
+            and data.get("coordinator") is not None]),
     }
 
 
@@ -121,6 +127,8 @@ async def _zone_diagnostics(
             "handover": coord.handover_snapshot() or {"status": "none"},
             # Last weekly valve maintenance: time (UTC), duration and result.
             "valve_maintenance": coord.maintenance_snapshot() or {"status": "none"},
+            # The last comfort starts of the schedule: planned, started, reached, how late.
+            "comfort_starts": coord.comfort_start_snapshot(),
             "current_mode": getattr(coord, "_mode", None),
             "confidence": round(
                 float(coord.learning_status_snapshot().get("maturity_pct", 0.0)) / 100.0, 3),

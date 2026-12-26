@@ -675,6 +675,24 @@ async def test_the_pause_between_heat_pulses_requests_no_heat(world, sent, sourc
     assert w.c._learning_hvac_action(w.c.zone_cfg, z) == expected
 
 
+@pytest.mark.parametrize("sent, expected", [(20.0, "heating"), (16.0, "idle")])
+async def test_a_running_heat_pulse_counts_although_the_trv_is_warmer_than_its_setpoint(
+        world, sent, expected):
+    """The TRV sits at the hot radiator (25 °C). The pulse asks for heat above the target, so the
+    report stands however long it lasts; in the pause after it the same report does not."""
+    w, z = await _closed(world)
+    w.states[TRV][1].update(temperature=sent, current_temperature=25.0)
+    w.c._last_written_setpoints[TRV] = sent
+    z = {**z, "effective_target": 18.0, "trv_setpoint": sent, "tpi_duty_cycle": 20.0,
+         "tpi_coef_source": "adaptive_pulses"}
+    w.c._false_heating_since.clear()
+    seen = []
+    for _ in range(12):
+        seen.append(w.c._learning_hvac_action(w.c.zone_cfg, z))
+        w.clock.advance(300)
+    assert seen[1:] == [expected] * 11
+
+
 async def test_direct_valve_control_is_never_judged_by_the_setpoint(world):
     w, z = await _closed(world)
     w.c._direct_valve = lambda e: True

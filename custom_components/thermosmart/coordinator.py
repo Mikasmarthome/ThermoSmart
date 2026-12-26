@@ -311,6 +311,7 @@ class ThermoSmartCoordinator(
 
         # Temperature source management (genutzt von TRVControlMixin)
         self._temp_source_owned: dict[str, str] = {}   # select_entity_id → "external"
+        self._unknown_sources: dict[str, dict] = {}    # select_entity_id → see _track_unknown_sources
         self._temp_source_warn_ts: datetime | None = None
 
         # Sommer (genutzt von SeasonMixin)

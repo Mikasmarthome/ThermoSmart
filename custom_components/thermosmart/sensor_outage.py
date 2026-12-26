@@ -65,12 +65,13 @@ STATE_RESTORE_FAILED = "restore_failed"        # the device stays on its own sen
 STATE_UNSUPPORTED = "unsupported"              # no documented source selection / profile forbids it
 STATE_NOT_AUTHORIZED = "not_authorized"        # the source is not ThermoSmart's: left alone
 STATE_DEVICE_FALLBACK = "device_fallback"      # the device itself reports it fell back
+STATE_SOURCE_UNKNOWN = "source_unknown"        # reachable, but the device names no source
 STATE_OBSERVATION = "observation"              # Active Control off: devices belong to the user
 STATE_SUMMER = "summer"
 STATE_NOT_APPLICABLE = "not_applicable"
 
 _RANK = (STATE_FALLBACK_FAILED, STATE_RESTORE_FAILED, STATE_FALLBACK, STATE_DEGRADED,
-         STATE_RECOVERING, STATE_NOT_AUTHORIZED, STATE_UNSUPPORTED, STATE_DEVICE_FALLBACK)
+         STATE_RECOVERING, STATE_SOURCE_UNKNOWN, STATE_NOT_AUTHORIZED, STATE_UNSUPPORTED, STATE_DEVICE_FALLBACK)
 
 
 class SensorOutageMixin:
@@ -146,9 +147,11 @@ class SensorOutageMixin:
                     else STATE_DEGRADED
             elif not trusted:
                 devices[climate_id] = STATE_DEGRADED
+            elif self._unknown_source_confirmed(select):
+                devices[climate_id] = STATE_SOURCE_UNKNOWN
         states = set(devices.values())
         status["state"] = next((s for s in _RANK if s in states), STATE_NORMAL)
-        status["devices"] = {f"trv_{i + 1}": s for i, s in enumerate(devices.values())}
+        status["devices"] = {self._trv_slot(c): s for c, s in devices.items()}
 
     # ── Bookkeeping ──────────────────────────────────────────────────
 

@@ -247,3 +247,86 @@ async def test_manage_temp_source_selects_only_once_the_input_reports(world):
     w.states[NUM].report(w.states[T][0])
     _, commands = await run(w, cycles=2)
     assert len(commands) == 1 and source_of(w, kind) == kind[1]
+
+
+# ── The device names no source (select "unknown") ────────────────────────────
+
+def unnamed(world, kind=KINDS[0], **kw):
+    """Reachable TRV and valid room sensor, but the source entity has no usable state."""
+    kw.setdefault("cfg", {"manage_temp_source": True})
+    return build(world, kind, state="unknown", **kw)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_unknown_source_is_selected_once_and_reported(world, caplog, kind):
+    w = unnamed(world, kind)
+    w.states[NUM][0] = "10.0"
+    writes, commands = await step(w)
+    assert writes and not commands, "the room temperature is supplied; a restart may still settle"
+    writes, commands = await run(w, cycles=12)
+    assert len(commands) == 1 and source_of(w, kind) == kind[1]
+    assert w.c._temp_source_owned[kind[0]] == kind[1], "selected by ThermoSmart, so it is given back"
+    assert outage(w)["state"] == so.STATE_NORMAL
+    assert len([r for r in caplog.records if "names no temperature source" in r.message
+                and r.levelname == "WARNING"]) == 1
+
+
+async def test_short_unknown_after_a_restart_is_left_alone(world, caplog):
+    w = unnamed(world)
+    await step(w, minutes=2)
+    await step(w, minutes=2)
+    w.states[SEL][0] = "remote_temperature"
+    _, commands = await run(w, cycles=3)
+    assert not commands and SEL not in w.c._temp_source_owned, "the user's selection stays theirs"
+    assert "names no temperature source" not in caplog.text
+
+
+@pytest.mark.parametrize("case", ["trv", "select", "sensor", "input", "option", "summer", "observation"])
+async def test_unknown_source_is_not_selected_without_the_conditions(world, caplog, case):
+    w = unnamed(world, cfg={"manage_temp_source": case != "option"})
+    if case == "input":
+        w.states[NUM] = _Silent(["10.0", w.states[NUM][1]])
+    elif case == "summer":
+        w.c.set_summer_override(True)
+    elif case == "observation":
+        w.c.set_active_control(False)
+    elif case != "option":
+        w.states[{"trv": TRV, "select": SEL, "sensor": T}[case]][0] = "unavailable"
+    _, commands = await run(w, cycles=6)
+    assert not commands
+    warned = "names no temperature source" in caplog.text
+    assert warned == (case in ("sensor", "input", "option"))
+    if case in ("input", "option"):
+        assert outage(w)["state"] == so.STATE_SOURCE_UNKNOWN
+        assert outage(w)["devices"] == {"trv_1": so.STATE_SOURCE_UNKNOWN}
+
+
+async def test_unknown_source_that_never_answers_gets_three_commands(world, caplog):
+    w = unnamed(world, learning=True)
+    w.states[SEL] = _Silent(["unknown", w.states[SEL][1]])
+    _, commands = await run(w, cycles=40)
+    assert len(commands) == so.SENSOR_OUTAGE_MAX_ATTEMPTS
+    assert outage(w)["state"] == so.STATE_SOURCE_UNKNOWN, "stays visible"
+    assert caplog.text.count("names no temperature source") == 1
+    (day,) = w.shadow.research_daily_snapshot().values()
+    assert day["trv_commands"]["trv_1"]["temperature_source"] == so.SENSOR_OUTAGE_MAX_ATTEMPTS
+
+    w.states[TRV][0] = "unavailable"                 # a device out of reach starts no new series
+    await run(w, cycles=2)
+    w.states[TRV][0] = "heat"
+    _, commands = await run(w, cycles=6)
+    assert not commands
+    w.states[SEL].report("remote_temperature")
+    await step(w)
+    w.states[SEL].report("unknown")                  # a new occurrence does
+    _, commands = await run(w, cycles=3)
+    assert commands
+
+
+async def test_source_selected_from_unknown_is_given_back_with_active_control_off(world):
+    w = unnamed(world)
+    await run(w, cycles=4)
+    assert w.states[SEL][0] == "remote_temperature"
+    w.c.set_active_control(False)
+    await step(w)
+    assert w.states[SEL][0] == "local_temperature"

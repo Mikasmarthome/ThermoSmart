@@ -43,6 +43,9 @@ from .const import (
     CONF_WINDOW_OPEN_TEMP,
     EXTERNAL_TEMP_CHANGE_C,
     EXTERNAL_TEMP_RETRY_SECONDS,
+    SENSOR_OUTAGE_CONFIRM_SECONDS,
+    SENSOR_OUTAGE_MAX_ATTEMPTS,
+    SENSOR_OUTAGE_RETRY_SECONDS,
     WINDOW_OPEN_SETPOINT,
     TPI_VALVE_BUMP_PCT,
     TPI_VALVE_BUMP_DELAY,
@@ -1458,7 +1461,12 @@ class TRVControlMixin:
         Ownership: ThermoSmart only restores to 'internal' when it was the one that
         last set the select to 'external'.  Manual changes are detected and ownership
         is silently abandoned so the user's choice is never overwritten.
+
+        A device that names no source at all ('unknown') while it can be reached is on none of
+        its documented options. That is no user choice: the external source is selected as if
+        the device reported its own sensor, see _track_unknown_sources.
         """
+        self._track_unknown_sources(cfg, recommendation)
         if not cfg.get(CONF_MANAGE_TEMP_SOURCE, False):
             return
 
@@ -1512,9 +1520,11 @@ class TRVControlMixin:
                 continue
 
             select_state = self.hass.states.get(select_entity)
-            if select_state is None or select_state.state in ("unavailable", "unknown"):
+            unknown = select_state is not None and select_state.state == "unknown"
+            if select_state is None or select_state.state == "unavailable" \
+                    or (unknown and not self._unknown_source_due(select_entity)):
                 _LOGGER.debug(
-                    "ThermoSmart '%s': temp source guard – select %s unavailable",
+                    "ThermoSmart '%s': temp source guard – select %s has no usable state",
                     self.zone_name, select_entity,
                 )
                 continue
@@ -1543,7 +1553,7 @@ class TRVControlMixin:
             owned = self._temp_source_owned.get(select_entity)
 
             # Detect manual override: user changed a select we thought we owned
-            if owned and not selected:
+            if owned and not selected and not unknown:
                 _LOGGER.info(
                     "ThermoSmart '%s': %s changed to '%s' by user – abandoning ownership",
                     self.zone_name, select_entity, source.state,
@@ -1562,8 +1572,62 @@ class TRVControlMixin:
             if sensors_available and not selected:
                 if not self._external_input_current(recommendation, climate_id):
                     continue                # the regular supply writes it; select once it reports
+                if unknown:
+                    record = self._unknown_sources[select_entity]
+                    record["attempts"] += 1
+                    record["last_attempt"] = self._clock.now_utc()
                 self._temp_source_owned[select_entity] = source.external
                 await self._set_temp_source(select_entity, source.external, climate_id)
+
+    def _track_unknown_sources(self, cfg: dict, recommendation: dict) -> None:
+        """Notice supplied TRVs that can be reached but name no temperature source.
+
+        Right after a restart that is normal for a moment, so it counts only after
+        SENSOR_OUTAGE_CONFIRM_SECONDS. Warned once per occurrence, shown in the diagnostics."""
+        active = self._active_control and not recommendation.get("is_summer", False) \
+            and any(cfg.get("temp_sensors", []))
+        now = self._clock.now_utc()
+        for climate_id, select in self._auto_temp_source_map.items():
+            source = read_source(self.hass, select)
+            profile = self._device_profiles.get(climate_id)
+            allowed = profile is None or (
+                profile.allow_external_temp_input and profile.allow_temp_source_select)
+            if not active or not allowed or source is None or source.known:
+                self._unknown_sources.pop(select, None)
+                continue
+            climate = self.hass.states.get(climate_id)
+            if source.state != "unknown" or climate is None \
+                    or climate.state in ("unavailable", "unknown"):
+                if select in self._unknown_sources:      # out of reach: wait again afterwards
+                    self._unknown_sources[select]["since"] = None
+                continue
+            record = self._unknown_sources.setdefault(
+                select, {"since": None, "attempts": 0, "last_attempt": None, "warned": False})
+            if record["since"] is None:
+                record["since"] = now
+            if self._unknown_source_confirmed(select) and not record["warned"]:
+                record["warned"] = True
+                _LOGGER.warning(
+                    "ThermoSmart '%s': %s names no temperature source (%s is unknown) and may "
+                    "regulate on its own sensor. %s", self.zone_name, climate_id, select,
+                    "ThermoSmart selects the external source once the room temperature is valid."
+                    if cfg.get(CONF_MANAGE_TEMP_SOURCE, False) else
+                    "ThermoSmart does not manage the source in this zone; please select it yourself.")
+
+    def _unknown_source_confirmed(self, select_entity: str) -> bool:
+        since = self._unknown_sources.get(select_entity, {}).get("since")
+        return since is not None and (
+            self._clock.now_utc() - since).total_seconds() >= SENSOR_OUTAGE_CONFIRM_SECONDS
+
+    def _unknown_source_due(self, select_entity: str) -> bool:
+        """May the external source be selected now? A few spaced attempts per occurrence."""
+        if not self._unknown_source_confirmed(select_entity):
+            return False
+        record = self._unknown_sources[select_entity]
+        last = record["last_attempt"]
+        return record["attempts"] < SENSOR_OUTAGE_MAX_ATTEMPTS and (
+            last is None
+            or (self._clock.now_utc() - last).total_seconds() >= SENSOR_OUTAGE_RETRY_SECONDS)
 
     async def _set_temp_source(self, select_entity: str, option: str, climate_id: str) -> None:
         """Select a temperature source.

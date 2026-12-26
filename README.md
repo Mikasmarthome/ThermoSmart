@@ -277,6 +277,9 @@ A handover interrupted by a restart or reload is continued afterwards. Removing 
 
 One more thing is restored, never newly changed: if you enabled *Automatically use external room temperature* and ThermoSmart itself switched a TRV's temperature source to `external` while Active Control was on, it switches that TRV back to `internal` when Active Control is turned off, in summer mode, or when the zone is unloaded. Apart from the handover described above, a temperature source ThermoSmart did not set itself is never touched.
 
+**My TRV names no temperature source (`unknown`) — what happens?**  
+A TRV can be reachable while its temperature source shows `unknown` in Home Assistant, for example when it reports a value its integration does not offer. It may then regulate on its own sensor although ThermoSmart supplies the room temperature. After 5 minutes ThermoSmart logs one warning and shows `source_unknown` in the diagnostics (`sensor_outage`). If *Automatically use external room temperature* is enabled, it then selects the external source, with at most three attempts, and only while a room sensor gives a valid value and the TRV's external input reports it. If the option is off, the source is left alone and you have to select it yourself.
+
 **What do the Learning and Active Control switches actually do together?**  
 ThermoSmart combines two independent switches:
 

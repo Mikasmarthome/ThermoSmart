@@ -270,6 +270,8 @@ def build_learning_status(*, learning_on: bool, active_control: bool, summer: bo
         efficiency = {"commands_per_day": sp.get("commands_per_day"),
                       "baseline_commands_per_day": sp.get("baseline_commands_per_day"),
                       "recent_error_k": sp.get("recent_error_k"),
+                      "recent_error_results": sp.get("recent_error_results"),
+                      "recent_error_meaningful": sp.get("recent_error_meaningful"),
                       "baseline_error_k": sp.get("baseline_error_k")}
     limits = []
     if not outdoor_available:

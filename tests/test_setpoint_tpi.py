@@ -160,6 +160,29 @@ def test_trim_converges_and_a_settled_room_stays():
     assert f.m.diagnostics(f.t)["recent_error_k"] < 0.05
 
 
+def test_a_step_keeps_the_results_behind_the_recent_error():
+    f = active(needs=0.10)
+    f.m.trim, f.m.changed_at, f.m.trial = 0.06, f.t, None
+    while f.m.trim == 0.06:
+        before = f.m.diagnostics(f.t)
+        f.cycle(21.0, 21.0 - f.error(21.0))
+    after = f.m.diagnostics(f.t)
+    assert before["windows"] >= 6 and after["windows"] == 0, "the step starts the windows again"
+    assert after["recent_error_results"] >= before["recent_error_results"] >= 12
+    assert after["recent_error_meaningful"] is True
+
+
+def test_recent_error_is_meaningful_from_twelve_results_of_three_days():
+    f = Feed()
+    now = T0 + timedelta(days=5)
+    old = [(now - timedelta(days=3, hours=1), 0.9, 15.0)] * 20
+    for n, error, meaningful in ((0, None, False), (11, 0.2, False), (12, 0.2, True)):
+        f.m.results = old + [(now - timedelta(hours=h), 0.2, 15.0) for h in range(n, 0, -1)]
+        d = f.m.diagnostics(now)
+        assert (d["recent_error_k"], d["recent_error_results"], d["recent_error_meaningful"]) == (
+            error, n, meaningful)
+
+
 def test_trim_may_become_negative():
     assert active(needs=-0.03).days(9).m.trim == pytest.approx(-0.03, abs=0.005)
 

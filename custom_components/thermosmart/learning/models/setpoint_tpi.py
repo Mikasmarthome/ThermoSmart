@@ -758,6 +758,9 @@ class SetpointTpiModel(RoomResponse):
             "learned_trim_k_per_k": round(self.trim, 4), "learned_lead_min": round(self.lead, 1),
             "baseline_error_k": None if self.base.get("rms") is None else round(self.base["rms"], 3),
             "recent_error_k": round(median(recent), 3) if recent else None,
+            # What that error is made of. Unlike "windows" a step does not start it again.
+            "recent_error_results": len(recent),
+            "recent_error_meaningful": len(recent) >= BENEFIT_WINDOWS,
             "baseline_commands_per_day": None if self.base.get("commands") is None
             else round(self.base["commands"], 1),
             "commands_per_day": None if commands is None else round(commands, 1),

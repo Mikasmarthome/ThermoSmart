@@ -18,7 +18,8 @@ VALVE_ADAPTIVE = {"hold_source": "adaptive", "lead_source": "adaptive", "windows
 SETPOINT_ACTIVE = {"applied": True, "reason": "adaptive", "phase": "active", "mode": "smooth",
                    "windows": 9, "recoveries": 5, "lead_min": 5.0, "last_end": "",
                    "commands_per_day": 40.0, "baseline_commands_per_day": 36.0,
-                   "recent_error_k": 0.08, "baseline_error_k": 0.2}
+                   "recent_error_k": 0.08, "recent_error_results": 14, "recent_error_meaningful": True,
+                   "baseline_error_k": 0.2}
 
 
 # What a cycle records when it used the learned values.
@@ -94,7 +95,8 @@ def test_regulation_mode_and_efficiency_are_visible():
     s = status(setpoint=SETPOINT_ACTIVE)
     assert s["areas"]["setpoint_regulation"]["regulation"] == "smooth"
     assert s["command_efficiency"] == {"commands_per_day": 40.0, "baseline_commands_per_day": 36.0,
-                                       "recent_error_k": 0.08, "baseline_error_k": 0.2}
+                                       "recent_error_k": 0.08, "recent_error_results": 14,
+                                       "recent_error_meaningful": True, "baseline_error_k": 0.2}
 
 
 def test_stale_evidence_is_not_applied_and_says_so():

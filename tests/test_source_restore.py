@@ -11,6 +11,7 @@ device is on its own sensor, and the recovery's own write is the only one.
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 
 import pytest
 
@@ -316,11 +317,16 @@ async def test_unknown_source_that_never_answers_gets_three_commands(world, capl
     w.states[TRV][0] = "heat"
     _, commands = await run(w, cycles=6)
     assert not commands
-    w.states[SEL].report("remote_temperature")
+    w.states[SEL].report("remote_temperature")       # neither does a short report in between ...
     await step(w)
-    w.states[SEL].report("unknown")                  # a new occurrence does
-    _, commands = await run(w, cycles=3)
-    assert commands
+    w.states[SEL].report("unknown")
+    _, commands = await run(w, cycles=6)
+    assert not commands
+    w.states[SEL].report("remote_temperature")       # ... only a source that was stable for a while
+    await run(w, cycles=14)
+    w.states[SEL].report("unknown")
+    _, commands = await run(w, cycles=40)
+    assert len(commands) == so.SENSOR_OUTAGE_MAX_ATTEMPTS
 
 
 async def test_source_selected_from_unknown_is_given_back_with_active_control_off(world):
@@ -330,3 +336,126 @@ async def test_source_selected_from_unknown_is_given_back_with_active_control_of
     w.c.set_active_control(False)
     await step(w)
     assert w.states[SEL][0] == "local_temperature"
+
+
+# ── The number of attempts is limited, whatever the source reports ───────────
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("between", ["external", "own", "unavailable", "missing"])
+@pytest.mark.parametrize("readable", [1, 6])
+async def test_a_flapping_source_gets_three_commands(world, kind, between, readable):
+    """Unknown long enough for a command, then readable (or gone) for a moment, over and over."""
+    w = unnamed(world, kind)
+    w.states[kind[0]] = _Silent(w.states[kind[0]])
+    entity, total = w.states[kind[0]], []
+    for _ in range(12):
+        entity.report("unknown")
+        total += (await run(w, cycles=3))[1]
+        if between == "missing":
+            del w.states[kind[0]]
+        else:
+            entity.report({"external": kind[1], "own": kind[2]}.get(between, between))
+        total += (await run(w, cycles=readable))[1]
+        w.states[kind[0]] = entity
+    assert len(total) == so.SENSOR_OUTAGE_MAX_ATTEMPTS
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_source_that_falls_back_to_its_own_sensor_gets_three_commands(world, kind):
+    """The selection is confirmed each time, but does not last."""
+    w = build(world, kind, state=kind[2], cfg={"manage_temp_source": True})
+    total = []
+    for _ in range(12):
+        total += (await run(w, cycles=3))[1]
+        w.states[kind[0]][0] = kind[2]
+    assert len(total) == so.SENSOR_OUTAGE_MAX_ATTEMPTS
+
+
+@pytest.mark.parametrize("answer", ["silent", "refused"])
+@pytest.mark.parametrize(("kind", "learning"), MODES)
+async def test_a_source_that_stays_on_its_own_sensor_gets_three_commands(
+        world, caplog, kind, learning, answer):
+    w = build(world, kind, state=kind[2], learning=learning, cfg={"manage_temp_source": True})
+    w.states[kind[0]] = _Silent(w.states[kind[0]])
+    if answer == "refused":
+        def refuse(domain, service, data):
+            if data.get("entity_id") == kind[0]:
+                raise RuntimeError("no")
+        w.on_call = refuse
+    commands, at = [], []
+    for minute in range(0, 24 * 60, 2):              # a day, with cycles closer than the pause
+        _, sent = await step(w, minutes=2)
+        commands += sent
+        at += [minute] * len(sent)
+    assert len(commands) == so.SENSOR_OUTAGE_MAX_ATTEMPTS
+    assert min(b - a for a, b in zip(at, at[1:])) * 60 >= so.SENSOR_OUTAGE_RETRY_SECONDS
+    assert outage(w)["state"] == so.STATE_RESTORE_FAILED, "visible in the diagnostics"
+    assert outage(w)["devices"] == {"trv_1": so.STATE_RESTORE_FAILED}
+    assert len([r for r in caplog.records if r.levelname == "WARNING"
+                and "stops selecting it" in r.message]) == 1
+
+
+async def test_a_late_answer_is_still_thermosmarts_selection(world):
+    """The device switches after the last attempt: it is given back like any other selection."""
+    kind = KINDS[0]
+    w = build(world, kind, state=kind[2], cfg={"manage_temp_source": True})
+    w.states[SEL] = _Silent(w.states[SEL])
+    await run(w, cycles=10)
+    w.states[SEL] = [kind[1], w.states[SEL][1]]
+    await run(w, cycles=1)
+    assert outage(w)["state"] == so.STATE_NORMAL
+    assert w.c._temp_source_owned == {SEL: kind[1]}
+    w.c.set_active_control(False)
+    await step(w)
+    assert source_of(w, kind) == kind[2]
+
+
+@pytest.mark.parametrize("first", ["unknown", "own"])
+async def test_after_a_stable_time_the_attempts_start_anew(world, first):
+    kind = KINDS[0]
+    w = build(world, kind, state="unknown" if first == "unknown" else kind[2],
+              cfg={"manage_temp_source": True})
+    w.states[SEL] = _Silent(w.states[SEL])
+    assert len((await run(w, cycles=20))[1]) == so.SENSOR_OUTAGE_MAX_ATTEMPTS
+    w.states[SEL].report(kind[1])
+    await run(w, cycles=14)                          # more than an hour
+    w.states[SEL].report(kind[2])
+    assert len((await run(w, cycles=40))[1]) == so.SENSOR_OUTAGE_MAX_ATTEMPTS
+
+
+async def test_a_device_that_names_its_source_again_gets_a_new_chance(world):
+    """Three commands went unanswered while it was unknown; now it reads its own sensor for good."""
+    kind = KINDS[0]
+    w = unnamed(world)
+    w.states[SEL] = _Silent(w.states[SEL])
+    assert len((await run(w, cycles=20))[1]) == so.SENSOR_OUTAGE_MAX_ATTEMPTS
+    w.states[SEL] = [kind[2], w.states[SEL][1]]
+    _, commands = await run(w, cycles=11)
+    assert not commands, "not before it was stable"
+    _, commands = await run(w, cycles=5)
+    assert len(commands) == 1 and source_of(w, kind) == kind[1]
+
+
+async def test_a_clock_that_is_set_back_does_not_block_the_attempts(world):
+    kind = KINDS[0]
+    w = build(world, kind, state=kind[2], cfg={"manage_temp_source": True})
+    w.states[SEL] = _Silent(w.states[SEL])
+    assert len((await run(w, cycles=1))[1]) == 1
+    record = w.c._source_watch[SEL]
+    record["last_attempt"] = record["reported_since"] = w.clock.now_utc() + timedelta(days=200)
+    assert len((await run(w, cycles=40))[1]) == so.SENSOR_OUTAGE_MAX_ATTEMPTS - 1
+
+
+async def test_with_the_option_the_users_own_choice_is_overruled(world):
+    """Owner decision: the option means that ThermoSmart selects the external source."""
+    kind = KINDS[0]
+    w = build(world, kind, cfg={"manage_temp_source": True})
+    await run(w, cycles=14)
+    w.states[SEL][0] = kind[2]
+    _, commands = await run(w, cycles=2)
+    assert len(commands) == 1 and source_of(w, kind) == kind[1]
+    w = build(world, kind, cfg={"manage_temp_source": False})
+    await run(w, cycles=2)
+    w.states[SEL][0] = kind[2]
+    _, commands = await run(w, cycles=4)
+    assert not commands and source_of(w, kind) == kind[2]

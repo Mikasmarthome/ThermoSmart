@@ -149,6 +149,8 @@ class SensorOutageMixin:
                 devices[climate_id] = STATE_DEGRADED
             elif self._unknown_source_confirmed(select):
                 devices[climate_id] = STATE_SOURCE_UNKNOWN
+            elif self._source_attempts_exhausted(select):
+                devices[climate_id] = STATE_RESTORE_FAILED
         states = set(devices.values())
         status["state"] = next((s for s in _RANK if s in states), STATE_NORMAL)
         status["devices"] = {self._trv_slot(c): s for c, s in devices.items()}

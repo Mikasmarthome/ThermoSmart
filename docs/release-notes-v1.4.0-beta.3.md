@@ -20,7 +20,8 @@ Every statement comes from tests with simulated devices; nothing has been confir
 * **Notifications in your language.** The notification about a heating failure was always in German; those about an
   incomplete hand-over after switching Active Control off, and about the temperature source of a removed zone, were
   always in English. All three now follow the language of your Home Assistant instance (24 languages). If the
-  translations cannot be loaded, the English text appears. When a notification appears has not changed.
+  translations cannot be loaded, the English text appears. The conditions for a notification have not changed; for rooms
+  without a window contact, see the note on heating failures under window detection below.
 * **"Reached" results that ended too warm are shown separately.** A heating result counts as reached once the room is at
   the target, even if it ends well above it. The diagnostics, and the attributes of the *Outcome Score* sensor, now also
   show how many reached results ended more than 0.5 °C above the target, and how many of those rooms were already that
@@ -45,8 +46,11 @@ Every statement comes from tests with simulated devices; nothing has been confir
   the calculation, which a constant reading never reached because of rounding. A room could stay at the window setpoint for
   hours. The detection now ends as soon as the temperature no longer clearly falls (less than 0.005 °C per minute), and at
   the latest at the first control cycle after 60 minutes. After those 60 minutes the same drop does not trigger it again;
-  the temperature has to stop falling first. If the window really is still open by then, the room is heated again. When
-  the detection triggers has not changed, and rooms with a window contact are not affected.
+  the temperature has to stop falling first. If the window really is still open by then, the room is heated again. If the
+  window stays open longer than that and the room keeps cooling, a heating failure notification can appear. While the room
+  keeps cooling by roughly 0.75 °C per hour or more, a newly opened window is not detected. Until the temperature has
+  stopped falling, the room does not learn, and the diagnostics count this time as an open window. When the detection first
+  triggers has not changed, and rooms with a window contact are not affected.
 * **Log messages in English.** Messages in the Home Assistant log that were still in German are now in English.
 * **No false "recommendation only" event at startup.** The event log noted `learning_recommendation_only` for each zone at
   every start, because the Active Control switch had not been restored yet. The event is now recorded only after that.

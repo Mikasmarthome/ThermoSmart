@@ -549,3 +549,92 @@ def test_a_contact_zone_ignores_the_slope_and_has_no_maximum_duration():
     assert z.cycle(0.0) is True                          # open delay (5 min) elapsed
     assert all(z.cycle(0.0) for _ in range(24))          # 2 h open, constant temperature
     assert not z.c._slope_window_active and not z.c._slope_window_blocked
+
+
+# ── After the maximum duration the window may still be open: control resumes, learning does not ──
+
+def _learning_run(room, target, hours):
+    """Real control cycle and real learning controller, 5-minute cycles, no window contact."""
+    from custom_components.thermosmart.const import HEATING_MODE_COMFORT
+    from custom_components.thermosmart.coordinator import ThermoSmartCoordinator
+    from tests import test_sensor_trust as sim
+    from tests.helpers_ha_runtime import DispatchingCoordinator, attach_shadow
+
+    class _Coordinator(DispatchingCoordinator):
+        _check_heating_failure = ThermoSmartCoordinator._check_heating_failure
+
+    async def _service(*_a, **_k):
+        return None
+
+    base = make_coordinator({"temp_sensors": [sim.T], "climate_entities": [sim.TRV],
+                             "learning_enabled": True})
+    with patch("homeassistant.helpers.frame.report_usage"):
+        c = _Coordinator(base.hass, base.entry, base.weather_engine)
+    c._clock = FakeClock(sim.T0)
+    c._last_written_setpoints = {}
+    c._mode, c._is_summer = HEATING_MODE_COMFORT, False
+    c._active_control = c._active_control_initialized = True
+    c.hass.services.async_call = _service
+    c.hass.async_create_task = lambda coro: coro.close() if hasattr(coro, "close") else None
+    shadow = attach_shadow(c, clock=c._clock)
+    cycles = []
+
+    def _spy(name):
+        real = getattr(shadow, name)
+
+        def _call(*args, **kwargs):
+            if name == "observe_safe":
+                cycles.append({"ts": c._clock.now_utc(), "blocked": c._slope_window_blocked,
+                               "learning_window": args[0]["window_open"], "disturbed": []})
+            else:
+                cycles[-1]["disturbed"].append(kwargs["disturbed"])
+            return real(*args, **kwargs)
+        setattr(shadow, name, _call)
+
+    for name in ("observe_safe", "observe_preheat_timing_safe", "observe_setpoint_tpi_safe"):
+        _spy(name)
+    real_check = c._check_window_open
+    control = []
+    c._check_window_open = lambda *a, **k: control.append(real_check(*a, **k)) or control[-1]
+    sim.run(hours, room, target, coord=c, full_cycle=True, trv_temp=lambda h, r: r + 0.5)
+    assert len(control) == len(cycles) and shadow._errors == 0
+    for cycle, window in zip(cycles, control):
+        cycle["window"] = window
+    return shadow, cycles
+
+
+def test_nothing_is_learned_while_the_window_may_still_be_open():
+    # Window opened at 3 h: fast drop, then the room keeps cooling at 1.2 K/h above a low target.
+    def room(h):
+        t = max(0.0, h - 3.0)
+        return 21.0 - 6.0 * min(t, 0.5) - 1.2 * max(0.0, t - 0.5)
+
+    shadow, cycles = _learning_run(room, lambda h: 21.0 if h < 2.5 else 8.0, 9)
+    blocked = [c for c in cycles if c["blocked"]]
+    assert len(blocked) > 24                             # hours after the maximum duration
+    assert not any(c["window"] for c in blocked)         # control: no window any more
+    assert all(c["learning_window"] is True for c in blocked)
+    assert all(c["disturbed"] == [True, True] for c in blocked)
+    kinds = {e["episode_type"] for e in shadow.episode_history_snapshot().values()}
+    assert "passive_cooling" not in kinds                # was learned as the room's heat loss
+    assert shadow.read_heat_loss_rate_safe()[1] == "cold_start"
+
+
+def test_learning_resumes_once_the_temperature_has_settled():
+    def room(h):
+        t = min(max(0.0, h - 3.0), 3.0)
+        return 21.0 - 6.0 * min(t, 0.5) - 1.2 * max(0.0, t - 0.5)
+
+    _shadow, cycles = _learning_run(room, lambda h: 21.0 if h < 2.5 else 8.0, 9)
+    assert any(c["blocked"] for c in cycles)
+    last = cycles[-12:]
+    assert not any(c["blocked"] or c["learning_window"] for c in last)
+    assert all(c["disturbed"] == [False, False] for c in last)
+
+
+def test_learning_is_untouched_without_a_window_detection():
+    # A slow cool-down never triggers: the same rate is learned as before.
+    shadow, cycles = _learning_run(
+        lambda h: 21.0 - 1.2 * max(0.0, h - 3.0), lambda h: 21.0 if h < 2.5 else 8.0, 9)
+    assert not any(c["window"] or c["blocked"] or c["learning_window"] for c in cycles)
+    assert shadow.read_heat_loss_rate_safe()[1] == "valid"

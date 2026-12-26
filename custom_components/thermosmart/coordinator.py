@@ -1767,8 +1767,15 @@ class ThermoSmartCoordinator(
                     if _comfort_event is not None:
                         _sched_time = _comfort_event.astimezone(timezone.utc).isoformat()
                         _sched_temp = cfg.get("comfort_temp", 21.0)
+                    # A detection without a contact that reached its maximum duration: the zone is
+                    # heated again, but the window may still be open. Learning keeps treating it
+                    # as open until the temperature has stopped falling.
+                    _window_for_learning = bool(
+                        recommendation.get("window_open") or self._slope_window_blocked)
                     self._learning_shadow.observe_safe(
-                        recommendation, weather=weather_data,
+                        {**recommendation, "window_open": True}
+                        if self._slope_window_blocked else recommendation,
+                        weather=weather_data,
                         schedule_comfort_time_utc=_sched_time,
                         schedule_comfort_temperature_c=_sched_temp,
                         heating_failure=self._heating_failure_since is not None)
@@ -1780,7 +1787,7 @@ class ThermoSmartCoordinator(
                         anticipation_c=recommendation.get("tpi_anticipation_c") or 0.0)
                     # Anything that breaks the link between demand and temperature.
                     _disturbed = bool(
-                        recommendation.get("window_open") or effective_summer
+                        _window_for_learning or effective_summer
                         # Confirmed only: at the start of a recovery the room still
                         # cools for a while, which already raises a suspicion.
                         or self._heating_failure_notified

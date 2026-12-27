@@ -41,9 +41,12 @@ thermostat's reports. They do not show that a real valve moves, or that 30 secon
   a warning to the log. If *Automatically use external room temperature* is on, it also selects the external source.
 * **The same after a sensor outage.** Such a thermostat could stay on its own sensor for good after the room sensor was
   back. ThermoSmart now selects the external source again, with or without that option.
-* **No more endless commands.** ThermoSmart tries at most three times, at least 5 minutes apart. If the thermostat does not
-  follow, you find a warning in the log and `restore_failed` in the diagnostics. It tries again after Active Control was
-  switched off and on, after summer mode, or after a restart.
+* **No more endless commands.** ThermoSmart normally tries at most three times, at least 5 minutes apart. If the thermostat
+  does not follow, you find a warning in the log and `restore_failed` in the diagnostics. It tries again after Active Control
+  was switched off and on, after summer mode, or after a restart.
+  * *Exception:* with the option on, switching Active Control off and on can lead to up to six commands, some of them right
+    after each other. Undoing the switch-off and the option each have their own three attempts. A thermostat that follows
+    the first command gets no more.
 * **With the option on, ThermoSmart decides.** It selects the external source even if you had set the thermostat to its own
   sensor. This is not new, but the README now says so. To keep a thermostat on its own sensor, turn the option off.
 
@@ -55,8 +58,9 @@ thermostat's reports. They do not show that a real valve moves, or that 30 secon
   into the learned values. The regulation still uses the delay. Rooms that are aired often may learn more slowly.
 * **Quick control cycles in a row disturb less.** Temperature jumps spread over several quick cycles are now recognised, and
   the measured heat after the valve closes is no longer distorted by them.
-* **A wrong system clock no longer deletes stored learning records.** In return, records may stay for a few days longer than
-  90 days, or longer after a break such as summer.
+* **A wrong system clock no longer deletes stored episodes and daily records.** In return, they may stay for a few days longer
+  than 90 days, or longer after a break such as summer. The learned values themselves are not protected yet, see
+  *Known limits*.
 
 ## Diagnostics
 
@@ -80,4 +84,6 @@ share it.
 * A room that cools down slowly although it should be heated may not be reported as a heating failure at all.
 * In the night of a clock change, the delays for windows and presence can be an hour too long or too short.
 * In a room without a window contact, an open window is not detected in the hour after a valve maintenance started.
+* A system clock that is wrong by weeks can still reset learned values, for example the learned preheat time. ThermoSmart
+  then has to learn them again.
 * A sensor that is stuck at a plausible value is still not detected.

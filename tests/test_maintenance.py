@@ -158,8 +158,7 @@ async def test_a_hot_night_still_opens_the_valve(room):
 
 
 @pytest.mark.parametrize("value, heated", [
-    ({}, False), ({"trv_setpoint": 24.0}, True), ({"trv_setpoint": None}, True),
-    ({"fast_room_temp": None, "current_temp": None}, True),
+    ({}, False), ({"trv_setpoint": 24.0}, True),
 ])
 async def test_what_counts_as_heated(room, value, heated):
     w = room()
@@ -167,6 +166,36 @@ async def test_what_counts_as_heated(room, value, heated):
     w.c._note_heat(w.c.zone_cfg, {
         "fast_room_temp": 23.0, "trv_setpoint": 21.0, "effective_target": 21.0, **value})
     assert (w.c._last_heat != before) is heated
+
+
+@pytest.mark.parametrize("unknown", [
+    {"trv_setpoint": None}, {"fast_room_temp": None, "current_temp": None}])
+async def test_only_a_longer_unknown_time_counts_as_heated(room, unknown):
+    w = room()
+    known = {"fast_room_temp": 23.0, "trv_setpoint": 21.0, "effective_target": 21.0}
+    before = w.c._last_heat
+    for values, minutes in ((unknown, 59), (known, 5), (unknown, 59), (unknown, 1)):
+        w.c._note_heat(w.c.zone_cfg, {**known, **values})
+        assert w.c._last_heat == before
+        w.clock.advance(minutes * 60)
+    w.c._note_heat(w.c.zone_cfg, {**known, **unknown})
+    assert w.c._last_heat == w.clock.now_utc()
+
+
+@pytest.mark.parametrize("late", [(T,), (TRV,), (T, TRV)])
+async def test_devices_that_are_late_after_a_restart_do_not_start_the_week_anew(room, late):
+    old = room(unused=timedelta(days=3), now=_SUNDAY_3AM - timedelta(days=4))
+    new = _after_restart(old, room)
+    there = {e: new.states[e] for e in late}
+    new.states.update({e: ["unavailable", {}] for e in late})
+    await new.refresh()
+    new.clock.advance(300)
+    new.states.update(there)
+    await new.refresh()
+    assert new.c._last_heat == old.c._last_heat
+    new.clock.advance(4 * 86400)
+    await new.refresh()
+    assert (await new.end())["status"] == "completed", "7 days, 3 of them before the restart"
 
 
 async def test_a_heating_thermostat_or_somebody_else_in_control_starts_the_week_anew(room):

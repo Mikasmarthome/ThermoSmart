@@ -231,7 +231,7 @@ Sets all zones to the configured vacation temperature (default 12 °C). Takes pr
 
 ### Valve Maintenance
 
-A valve that stands still for weeks can stick. With *Valve maintenance* enabled (default) and Active Control on, ThermoSmart moves the valves once a week, on Sunday between 03:00 and 04:00: in summer mode, in vacation mode, and in every room that has not been heated for 7 days. ThermoSmart has to observe those 7 days itself, so the first run in the heating season comes at least 7 days after installing or updating.
+A valve that stands still for weeks can stick. With *Valve maintenance* enabled (default) and Active Control on, ThermoSmart moves the valves once a week, on Sunday between 03:00 and 04:00: in summer mode, in vacation mode, and in every room that has not been heated for 7 days. ThermoSmart has to observe those 7 days itself, so the first run in the heating season comes at least 7 days after this function was installed. Restarts and reloads do not start the count again, and neither does a gap of less than an hour without readings; switching Active Control off does.
 
 - It opens the valve for 30 seconds and closes it for 30 seconds, using ordinary setpoints. Both times count from the moment the thermostat confirms the setpoint and, if it reports an activity, that it is heating or idle. Then the setpoint that applies at that moment is restored.
 - Without a confirmation within 60 seconds it stops. It also stops when a window opens, a switch, the mode or the setpoint changes, or the thermostat or the room sensors fail. The setpoint is restored in every case, after a restart as well; a thermostat that cannot be reached gets it when it is back. A run that stopped early is not repeated before the next week.

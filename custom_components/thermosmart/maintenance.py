@@ -34,6 +34,7 @@ from .const import (
     VALVE_MAINTENANCE_HOUR,
     VALVE_MAINTENANCE_IDLE_DAYS,
     VALVE_MAINTENANCE_SETTLE_MIN,
+    VALVE_MAINTENANCE_UNKNOWN_MIN,
     VALVE_MAINTENANCE_WEEKDAY,
     WINDOW_OPEN_SETPOINT,
 )
@@ -86,12 +87,15 @@ class MaintenanceMixin:
         # entity -> {"before": setpoint before the run, "sent": ordinary setpoints sent since}
         self._maintenance_due: dict[str, dict[str, Any]] = {}
         self._last_heat: datetime | None = None                  # UTC; None: not observed yet
+        self._heat_unknown_since: datetime | None = None         # UTC; no readings since then
 
     # ── When ─────────────────────────────────────────────────────────
 
     def _note_heat(self, cfg: dict, recommendation: dict) -> None:
-        """Remember when the room was last heated. Whatever is unknown counts as heated.
+        """Remember when the room was last heated.
 
+        Without readings nothing is decided at first: after a restart the devices come back late,
+        and that must not start the week anew. Only a longer unknown time counts as heated.
         With Active Control off somebody else moves the valves, so the time starts anew."""
         if not self._active_control:
             if self._active_control_initialized:
@@ -102,7 +106,13 @@ class MaintenanceMixin:
         if room is None:
             room = finite_float(recommendation.get("current_temp"))
         setpoint = finite_float(recommendation.get("trv_setpoint"))
-        heated = room is None or setpoint is None or setpoint > room
+        if room is not None and setpoint is not None:
+            self._heat_unknown_since = None
+            heated = setpoint > room
+        else:
+            if self._heat_unknown_since is None:
+                self._heat_unknown_since = now
+            heated = now - self._heat_unknown_since >= timedelta(minutes=VALVE_MAINTENANCE_UNKNOWN_MIN)
         climates = [e for e in cfg.get("climate_entities", []) if e]
         if not heated and recommendation.get("effective_target") is not None \
                 and not recommendation.get("window_open"):

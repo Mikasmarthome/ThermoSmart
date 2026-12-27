@@ -146,6 +146,7 @@ VALVE_MAINTENANCE_BOOST_TEMP = 28.0  # °C für Vollöffnung
 VALVE_MAINTENANCE_HOLD_SEC = 30      # open and closed, each from the thermostat's confirmation
 VALVE_MAINTENANCE_CONFIRM_SEC = 60   # how long a confirmation is awaited (sleepy battery devices)
 VALVE_MAINTENANCE_IDLE_DAYS = 7      # rooms not heated for this long are maintained in winter too
+VALVE_MAINTENANCE_UNKNOWN_MIN = 60   # without readings for this long counts as heated
 VALVE_MAINTENANCE_SETTLE_MIN = 60    # the radiator still gives off the heat of a run
 
 DOMAIN_GLOBAL_SUMMER   = f"{DOMAIN}_global_summer"

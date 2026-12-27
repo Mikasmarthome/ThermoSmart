@@ -191,6 +191,35 @@ async def test_reload_resumes_an_open_handover_with_real_restore_data(hass):
     assert fresh.handover_snapshot()["status"] == "completed"
 
 
+async def test_reload_keeps_the_time_a_room_was_not_heated(hass, freezer):
+    """Counted for the weekly valve maintenance; the devices come back later than the zone."""
+    freezer.move_to("2026-12-09 09:00:00+00:00")
+    entry, c, (trv,) = await _zone(hass)
+    set_sensor(hass, "temp_one", 23.0)
+    trv._attr_current_temperature = 23.0
+    trv.async_write_ha_state()
+    await _on(hass, entry)
+    await c.async_refresh()
+    since = c._last_heat
+    assert since is not None
+    freezer.tick(3 * 86400)
+    await c.async_refresh()
+    assert c._last_heat == since
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass.states.async_set("sensor.temp_one", "unavailable")
+    trv._attr_available = False
+    trv.async_write_ha_state()
+    freezer.tick(60)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    c = coordinator_of(hass, entry)
+    await c.async_refresh()
+    assert c._active_control and c.data["zone"]["current_temp"] is None
+    assert c._last_heat == since
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
 def _notification(hass, notification_id):
     from homeassistant.components import persistent_notification as pn
     return pn._async_get_or_create_notifications(hass).get(notification_id)

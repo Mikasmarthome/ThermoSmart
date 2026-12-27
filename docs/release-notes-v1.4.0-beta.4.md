@@ -22,6 +22,9 @@ thermostat's reports. They do not show that a real valve moves, or that 30 secon
   * *If something is in the way:* the run stops when a window opens, you change something, or a device does not respond.
     The normal setpoint is restored, also after a restart; a thermostat that cannot be reached gets it when it is back.
     A run that stopped early is not repeated before the next week.
+  * *Exception:* if you disable or remove the room during a run while a command to the thermostat is still unfinished, the
+    valve can stay open or closed, and you have to set the thermostat yourself. If Home Assistant is stopped at such a
+    moment, the setpoint is restored after the next start.
   * *Not included:* thermostats that are off, follow their own schedule or have their valve position controlled directly.
   * *To turn it off:* disable *valve maintenance* in the options of the room.
 * **A heating failure is shown only after 60 minutes.** It used to be 35. Many heating systems also make hot water, and no

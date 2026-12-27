@@ -357,7 +357,8 @@ async def test_unload_with_hanging_temp_source_restore_is_bounded(hass, short_ti
 
 async def _two_zones(hass):
     trv_a, trv_b = await add_trvs(hass, "trv_a", "trv_b")
-    a, b = zone_entry(hass, "a"), zone_entry(hass, "b")
+    # Run on a Sunday between 3 and 4, vacation and summer mode would start the valve maintenance here.
+    a, b = (zone_entry(hass, zone, valve_maintenance=False) for zone in ("a", "b"))
     await setup_entry(hass, a)
     await setup_entry(hass, b)
     ca = await _activate(hass, a)

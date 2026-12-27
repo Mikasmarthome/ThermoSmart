@@ -23,7 +23,11 @@ ATTRS = {"unit_of_measurement": "°C", "device_class": "temperature"}
 
 
 @pytest.fixture(autouse=True)
-def _custom(enable_custom_integrations):
+def _custom(enable_custom_integrations, freezer):
+    """Every test starts on a Wednesday, whenever the suite runs. The longest one simulates 24 h, so
+    none reaches the valve maintenance (Sunday 03:00): its pause is an asyncio.sleep, which never
+    ends between two steps of the frozen clock, and async_block_till_done would wait for it forever."""
+    freezer.move_to("2026-01-07 20:00:00+00:00")
     yield
 
 

@@ -7,22 +7,27 @@ Run: pytest -p no:homeassistant --asyncio-mode=auto tests/test_documentation_cla
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from custom_components.thermosmart.const import HEATING_MODE_AUTO
+from custom_components.thermosmart.learning.clock import FakeClock
 from custom_components.thermosmart.learning.runtime.ha_integration import build_runtime_cycle_input
 from tests.helpers import make_state, make_weather_data, set_hass_states
 from tests.test_coordinator_integration import _make_testable
 
 _TEMP = "sensor.test_temp"
 _TRV = "climate.test_trv"
+# Wednesday night, hours before the comfort window opens: preheating must not raise the target.
+_NIGHT = datetime(2026, 1, 7, 23, 30, tzinfo=timezone.utc)
 _CFG = {"comfort_temp": 21.0, "night_temp": 18.0, "temp_sensors": [_TEMP], "climate_entities": [_TRV]}
 
 
 def _coord(base_target, *, suppression):
     coord = _make_testable(_CFG)
+    coord._clock = FakeClock(_NIGHT)
     coord._mode = HEATING_MODE_AUTO
     coord._is_summer = False
     coord._resolve_base_target = MagicMock(return_value=base_target)

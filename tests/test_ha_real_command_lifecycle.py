@@ -7,7 +7,7 @@ import re
 
 import pytest
 from homeassistant.components.climate import HVACMode
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import State
 from homeassistant.helpers import entity_registry as er
@@ -326,16 +326,20 @@ async def _maintained_zone(hass, monkeypatch, hold=0.2):
     return trv, entry, coordinator
 
 
-async def test_valve_maintenance_is_not_ended_by_its_own_echo(hass, monkeypatch):
+async def test_valve_maintenance_is_not_ended_by_its_own_echo(hass, monkeypatch, caplog):
     """The thermostat's report of the open setpoint is no manual change and starts no write."""
     trv, _entry, coordinator = await _maintained_zone(hass, monkeypatch)
     ordinary, writes = trv.target_temperature, len(trv.calls)
+    caplog.clear()
+    caplog.set_level(logging.INFO, logger="custom_components.thermosmart")
     await coordinator.async_refresh()
     await asyncio.wait_for(coordinator._maintenance_task, 10)
     await spin()
     assert trv.calls[writes:] == [28.0, 5.0, ordinary]
     assert coordinator.maintenance_snapshot()["status"] == "completed"
     assert coordinator._override is None
+    assert "valve maintenance started" in caplog.text
+    assert "manual TRV change detected" not in caplog.text
     await _unload_all(hass, trv)
 
 
@@ -359,6 +363,122 @@ async def test_valve_maintenance_never_leaves_the_valve_open(hass, monkeypatch, 
     await spin()
     assert trv.target_temperature == ordinary and trv.calls[-1] == ordinary
     assert not coordinator.maintenance_holds()
+    await _unload_all(hass, trv)
+
+
+def _stubborn_at(trv, setpoint):
+    """The command for ``setpoint`` ignores its cancellation and takes effect when released."""
+    real, started, release = trv.async_set_temperature, asyncio.Event(), asyncio.Event()
+
+    async def handler(**kwargs):
+        if kwargs["temperature"] == setpoint and not started.is_set():
+            started.set()
+            while not release.is_set():
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    pass
+        await real(**kwargs)
+
+    trv.async_set_temperature = handler
+    return started, release
+
+
+async def _leave_zone(hass, entry, how):
+    if how == "disable":
+        await hass.config_entries.async_set_disabled_by(entry.entry_id, ConfigEntryDisabler.USER)
+    else:
+        await hass.config_entries.async_remove(entry.entry_id)
+
+
+@pytest.mark.parametrize("how", ["disable", "remove"])
+@pytest.mark.parametrize("setpoint", [28.0, 5.0])
+async def test_leaving_during_an_unfinished_maintenance_command(hass, monkeypatch, how, setpoint):
+    """Nobody controls the thermostat afterwards, so it must not stay fully open or closed."""
+    trv, entry, coordinator = await _maintained_zone(hass, monkeypatch)
+    ordinary = trv.target_temperature
+    started, release = _stubborn_at(trv, setpoint)
+    try:
+        await coordinator.async_refresh()
+        await asyncio.wait_for(started.wait(), 5)
+        await asyncio.wait_for(_leave_zone(hass, entry, how), 5)
+        assert setpoint not in trv.calls[-1:], "the command is still unfinished"
+    finally:
+        release.set()
+    await spin()
+    assert setpoint in trv.calls, "it took effect after the zone had gone"
+    assert trv.target_temperature == ordinary and trv.calls[-1] == ordinary
+
+
+async def test_leaving_long_after_an_unfinished_maintenance_command(
+        hass, short_timeout, monkeypatch):
+    """The run is over and several cycles have passed, but its command can still take effect."""
+    from custom_components.thermosmart import maintenance
+
+    trv, entry, coordinator = await _maintained_zone(hass, monkeypatch)
+    monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_CONFIRM_SEC", 0.1)
+    ordinary = trv.target_temperature
+    started, release = _stubborn_at(trv, 28.0)
+    try:
+        await coordinator.async_refresh()
+        await asyncio.wait_for(started.wait(), 5)
+        await asyncio.wait_for(coordinator._maintenance_task, 5)
+        for _ in range(5):
+            await asyncio.wait_for(coordinator.async_refresh(), 5)
+        await asyncio.wait_for(_leave_zone(hass, entry, "disable"), 5)
+    finally:
+        release.set()
+    await spin()
+    assert 28.0 in trv.calls
+    assert trv.target_temperature == ordinary and trv.calls[-1] == ordinary
+
+
+async def test_reload_during_an_unfinished_maintenance_command(hass, monkeypatch):
+    """The new session controls the thermostat; the old one must not write over it."""
+    trv, entry, coordinator = await _maintained_zone(hass, monkeypatch)
+    ordinary = trv.target_temperature
+    started, release = _stubborn_at(trv, 28.0)
+    try:
+        await coordinator.async_refresh()
+        await asyncio.wait_for(started.wait(), 5)
+        assert await asyncio.wait_for(hass.config_entries.async_reload(entry.entry_id), 5)
+        fresh = coordinator_of(hass, entry)
+        assert fresh is not coordinator
+        fresh.set_mode("night")
+        await spin()
+    finally:
+        release.set()
+    await spin()
+    await fresh.async_refresh()
+    await spin()
+    assert trv.target_temperature == 18.0 and ordinary not in trv.calls[trv.calls.index(28.0):]
+    await _unload_all(hass, trv)
+
+
+async def test_hanging_storage_does_not_stop_the_zone_at_a_maintenance(hass, monkeypatch):
+    """Without the saved state no valve is moved, and control goes on."""
+    from homeassistant.helpers import restore_state
+
+    from custom_components.thermosmart import maintenance
+
+    trv, _entry, coordinator = await _maintained_zone(hass, monkeypatch)
+    monkeypatch.setattr(maintenance, "_SAVE_SEC", 0.2, raising=False)
+    release = asyncio.Event()
+    monkeypatch.setattr(restore_state.async_get(hass), "async_dump_states", release.wait)
+    writes = len(trv.calls)
+    try:
+        await coordinator.async_refresh()
+        assert coordinator.maintenance_holds()
+        await asyncio.wait({coordinator._maintenance_task}, timeout=3)
+        assert not coordinator.maintenance_holds()
+        run = coordinator.maintenance_snapshot()
+        assert (run["status"], run["reason"]) == ("cancelled", "not_saved")
+        assert trv.calls[writes:] == [] and not coordinator.maintenance_open()
+        coordinator.set_mode("night")
+        await coordinator.async_refresh()
+        assert trv.calls[writes:] == [18.0]
+    finally:
+        release.set()
     await _unload_all(hass, trv)
 
 

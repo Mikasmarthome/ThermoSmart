@@ -47,6 +47,12 @@ def is_command_running(owner: Any, device: str) -> bool:
     return device in _UNFINISHED.get(owner.hass, {})
 
 
+async def async_wait_command_ended(hass: Any, device: str) -> None:
+    """Wait, without a limit, until an earlier, abandoned command cannot change this device any more."""
+    while (task := _UNFINISHED.get(hass, {}).get(device)) is not None:
+        await asyncio.wait({task})
+
+
 def _abandon(unfinished: dict, device: str, task: asyncio.Future) -> None:
     """Cancel a call and remember it until it has really ended."""
     task.cancel()

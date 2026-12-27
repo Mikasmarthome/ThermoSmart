@@ -13,6 +13,8 @@ Contract
   * However it ends, the next control cycle writes the ordinary setpoint of that moment, whatever
     the tolerance says. Which devices are owed one is stored before the first command, so this also
     holds after a restart, and with Active Control off (then the handover does it).
+  * If that cannot be stored in time, no valve is moved.
+  * When the zone goes while a command is still unfinished, the setpoint follows that command.
   * Learning, window detection, heating failure detection and calibration ignore the run and the
     hour after it, while the radiator gives off what it got.
 """
@@ -23,10 +25,12 @@ import contextlib
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from .const import (
     CONF_VALVE_MAINTENANCE,
+    DOMAIN,
     HEATING_MODE_VACATION,
     VALVE_MAINTENANCE_BOOST_TEMP,
     VALVE_MAINTENANCE_CONFIRM_SEC,
@@ -38,7 +42,13 @@ from .const import (
     VALVE_MAINTENANCE_WEEKDAY,
     WINDOW_OPEN_SETPOINT,
 )
-from .device_commands import async_device_command, is_shutting_down
+from .device_commands import (
+    DeviceCommandPending,
+    async_device_command,
+    async_wait_command_ended,
+    is_command_running,
+    is_shutting_down,
+)
 from .temperature_units import finite_float, from_internal_temperature_c, to_internal_temperature_c
 
 _LOGGER = logging.getLogger(__name__)
@@ -57,11 +67,12 @@ _RUN_STATES = (RUN_RUNNING, RUN_COMPLETED, RUN_INCOMPLETE, RUN_UNCONFIRMED, RUN_
                RUN_NO_DEVICE, RUN_CANCELLED, RUN_INTERRUPTED)
 _STEPS = ("open", "close", "return")
 _RUN_REASONS = (*_STEPS, "stopped", "window_open", "room_sensor_unavailable",
-                "thermostat_unavailable", "settings_changed", "setpoint_changed")
+                "thermostat_unavailable", "settings_changed", "setpoint_changed", "not_saved")
 # setpoint_only: thermostats that report no activity, so only the setpoint could be confirmed.
 _RUN_COUNTS = ("devices", "skipped", "setpoint_only", "failed", "unconfirmed")
 
 _TICK_SEC = 1.0                        # how often a running step looks at the devices
+_SAVE_SEC = 10.0                       # control stands still while the state is being saved
 _CONFIRM_TOLERANCE_C = 0.3
 _MIN_DISTANCE_C = 1.0                  # setpoint to temperature, for the valve to follow
 _RETURN_MAX_WRITES = 3
@@ -298,7 +309,13 @@ class MaintenanceMixin:
         reporting = {e for e in plan if activity(e) is not None}
         run["setpoint_only"] = len(plan) - len(reporting)
         # On disk before the first command: a crash must not leave a valve open.
-        await self._async_write_handover_state()
+        # Not cancelled when it takes too long: a write that has begun may still finish.
+        saving = self.hass.async_create_task(self._async_write_handover_state())
+        done, _ = await asyncio.wait({saving}, timeout=_SAVE_SEC)
+        if not done:
+            for entity_id in plan:               # nothing was sent, nothing to give back
+                self._maintenance_due.pop(entity_id, None)
+            raise _RunEnded(RUN_CANCELLED, "not_saved")
 
         for index, (step, action) in enumerate((("open", "heating"), ("close", "idle"))):
             guard()
@@ -354,6 +371,8 @@ class MaintenanceMixin:
         due = self._maintenance_due.get(entity_id)
         if due is None:
             return False
+        if is_command_running(self, entity_id):
+            return True                          # refused, and the old command may still take effect
         if due["sent"] and (due["sent"] >= _RETURN_MAX_WRITES or reported is not None
                             and abs(reported - setpoint) <= _CONFIRM_TOLERANCE_C):
             del self._maintenance_due[entity_id]
@@ -392,9 +411,32 @@ class MaintenanceMixin:
             }, kind="maintenance", allow_during_shutdown=True)
             for entity_id, value in setpoints.items()], return_exceptions=True)
         for entity_id, result in zip(setpoints, results):
-            if isinstance(result, BaseException):
+            if isinstance(result, DeviceCommandPending):
+                self.hass.async_create_background_task(
+                    self._async_give_back_later(entity_id, setpoints[entity_id]),
+                    f"thermosmart_maintenance_return_{entity_id}")
+            elif isinstance(result, BaseException):
                 _LOGGER.warning("ThermoSmart '%s': %s did not get its setpoint back after the valve "
                                 "maintenance: %s", self.zone_name, entity_id, result)
+
+    async def _async_give_back_later(self, entity_id: str, value: float) -> None:
+        """The zone goes, but an earlier command may still move the valve: write once it has ended.
+
+        Not if another session controls the thermostat by then."""
+        await async_wait_command_ended(self.hass, entity_id)
+        for data in self.hass.data.get(DOMAIN, {}).values():
+            other = data.get("coordinator") if isinstance(data, dict) else None
+            if other is not None and other is not self \
+                    and entity_id in (other.zone_cfg.get("climate_entities") or []):
+                return
+        try:
+            await async_device_command(SimpleNamespace(hass=self.hass), "climate", "set_temperature", {
+                "entity_id": entity_id,
+                "temperature": from_internal_temperature_c(self.hass, value),
+            }, kind="maintenance")
+        except Exception as err:
+            _LOGGER.warning("ThermoSmart '%s': %s did not get its setpoint back after the valve "
+                            "maintenance: %s", self.zone_name, entity_id, err)
 
     # ── What others have to know ─────────────────────────────────────
 

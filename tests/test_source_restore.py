@@ -461,6 +461,48 @@ async def test_with_the_option_the_users_own_choice_is_overruled(world):
     assert not commands and source_of(w, kind) == kind[2]
 
 
+# ── Active Control off and on again with the option enabled ──────────────────
+
+async def given_back_and_on_again(world, kind, learning):
+    """The user's external source, given back by the handover; Active Control is on again."""
+    w = build(world, kind, learning=learning, cfg={"manage_temp_source": True})
+    await settle(w)
+    assert source_of(w, kind) == kind[1] and not w.c._temp_source_owned
+    w.c.set_active_control(False)
+    _, commands = await run(w, cycles=2)
+    assert len(commands) == 1 and source_of(w, kind) == kind[2]
+    assert w.c._released_selects == {kind[0]: (kind[2], kind[1])}
+    w.c.set_active_control(True)
+    return w
+
+
+@pytest.mark.parametrize("minutes", [2, 5])
+@pytest.mark.parametrize(("kind", "learning"), MODES)
+async def test_a_source_that_does_not_follow_after_a_handover_gets_three_commands(
+        world, kind, learning, minutes):
+    """Undoing the switch-off and the option share one limit."""
+    w = await given_back_and_on_again(world, kind, learning)
+    w.states[kind[0]] = _Silent(w.states[kind[0]])
+    at = []
+    for minute in range(0, 12 * 60, minutes):
+        _, sent = await step(w, minutes=minutes)
+        at += [minute] * len(sent)
+    assert len(at) == so.SENSOR_OUTAGE_MAX_ATTEMPTS, at
+    assert min(b - a for a, b in zip(at, at[1:])) * 60 >= so.SENSOR_OUTAGE_RETRY_SECONDS, at
+    assert outage(w)["state"] == so.STATE_RESTORE_FAILED
+
+
+@pytest.mark.parametrize("room", ["unchanged", "changed"])
+@pytest.mark.parametrize(("kind", "learning"), MODES)
+async def test_a_source_that_follows_after_a_handover_gets_one_command(world, kind, learning, room):
+    w = await given_back_and_on_again(world, kind, learning)
+    if room == "changed":
+        w.states[T][0] = str(float(w.states[T][0]) + 1.0)
+    _, commands = await run(w, cycles=12)
+    assert len(commands) == 1 and source_of(w, kind) == kind[1]
+    assert not w.c._released_selects and outage(w)["state"] == so.STATE_NORMAL
+
+
 # ── The device names no source after a sensor outage ─────────────────────────
 
 class _NamesNoOwnSource(list):

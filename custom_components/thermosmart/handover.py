@@ -622,7 +622,9 @@ class HandoverMixin:
         """Put back what a handover changed. Bounded; a change by the user wins.
 
         A temperature source goes back to ``external`` only like after a sensor outage: with a
-        usable room reference and a current value the device's input reports."""
+        usable room reference and a current value the device's input reports. With
+        ``manage_temp_source`` that option selects the source, with its own limit; a second
+        series of attempts here would only double the commands."""
         for select_entity, (released, original) in list(self._released_selects.items()):
             state = self.hass.states.get(select_entity)
             if state is None or state.state in ("unavailable", "unknown"):
@@ -631,11 +633,13 @@ class HandoverMixin:
                 self._released_selects.pop(select_entity, None)
                 self._restore_attempts.pop(select_entity, None)
                 continue
+            climate_id = next((c for c, s in self._auto_temp_source_map.items()
+                               if s == select_entity), None)
+            if climate_id is not None and cfg.get(CONF_MANAGE_TEMP_SOURCE, False):
+                continue                            # selected by _async_manage_temp_source
             attempts = self._restore_attempts.get(select_entity, 0)
             if attempts >= HANDOVER_MAX_ATTEMPTS:
                 continue
-            climate_id = next((c for c, s in self._auto_temp_source_map.items()
-                               if s == select_entity), None)
             if climate_id is not None \
                     and not self._room_reference_trusted(cfg, recommendation):
                 continue                            # no usable reading: stay on the own sensor

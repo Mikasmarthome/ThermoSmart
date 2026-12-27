@@ -29,6 +29,7 @@ from tests.helpers_real_ha import (
     call,
     coordinator_of,
     entity_id,
+    set_sensor,
     setup_entry,
     spin,
     zone_entry,
@@ -266,16 +267,16 @@ async def test_hvac_first_sequence_is_bounded_per_step(hass, short_timeout):
 
 
 async def test_valve_maintenance_writes_are_bounded(hass, short_timeout, monkeypatch):
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     from custom_components.thermosmart import maintenance
 
-    monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_DURATION_SUMMER_SEC", 0)
+    monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_CONFIRM_SEC", 1)
     (trv,) = await add_trvs(hass, "trv_a")
     entry = zone_entry(hass, "a")
     await setup_entry(hass, entry)
     coordinator = await _activate(hass, entry)
-    sunday = datetime(2026, 1, 4, maintenance.VALVE_MAINTENANCE_HOUR)
+    sunday = datetime(2026, 1, 4, maintenance.VALVE_MAINTENANCE_HOUR, tzinfo=timezone.utc)
     assert sunday.weekday() == maintenance.VALVE_MAINTENANCE_WEEKDAY
     coordinator._now_local = lambda: sunday
     coordinator._is_summer = True
@@ -283,8 +284,11 @@ async def test_valve_maintenance_writes_are_bounded(hass, short_timeout, monkeyp
     writes = len(trv.calls)
     await coordinator._async_valve_maintenance(
         coordinator.zone_cfg, {"adjusted_target": 12.0})
-    await asyncio.wait_for(coordinator._maintenance_task, 5)
-    assert len(trv.calls) == writes + 2 and trv.cancelled == 2
+    await asyncio.wait_for(coordinator._maintenance_task, 10)
+    # The refused open command ends the run; what follows are the ordinary setpoints of the return.
+    assert trv.calls[writes] == maintenance.VALVE_MAINTENANCE_BOOST_TEMP
+    assert trv.calls[writes + 1:] and set(trv.calls[writes + 1:]) == {TEMP_FROST_PROTECTION}
+    assert len(trv.calls) <= writes + 4
     assert not coordinator._maintenance_running
 
     from custom_components.thermosmart.diagnostics import async_get_config_entry_diagnostics
@@ -292,12 +296,69 @@ async def test_valve_maintenance_writes_are_bounded(hass, short_timeout, monkeyp
     async def shown():
         return (await async_get_config_entry_diagnostics(hass, entry))["runtime_state"]["valve_maintenance"]
     run = await shown()
-    assert (run["status"], run["open_failed"], run["return_failed"]) == ("failed", 1, 1)
+    assert (run["status"], run["reason"], run["failed"]) == ("failed", "open", 1)
     trv.hang = False
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert hass.data["thermosmart"][entry.entry_id]["coordinator"] is not coordinator
     assert await shown() == run, "the last run survives a reload"
+    await _unload_all(hass, trv)
+
+
+async def _maintained_zone(hass, monkeypatch, hold=0.2):
+    """A warm zone whose maintenance is due; its thermostat reports every change as a real event."""
+    from datetime import datetime, timezone
+
+    from custom_components.thermosmart import maintenance
+
+    monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_HOLD_SEC", hold)
+    monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_CONFIRM_SEC", 5)
+    monkeypatch.setattr(maintenance, "_TICK_SEC", 0.02)
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a")
+    set_sensor(hass, "temp_a", 23.0)
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    assert trv.target_temperature == 21.0
+    sunday = datetime(2026, 1, 4, maintenance.VALVE_MAINTENANCE_HOUR, tzinfo=timezone.utc)
+    coordinator._now_local = lambda: sunday
+    monkeypatch.setattr(coordinator, "_last_heat", datetime(2020, 1, 1, tzinfo=timezone.utc))
+    return trv, entry, coordinator
+
+
+async def test_valve_maintenance_is_not_ended_by_its_own_echo(hass, monkeypatch):
+    """The thermostat's report of the open setpoint is no manual change and starts no write."""
+    trv, _entry, coordinator = await _maintained_zone(hass, monkeypatch)
+    ordinary, writes = trv.target_temperature, len(trv.calls)
+    await coordinator.async_refresh()
+    await asyncio.wait_for(coordinator._maintenance_task, 10)
+    await spin()
+    assert trv.calls[writes:] == [28.0, 5.0, ordinary]
+    assert coordinator.maintenance_snapshot()["status"] == "completed"
+    assert coordinator._override is None
+    await _unload_all(hass, trv)
+
+
+@pytest.mark.parametrize("how", ["unload", "stop", "active_control"])
+async def test_valve_maintenance_never_leaves_the_valve_open(hass, monkeypatch, how):
+    trv, entry, coordinator = await _maintained_zone(hass, monkeypatch, hold=60)
+    ordinary = trv.target_temperature
+    await coordinator.async_refresh()
+    async with asyncio.timeout(5):
+        while trv.target_temperature != 28.0:
+            await asyncio.sleep(0.01)
+    assert coordinator.maintenance_holds()
+    if how == "unload":
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    elif how == "stop":
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    else:
+        await call(hass, "switch", "turn_off", _switch(hass, entry))
+    await spin()
+    await advance(hass, 15)
+    await spin()
+    assert trv.target_temperature == ordinary and trv.calls[-1] == ordinary
+    assert not coordinator.maintenance_holds()
     await _unload_all(hass, trv)
 
 

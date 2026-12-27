@@ -259,12 +259,15 @@ class HandoverMixin:
         """Write the restore states to disk now: a crash must not lose an open handover or a valve maintenance run."""
         async def _dump() -> None:
             await asyncio.sleep(0)               # the switch entity shows its new state first
-            try:
-                await restore_state.async_get(self.hass).async_dump_states()
-            except Exception as err:             # the periodic dump remains
-                _LOGGER.debug("ThermoSmart '%s': handover state not saved early: %s",
-                              self.zone_name, err)
+            await self._async_write_handover_state()
         self.hass.async_create_task(_dump())
+
+    async def _async_write_handover_state(self) -> None:
+        try:
+            await restore_state.async_get(self.hass).async_dump_states()
+        except Exception as err:                 # the periodic dump remains
+            _LOGGER.debug("ThermoSmart '%s': handover state not saved early: %s",
+                          self.zone_name, err)
 
     def _supersede_handover(self) -> None:
         """Active Control is on again: regular control owns the devices."""
@@ -408,11 +411,15 @@ class HandoverMixin:
                                  self._last_commanded_setpoints.get(entity_id)) if v is not None]
         # A raised device is confirmed by its report only, as a lowered one.
         raised = h.setdefault("raised", set())
-        if self._holds_our_lowered_setpoint(entity_id, reported, target, ordinary):
+        # A valve maintenance was cut off: the device may be fully open or closed.
+        maintained = entity_id in self._maintenance_due
+        if maintained:
+            raised.add(entity_id)
+        elif self._holds_our_lowered_setpoint(entity_id, reported, target, ordinary):
             raised.add(entity_id)
         elif entity_id in raised and reported is not None and reported >= ordinary - HANDOVER_TOLERANCE_C:
             raised.discard(entity_id)
-        if (entity_id not in raised
+        if (entity_id not in raised and not maintained
                 and reported is not None and reported <= limit and all(v <= limit for v in commanded)):
             h["devices"][entity_id] = CONFIRMED
             return
@@ -443,6 +450,7 @@ class HandoverMixin:
             h["devices"][entity_id] = FAILED
             return
         self._last_written_setpoints[entity_id] = ordinary
+        self._maintenance_due.pop(entity_id, None)
         h["devices"][entity_id] = PENDING
 
     async def _switch_select(self, h: dict, select_entity: str, target: str, original: str,
@@ -661,6 +669,7 @@ class HandoverMixin:
             "owned": dict(self._temp_source_owned),
             "fallback": self.outage_persist(),
             "maintenance": self.maintenance_snapshot(),
+            "maintenance_state": self.maintenance_persist(),
             "comfort_starts": self._comfort_start_log.serialize(),
             "window_pauses": self._window_pause_log.serialize(),
         }
@@ -704,14 +713,16 @@ class HandoverMixin:
             if isinstance(value, str):
                 self._temp_source_owned.setdefault(entity, value)
         self.outage_restore(data.get("fallback"))
-        self.maintenance_restore(data.get("maintenance"))
+        self.maintenance_restore(data.get("maintenance"), data.get("maintenance_state"))
         self._comfort_start_log.restore(data.get("comfort_starts"))
         self._window_pause_log.restore(data.get("window_pauses"), self._clock.now_utc())
         if self._active_control:
+            if self._maintenance_due:
+                self._request_event_refresh()        # a valve maintenance was cut off
             return
         resumes = data.get("resumes")
         resumes = resumes if isinstance(resumes, int) and not isinstance(resumes, bool) else 0
-        if data.get("open") is True and self._handover is None and resumes < HANDOVER_MAX_RESUMES:
+        if (data.get("open") is True or self._maintenance_due) and self._handover is None and resumes < HANDOVER_MAX_RESUMES:
             _LOGGER.info("ThermoSmart '%s': resuming an interrupted handover", self.zone_name)
             self._begin_handover(resumes + 1)
             self._request_event_refresh()

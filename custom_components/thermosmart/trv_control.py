@@ -569,6 +569,9 @@ class TRVControlMixin:
             )
             return
 
+        if self.maintenance_affects_room():
+            return                                   # the thermostat is still warm from the run
+
         climate_entities = cfg.get("climate_entities", [])
         manual_cal = cfg.get(CONF_CALIBRATION_ENTITIES, [])
 
@@ -985,7 +988,9 @@ class TRVControlMixin:
                     effective_frost = frost_temp  # track clamped value for sensor display
                     current_setpoint_c = to_internal_temperature_c(
                         self.hass, state.attributes.get("temperature"))
-                    if current_setpoint_c is not None and abs(current_setpoint_c - frost_temp) < 0.3:
+                    if (not self.maintenance_return_due(entity_id, frost_temp, current_setpoint_c)
+                            and current_setpoint_c is not None
+                            and abs(current_setpoint_c - frost_temp) < 0.3):
                         # Already holding the window-open/frost setpoint — satisfied,
                         # no new write. M1: record the ACTUAL observed setpoint, not
                         # the requested frost value.
@@ -1057,7 +1062,8 @@ class TRVControlMixin:
                 recommendation.get("_direct_valve_setpoint", trv_setpoint)
                 if self._direct_valve(entity_id) else trv_setpoint, _profile)
             current_setpoint = to_internal_temperature_c(self.hass, state.attributes.get("temperature"))
-            if current_setpoint is not None:
+            if (not self.maintenance_return_due(entity_id, effective_setpoint, current_setpoint)
+                    and current_setpoint is not None):
                 # (§5) corrective-reduction override: while the controller is in
                 # the boost-release regime, a DOWNWARD move to the device-RESOLVED
                 # control setpoint must dispatch even when the drop is smaller than the

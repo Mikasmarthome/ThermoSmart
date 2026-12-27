@@ -934,8 +934,10 @@ async def test_returned_source_and_setpoint_count_as_handover(world):
 
 
 async def test_maintenance_commands_are_counted(world, monkeypatch):
-    monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_DURATION_SUMMER_SEC", 0)
+    monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_HOLD_SEC", 0)
+    monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_CONFIRM_SEC", 0)
     w = _counting_world(world)
+    del w.states[TRV][1]["hvac_action"]
     w.c._is_summer = True
     w.c._now_local = lambda: datetime(2026, 1, 4, maintenance.VALVE_MAINTENANCE_HOUR)
     await w.c._async_valve_maintenance(w.c.zone_cfg, {"adjusted_target": 12.0})

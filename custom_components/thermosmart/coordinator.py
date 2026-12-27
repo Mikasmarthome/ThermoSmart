@@ -340,10 +340,7 @@ class ThermoSmartCoordinator(
         self._indoor_safety_active: bool = False
 
         # Wartung (genutzt von MaintenanceMixin)
-        self._last_maintenance: datetime | None = None
-        self._maintenance_running: bool = False
-        self._maintenance_run: dict | None = None     # last run, see maintenance_snapshot
-        self._maintenance_task: object = None  # Optional[asyncio.Task] — set in maintenance.py
+        self._init_maintenance()
 
         # Sensor-Filterung
         self._sensor_ema: dict[str, float] = {}
@@ -825,6 +822,8 @@ class ThermoSmartCoordinator(
                         self.async_update_listeners()
                 if not self._active_control:
                     return
+                if self.maintenance_holds():
+                    return                       # its own setpoints; the run watches them itself
                 # During window-open, the TRV may echo its previous setpoint before
                 # confirming the frost temp — suppress manual-change detection to
                 # prevent ping-pong between frost temp and normal setpoint.
@@ -1115,6 +1114,10 @@ class ThermoSmartCoordinator(
 
     async def _async_run_cycle(self) -> dict:
         if self._shutting_down:
+            return self.data
+        if self.maintenance_holds() and self._active_control and self.data is not None:
+            # The valve maintenance holds the thermostats for at most a few minutes. It notices
+            # itself what must end it, and always requests a cycle when it is over.
             return self.data
         self._cycle_running = True
         try:
@@ -1720,11 +1723,8 @@ class ThermoSmartCoordinator(
                 else:
                     self._learning_shadow.clear_last_trace()
 
-            # Valve maintenance runs only in summer/vacation mode AND only
-            # while Active Control is on — the function self-guards via
-            # active_control plus valve_likely_idle = is_summer or in_vacation.
-            # Called outside the active-control dispatch blocks above since
-            # its own internal gate (not the outer branching) decides eligibility.
+            # Weekly valve maintenance: decides itself whether it is due (never with Active
+            # Control off). It runs in its own task after this cycle.
             await self._async_valve_maintenance(cfg, recommendation)
 
             recommendation["heating_failure"] = self._heating_failure_notified
@@ -1781,7 +1781,9 @@ class ThermoSmartCoordinator(
             # Only when Learning Mode is ON — Learning OFF → no shadow observation.
             # Purely passive (diagnostics only); doubly guarded so a learning
             # failure can never become a heating failure or an UpdateFailed.
-            if _learning_mode_on and self._learning_shadow is not None:
+            # The heat of a valve maintenance is nothing to learn from.
+            if (_learning_mode_on and self._learning_shadow is not None
+                    and not self.maintenance_affects_room()):
                 try:
                     _sched_time = _sched_temp = None
                     _comfort_event = self._next_comfort_event(cfg)
@@ -2456,6 +2458,9 @@ class ThermoSmartCoordinator(
                     EMA_1H_ALPHA * current_temp + (1 - EMA_1H_ALPHA) * self._ema_1h, 2
                 )
 
+        if self.maintenance_affects_room():
+            # The reading cools down after the heat of the run: no slope, no open window.
+            self._slope_win_ref = None
         window_open = self._check_window_open(cfg, current_temp=current_temp)
 
         comfort_temp = cfg.get("comfort_temp", 21.0)
@@ -3237,7 +3242,7 @@ class ThermoSmartCoordinator(
         Die Lernpause beginnt schon nach HEATING_FAILURE_LEARNING_PAUSE_MIN.
         Beides wird automatisch quittiert wenn Zieltemperatur erreicht ist.
         """
-        if not self._active_control:
+        if not self._active_control or self.maintenance_affects_room():
             self._heating_failure_since = None
             return
 

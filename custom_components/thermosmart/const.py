@@ -143,8 +143,10 @@ CONF_SCHED_WE_NIGHT    = "sched_we_night"     # Wochenende: Nacht     → night_
 VALVE_MAINTENANCE_HOUR = 3     # 03:00 Uhr nachts
 VALVE_MAINTENANCE_WEEKDAY = 6  # Sonntag (0=Mo … 6=So)
 VALVE_MAINTENANCE_BOOST_TEMP = 28.0  # °C für Vollöffnung
-VALVE_MAINTENANCE_DURATION_SEC = 30        # Sekunden offen (Winter/Beobachtung)
-VALVE_MAINTENANCE_DURATION_SUMMER_SEC = 8  # Sekunden offen (Sommer – kurze Übung)
+VALVE_MAINTENANCE_HOLD_SEC = 30      # open and closed, each from the thermostat's confirmation
+VALVE_MAINTENANCE_CONFIRM_SEC = 60   # how long a confirmation is awaited (sleepy battery devices)
+VALVE_MAINTENANCE_IDLE_DAYS = 7      # rooms not heated for this long are maintained in winter too
+VALVE_MAINTENANCE_SETTLE_MIN = 60    # the radiator still gives off the heat of a run
 
 DOMAIN_GLOBAL_SUMMER   = f"{DOMAIN}_global_summer"
 DOMAIN_GLOBAL_VACATION = f"{DOMAIN}_global_vacation"

@@ -322,6 +322,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def _release_valves_on_stop(_event) -> None:
         # Without Home Assistant a directly controlled valve would keep its opening.
+        if coordinator.maintenance_open():
+            coordinator.async_begin_shutdown()
+            await coordinator.async_leave_maintenance()
         if coordinator.direct_valves():
             coordinator.async_begin_shutdown()
             await coordinator.async_release_valves()
@@ -410,6 +413,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if cfg.get("entry_type") != "system":
         entry_data = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         if coordinator := entry_data.get("coordinator"):
+            # End a running valve maintenance and give the setpoints back first (guarded: must
+            # never block the unload, and a run must never outlive its entry).
+            try:
+                await coordinator.async_leave_maintenance()
+            except Exception as err:
+                _LOGGER.warning("ThermoSmart '%s': valve maintenance not ended: %s",
+                                coordinator.zone_name, err)
             # From here on only what gives control back may reach devices.
             elevated = coordinator.elevated_setpoints()
             # A source the user selected but ThermoSmart supplies is left only when the zone goes for
@@ -429,12 +439,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 hass.data[DOMAIN].setdefault(_LEFT_ELEVATED, {})[entry.entry_id] = elevated
                 hass.data[DOMAIN].setdefault(_LEFT_SOURCES, {})[entry.entry_id] = {
                     "release": release, "check": check, "zone": coordinator.zone_name}
-            # cancel any in-flight valve-maintenance task (guarded — must never
-            # block unload, and a maintenance cycle must never outlive its entry)
-            try:
-                await coordinator.async_cancel_maintenance()
-            except Exception:
-                pass
         # flush + unload the Learning learning runtime (guarded)
         if learning_shadow := entry_data.get("learning_shadow"):
             try:

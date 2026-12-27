@@ -68,7 +68,9 @@ class SeasonMixin:
             if not state or state.state in ("unavailable", "unknown"):
                 continue
             current_setpoint = to_internal_temperature_c(self.hass, state.attributes.get("temperature"))
-            if current_setpoint is not None and abs(current_setpoint - TEMP_FROST_PROTECTION) < 0.5:
+            if (not self.maintenance_return_due(entity_id, TEMP_FROST_PROTECTION, current_setpoint)
+                    and current_setpoint is not None
+                    and abs(current_setpoint - TEMP_FROST_PROTECTION) < 0.5):
                 continue
             self._last_written_setpoints[entity_id] = TEMP_FROST_PROTECTION
             tasks.append(async_device_command(

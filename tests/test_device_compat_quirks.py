@@ -219,19 +219,24 @@ class TestMaintenanceClampedDispatch:
                                target_after, current_temp=19.0):
         calls = []
 
+        trv = make_state("heat", {
+            "temperature": current_temp,
+            "min_temp": min_temp,
+            "max_temp": max_temp,
+            "target_temp_step": step,
+        })
+
         async def _svc(domain, service, data, *, blocking=True, **kw):
             calls.append(data)
+            trv.attributes["temperature"] = data["temperature"]
+
+        async def _ordinary_cycle():
+            await coord._apply_temperature(cfg, {**rec, "trv_setpoint": target_after})
 
         coord.hass.services.async_call = _svc
         coord.hass.async_create_task = lambda coro: asyncio.ensure_future(coro)
-        set_hass_states(coord, {
-            "climate.trv": make_state("heat", {
-                "temperature": current_temp,
-                "min_temp": min_temp,
-                "max_temp": max_temp,
-                "target_temp_step": step,
-            }),
-        })
+        coord.async_refresh = _ordinary_cycle
+        set_hass_states(coord, {"climate.trv": trv})
         coord._device_profiles = {}
         coord._is_summer = True
         coord._active_control = True
@@ -250,8 +255,14 @@ class TestMaintenanceClampedDispatch:
         await coord._async_valve_maintenance(cfg, rec)
         task = coord._maintenance_task
         assert task is not None
-        await task
+        await asyncio.wait_for(task, 5)
         return calls
+
+    @pytest.fixture(autouse=True)
+    def _quick(self, monkeypatch):
+        from custom_components.thermosmart import maintenance
+        monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_HOLD_SEC", 0)
+        monkeypatch.setattr(maintenance, "VALVE_MAINTENANCE_CONFIRM_SEC", 0.1)
 
     async def test_unusual_min_clamps_boost_temperature(self):
         """VALVE_MAINTENANCE_BOOST_TEMP is high (28°C); an unusually low device
@@ -261,7 +272,7 @@ class TestMaintenanceClampedDispatch:
             coord, min_temp=5.0, max_temp=22.0, step=0.5,
             boost_temp=30.0, target_after=21.0,
         )
-        assert len(calls) == 2  # boost dispatch + return dispatch
+        assert len(calls) == 3  # open, close, ordinary setpoint
         boost_call = calls[0]
         assert boost_call["entity_id"] == "climate.trv"
         # Must be clamped to the device max (22.0), never the raw 30.0 constant.
@@ -273,7 +284,7 @@ class TestMaintenanceClampedDispatch:
             coord, min_temp=5.0, max_temp=35.0, step=1.0,
             boost_temp=30.0, target_after=21.3,
         )
-        return_call = calls[1]
+        return_call = calls[2]
         # Snapped to a 1.0°C step grid — never the raw 21.3 constant.
         assert return_call["temperature"] % 1.0 == pytest.approx(0.0, abs=1e-6)
 

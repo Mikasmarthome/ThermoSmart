@@ -125,7 +125,8 @@ async def _zone_diagnostics(
                                    ((coord.data or {}).get("zone") or {}).get("preheat_status"))
                                        if coord._learning_shadow is not None else 1.0),
             "handover": coord.handover_snapshot() or {"status": "none"},
-            # Last weekly valve maintenance: time (UTC), duration and result.
+            # Last weekly valve maintenance: time (UTC), duration, result and what ended it early.
+            # "completed" is what the thermostats reported, no proof that the valves moved.
             "valve_maintenance": coord.maintenance_snapshot() or {"status": "none"},
             # The last comfort starts of the schedule: planned, started, reached, how late.
             "comfort_starts": coord.comfort_start_snapshot(),

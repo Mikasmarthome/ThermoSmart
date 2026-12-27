@@ -24,12 +24,12 @@
           "window_sensors": "Senzory okien (binary_sensor)",
           "window_open_delay": "Vykurovanie vyp. – oneskorenie po otvorení okna",
           "window_close_delay": "Vykurovanie zap. – oneskorenie po zatvorení okna",
-          "valve_maintenance": "Aktivovať údržbu ventilov (nedeľa 03:00 – len letný alebo dovolenkový režim)",
+          "valve_maintenance": "Aktivovať údržbu ventilov (nedeľa 03:00)",
           "manage_temp_source": "Automaticky použiť externú teplotu miestnosti pre podporované TRV",
           "calibration_invert": "Invertovať kalibračný offset (pre TRV ako ME167, ktoré invertujú znamienko)"
         },
         "data_description": {
-          "valve_maintenance": "Zabraňuje zaseknutiu ventilov počas dlhších období bez kúrenia. ThermoSmart príležitostne automaticky pohybuje ventilmi, keď je aktívny letný alebo dovolenkový režim.",
+          "valve_maintenance": "Zabraňuje zaseknutiu ventilov počas dlhších období bez kúrenia. ThermoSmart pohybuje ventilmi raz týždenne (nedeľa 03:00), keď je aktívny letný alebo dovolenkový režim, a tiež v miestnostiach, ktoré sa 7 dní nevykurovali.",
           "manage_temp_source": "ThermoSmart naďalej používa externé teplotné senzory pre vlastnú riadiacu logiku. Po aktivácii ThermoSmart tiež prepne podporované TRV na ich externý zdroj teploty a vráti sa na interný senzor TRV, ak sa externé senzory stanú nedostupnými.",
           "calibration_invert": "Invertuje znamienko kalibračného offsetu pre konkrétne modely TRV, ktorých smer offsetu sa líši od štandardného správania. Aktivujte len v prípade, že to vaše zariadenie vyžaduje."
         }
@@ -128,12 +128,12 @@
           "window_sensors": "Senzory okien",
           "window_open_delay": "Vykurovanie vyp. – oneskorenie po otvorení okna",
           "window_close_delay": "Vykurovanie zap. – oneskorenie po zatvorení okna",
-          "valve_maintenance": "Aktivovať údržbu ventilov (len letný / dovolenkový režim)",
+          "valve_maintenance": "Aktivovať údržbu ventilov (nedeľa 03:00)",
           "manage_temp_source": "Automaticky použiť externú teplotu miestnosti pre podporované TRV",
           "calibration_invert": "Invertovať kalibračný offset (ME167 a podobné)"
         },
         "data_description": {
-          "valve_maintenance": "Zabraňuje zaseknutiu ventilov počas dlhších období bez kúrenia. ThermoSmart príležitostne automaticky pohybuje ventilmi, keď je aktívny letný alebo dovolenkový režim.",
+          "valve_maintenance": "Zabraňuje zaseknutiu ventilov počas dlhších období bez kúrenia. ThermoSmart pohybuje ventilmi raz týždenne (nedeľa 03:00), keď je aktívny letný alebo dovolenkový režim, a tiež v miestnostiach, ktoré sa 7 dní nevykurovali.",
           "manage_temp_source": "ThermoSmart naďalej používa externé teplotné senzory pre vlastnú riadiacu logiku. Po aktivácii ThermoSmart tiež prepne podporované TRV na ich externý zdroj teploty a vráti sa na interný senzor TRV, ak sa externé senzory stanú nedostupnými.",
           "calibration_invert": "Invertuje znamienko kalibračného offsetu pre konkrétne modely TRV, ktorých smer offsetu sa líši od štandardného správania. Aktivujte len v prípade, že to vaše zariadenie vyžaduje."
         }

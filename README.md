@@ -229,6 +229,17 @@ In summer mode all normal heating is suspended. TRVs are held at 12 °C to keep 
 
 Sets all zones to the configured vacation temperature (default 12 °C). Takes priority over schedule and presence detection. Independent of summer mode.
 
+### Valve Maintenance
+
+A valve that stands still for weeks can stick. With *Valve maintenance* enabled (default) and Active Control on, ThermoSmart moves the valves once a week, on Sunday between 03:00 and 04:00: in summer mode, in vacation mode, and in every room that has not been heated for 7 days. ThermoSmart has to observe those 7 days itself, so the first run in the heating season comes at least 7 days after installing or updating.
+
+- It opens the valve for 30 seconds and closes it for 30 seconds, using ordinary setpoints. Both times count from the moment the thermostat confirms the setpoint and, if it reports an activity, that it is heating or idle. Then the setpoint that applies at that moment is restored.
+- Without a confirmation within 60 seconds it stops. It also stops when a window opens, a switch, the mode or the setpoint changes, or the thermostat or the room sensors fail. The setpoint is restored in every case, after a restart as well; a thermostat that cannot be reached gets it when it is back. A run that stopped early is not repeated before the next week.
+- Learning, window detection by temperature drop, heating failure detection and calibration ignore the run and the hour after its start. Window contacts keep working.
+- Thermostats that are off, follow their own schedule, or whose valve position is controlled directly by the TRV's manual mode are left out; the result is then *incomplete*.
+
+The zone's diagnostics show the last run. *completed* means that every thermostat reported all steps. Whether the valve pin really moved cannot be checked from Home Assistant; a thermostat that reports no activity confirms only its setpoint (`setpoint_only`).
+
 ---
 
 ## Status Values
@@ -356,7 +367,7 @@ ThermoSmart uses Home Assistant's built-in diagnostics download — no separate 
 **How to download:**
 - Home Assistant → **Settings** → **Devices & services** → **ThermoSmart** → select an entry (a heating zone, or the global "ThermoSmart System" entry) → **⋮** → **Download diagnostics**
 
-Each heating zone's diagnostics include learning progress, episode history, research-daily buckets, storage health, the time, duration and result of the last valve maintenance, the last ten comfort starts (planned and actual start of pre-heating, when the room was warm), the last 20 window pauses (start, end, duration, detected by a window contact or by a temperature drop) with the minutes per day, the minutes per day in which the room was more than 0.5 °C too cold or too warm during the comfort period, and recent critical events for that zone — useful for debugging or for sharing with a maintainer. The "ThermoSmart System" entry's diagnostics are a brief overview (versions, configured zone count, and per day how many rooms were not warm in time).
+Each heating zone's diagnostics include learning progress, episode history, research-daily buckets, storage health, the time, duration and result of the last valve maintenance (including why it ended early), the last ten comfort starts (planned and actual start of pre-heating, when the room was warm), the last 20 window pauses (start, end, duration, detected by a window contact or by a temperature drop) with the minutes per day, the minutes per day in which the room was more than 0.5 °C too cold or too warm during the comfort period, and recent critical events for that zone — useful for debugging or for sharing with a maintainer. The "ThermoSmart System" entry's diagnostics are a brief overview (versions, configured zone count, and per day how many rooms were not warm in time).
 
 **Privacy — diagnostics contain:**
 - ThermoSmart version, zone count

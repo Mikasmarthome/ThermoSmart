@@ -459,3 +459,117 @@ async def test_with_the_option_the_users_own_choice_is_overruled(world):
     w.states[SEL][0] = kind[2]
     _, commands = await run(w, cycles=4)
     assert not commands and source_of(w, kind) == kind[2]
+
+
+# ── The device names no source after a sensor outage ─────────────────────────
+
+class _NamesNoOwnSource(list):
+    """Selecting the device's own sensor leaves the source entity on ``unknown``."""
+
+    def __init__(self, value, own):
+        super().__init__(value)
+        self.own = own
+
+    def __setitem__(self, index, value):
+        super().__setitem__(index, "unknown" if index == 0 and value == self.own else value)
+
+
+async def unnamed_after_outage(world, kind, reported="at_once", manage=True, learning=False):
+    """Sensor outage; the device given back to its own sensor reports ``unknown``."""
+    w = build(world, kind, learning=learning, cfg={"manage_temp_source": manage})
+    await settle(w)
+    if reported == "at_once":
+        w.states[kind[0]] = _NamesNoOwnSource(w.states[kind[0]], kind[2])
+    room = w.states[T][0]
+    w.states[T][0] = "unavailable"
+    total = (await run(w, cycles=2))[1]
+    if reported == "later":
+        assert source_of(w, kind) == kind[2]
+        w.states[kind[0]][0] = "unknown"
+    total += (await run(w, cycles=4))[1]
+    assert len(total) == 1 and source_of(w, kind) == "unknown" and w.c._outage
+    return w, room
+
+
+@pytest.mark.parametrize("manage", [True, False])
+@pytest.mark.parametrize("reported", ["at_once", "later"])
+@pytest.mark.parametrize(("kind", "learning"), MODES)
+async def test_a_device_without_a_named_source_returns_after_an_outage(
+        world, kind, learning, reported, manage):
+    """ThermoSmart gave the source back itself, so it restores it with and without the option."""
+    w, room = await unnamed_after_outage(world, kind, reported, manage, learning)
+    w.states[T][0] = room
+    _, commands = await run(w, cycles=2)
+    assert not commands, "the recovery is validated as usual"
+    writes, commands = await run(w, cycles=12)
+    assert writes and len(commands) == 1 and source_of(w, kind) == kind[1]
+    assert not w.c._outage and outage(w)["state"] == so.STATE_NORMAL
+    assert w.c._temp_source_owned[kind[0]] == kind[1]
+
+
+@pytest.mark.parametrize("manage", [True, False])
+@pytest.mark.parametrize("reported", ["at_once", "later"])
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_device_without_a_named_source_gets_three_commands_after_an_outage(
+        world, caplog, kind, reported, manage):
+    w, room = await unnamed_after_outage(world, kind, reported, manage)
+    w.states[kind[0]] = _Silent(w.states[kind[0]])
+    w.states[T][0] = room
+    at = []
+    for minute in range(0, 12 * 60, 2):
+        _, sent = await step(w, minutes=2)
+        at += [minute] * len(sent)
+    assert len(at) == so.SENSOR_OUTAGE_MAX_ATTEMPTS
+    assert min(b - a for a, b in zip(at, at[1:])) * 60 >= so.SENSOR_OUTAGE_RETRY_SECONDS
+    assert outage(w)["state"] == so.STATE_RESTORE_FAILED
+    assert caplog.text.count("stops selecting it") == 1
+
+
+async def test_the_attempts_after_an_outage_and_of_the_option_are_counted_together(world):
+    """The selection is confirmed each time, but the source becomes unknown again."""
+    kind = KINDS[0]
+    w, room = await unnamed_after_outage(world, kind)
+    w.states[T][0] = room
+    total = []
+    for _ in range(12):
+        total += (await run(w, cycles=5))[1]
+        w.states[SEL][0] = "unknown"
+    assert len(total) == so.SENSOR_OUTAGE_MAX_ATTEMPTS
+
+
+@pytest.mark.parametrize("case", ["trv", "select", "sensor", "input", "summer", "observation"])
+async def test_no_selection_after_an_outage_without_the_conditions(world, case):
+    w, room = await unnamed_after_outage(world, KINDS[0])
+    w.states[T][0] = room
+    if case == "input":
+        w.states[NUM] = _Silent(["10.0", w.states[NUM][1]])
+    elif case == "summer":
+        w.c.set_summer_override(True)
+    elif case == "observation":
+        w.c.set_active_control(False)
+    else:
+        w.states[{"trv": TRV, "select": SEL, "sensor": T}[case]][0] = "unavailable"
+    _, commands = await run(w, cycles=12)
+    assert not [c for c in commands if c[3] == "remote_temperature"]
+
+
+async def test_a_short_unknown_during_the_recovery_is_no_reason_to_select(world):
+    kind = KINDS[0]
+    w, room = await fallen_back(world, kind, False)
+    await run(w, cycles=1)
+    for _ in range(10):                              # never unknown for five minutes
+        w.states[SEL][0] = "unknown"
+        _, commands = await step(w, minutes=2)
+        assert not commands
+        w.states[SEL][0] = "unavailable"
+        await step(w, minutes=2)
+
+
+async def test_a_restart_with_an_unnamed_source_after_an_outage(world):
+    kind = KINDS[0]
+    w, _ = await unnamed_after_outage(world, kind, manage=False)
+    saved = w.c.handover_persist()
+    w2 = build(world, kind, state="unknown", cfg={"manage_temp_source": False})
+    w2.c.handover_restore(saved)
+    _, commands = await run(w2, cycles=12)
+    assert len(commands) == 1 and source_of(w2, kind) == kind[1] and not w2.c._outage

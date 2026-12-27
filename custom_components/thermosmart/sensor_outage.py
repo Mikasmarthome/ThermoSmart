@@ -234,11 +234,16 @@ class SensorOutageMixin:
     async def _outage_recover(self, cfg: dict, recommendation: dict, climate_id: str,
                               select: str, now: datetime) -> str:
         record = self._outage[select]
+        source = read_source(self.hass, select)
+        # Given back, but the device names no source: treated like its own sensor, with the
+        # limits of _track_sources (trv_control.py).
+        unnamed = source is not None and source.state == "unknown" \
+            and self._unknown_source_confirmed(select)
         if record["phase"] != "fallback":
-            source = read_source(self.hass, select)
-            if is_command_running(self, select) or source is None or not source.known:
+            if is_command_running(self, select) or source is None \
+                    or not (source.known or unnamed):
                 return STATE_RECOVERING              # the switch may still arrive: remember it
-            if not source.is_own:
+            if not source.is_own and not unnamed:
                 last = record["last_attempt"]
                 if last is not None                         and (now - last).total_seconds() < SENSOR_OUTAGE_MIN_DWELL_SECONDS:
                     return STATE_RECOVERING          # its report may still be on the way
@@ -255,11 +260,14 @@ class SensorOutageMixin:
                 or (since is not None
                     and (now - since).total_seconds() < SENSOR_OUTAGE_MIN_DWELL_SECONDS)):
             return STATE_RECOVERING
-        source = read_source(self.hass, select)
         climate = self.hass.states.get(climate_id)
-        if source is None or not source.is_own or climate is None \
+        if source is None or not (source.is_own or unnamed) or climate is None \
                 or climate.state in ("unavailable", "unknown") or is_command_running(self, select):
             return STATE_RECOVERING
+        if unnamed and not self._source_attempt_due(select):
+            return STATE_RESTORE_FAILED \
+                if self._source_record(select)["attempts"] >= SENSOR_OUTAGE_MAX_ATTEMPTS \
+                else STATE_RECOVERING
         if record["restore_attempts"] >= SENSOR_OUTAGE_MAX_ATTEMPTS:
             return STATE_RESTORE_FAILED
         last = record["last_attempt"]
@@ -271,6 +279,8 @@ class SensorOutageMixin:
             return STATE_RECOVERING                  # no current value: the source stays internal
         if not self._active_control or self.cycle_obsolete or is_dispatch_revoked(self):
             return STATE_RECOVERING                  # the decision became obsolete while writing
+        if unnamed:
+            self._note_source_attempt(select, source.external)
         await self._set_temp_source(select, source.external, climate_id)
         after = read_source(self.hass, select)
         if after is not None and (after.is_external or after.fallen_back):

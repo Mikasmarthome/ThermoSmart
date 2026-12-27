@@ -1583,11 +1583,7 @@ class TRVControlMixin:
                     continue                # the regular supply writes it; select once it reports
                 if not self._source_attempt_due(select_entity):
                     continue
-                record = self._source_record(select_entity)
-                record["attempts"] += 1
-                record["last_attempt"] = self._clock.now_utc()
-                record["unanswered"] = True
-                self._temp_source_owned[select_entity] = source.external
+                self._note_source_attempt(select_entity, source.external)
                 await self._set_temp_source(select_entity, source.external, climate_id)
 
     def _source_record(self, select_entity: str) -> dict:
@@ -1596,6 +1592,14 @@ class TRVControlMixin:
             "attempts": 0, "last_attempt": None, "unanswered": False, "exhausted_warned": False,
             "unknown_since": None, "unknown_warned": False,
             "reported": None, "reported_since": None, "was_unknown": False})
+
+    def _note_source_attempt(self, select_entity: str, external: str) -> None:
+        """Count a selection of the external source; it is ThermoSmart's even if answered late."""
+        record = self._source_record(select_entity)
+        record["attempts"] += 1
+        record["last_attempt"] = self._clock.now_utc()
+        record["unanswered"] = True
+        self._temp_source_owned[select_entity] = external
 
     def _track_sources(self, cfg: dict, recommendation: dict) -> None:
         """Follow what supplied TRVs report as their temperature source.
@@ -1655,7 +1659,7 @@ class TRVControlMixin:
                     "ThermoSmart '%s': %s names no temperature source (%s is unknown) and may "
                     "regulate on its own sensor. %s", self.zone_name, climate_id, select,
                     "ThermoSmart selects the external source once the room temperature is valid."
-                    if cfg.get(CONF_MANAGE_TEMP_SOURCE, False) else
+                    if cfg.get(CONF_MANAGE_TEMP_SOURCE, False) or select in self._outage else
                     "ThermoSmart does not manage the source in this zone; please select it yourself.")
 
     def _unknown_source_confirmed(self, select_entity: str) -> bool:

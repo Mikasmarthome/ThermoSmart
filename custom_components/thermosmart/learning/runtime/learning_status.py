@@ -7,6 +7,8 @@ requirement and its own reasons to be set aside. A room can have a mature pre-he
 have no direct valve to apply anything to. So the result is a set of AREAS, each in exactly one
 state, and an overall state derived from them. The single number (``maturity_pct``) is the share of
 the areas that APPLY to this room that are mature, not a progress towards an unreachable total.
+It follows what is learned, not what the last cycle used: an open window, summer mode or a cycle
+without pre-heating changes the area states, not the number.
 
 Area states
     not_applicable   the room, the device or the mode does not offer this area (the reason says why)
@@ -36,6 +38,8 @@ AREA_STATES = ("not_applicable", "disabled", "collecting", "candidate", "ready",
 OVERALL_STATES = ("learning_disabled", "active_control_disabled", "unsupported", "applying",
                   "candidate_evaluation", "mature_not_applied", "rolled_back", "ineffective",
                   "suspended", "stale_evidence", "learning_in_progress", "insufficient_evidence")
+
+_MIN_CONFIDENCE = 0.4                 # an episode model below it is still collecting
 
 # Share of an area's maturity that each state stands for (``maturity_pct``).
 _MATURITY = {"applying": 100.0, "ready": 100.0, "candidate": 66.0, "collecting": 0.0,
@@ -82,7 +86,7 @@ def _evidence_area(name: str, models: Mapping[str, Any], gate: Mapping[str, str]
         return _area("stale", reason, **info)
     if reason == "unconfirmed":
         return _area("candidate", "awaiting_confirmation", **info)
-    mature = confidence is not None and confidence >= 0.4
+    mature = confidence is not None and confidence >= _MIN_CONFIDENCE
     if applied and (mature or name == "onset_delay"):
         return _area("applying", "", **info)       # onset is always added; afterheat needs confidence
     if applied is None:
@@ -140,16 +144,35 @@ def applied_this_cycle(zone: Mapping[str, Any]) -> dict[str, bool]:
     }
 
 
-def build_learning_status(*, learning_on: bool, active_control: bool, summer: bool,
-                          has_direct_valve: bool, has_setpoint_trv: bool, outdoor_available: bool,
-                          zone: Mapping[str, Any], models: Mapping[str, Any],
-                          gate: Mapping[str, str], valve: Optional[Mapping[str, Any]],
-                          setpoint: Optional[Mapping[str, Any]], preheat_factor: Optional[float],
-                          preheat_events: Mapping[str, int], application: Mapping[str, Any]
-                          ) -> dict[str, Any]:
-    """The status block (see module docstring). Pure; malformed pieces read as no data."""
+def _usable(valve: Optional[Mapping[str, Any]], setpoint: Optional[Mapping[str, Any]]) -> dict[str, bool]:
+    """Which learned parameters the controllers offer now, whether or not a cycle used them.
+
+    Pre-heating has no such answer: its areas count by their own confidence."""
+    valve, setpoint = valve or {}, setpoint or {}
+    return {
+        "valve_holding": valve.get("hold_source") == "adaptive",
+        "valve_anticipation": valve.get("lead_source") == "adaptive",
+        "setpoint_regulation": bool(setpoint.get("applied")),
+        "setpoint_anticipation": bool(setpoint.get("lead_confirmed")),
+        "preheat": False,
+    }
+
+
+def _maturity_gate(models: Mapping[str, Any], evidence: Mapping[str, str]) -> dict[str, str]:
+    """The evidence checks for the percentage. An onset delay without enough confidence is not
+    checked at all (as in the control), so it is no candidate either."""
+    confidence = (models.get("onset_delay") or {}).get("confidence")
+    low = confidence is None or confidence < _MIN_CONFIDENCE
+    return {k: v for k, v in evidence.items() if not (low and k == "onset_delay")}
+
+
+def _build_areas(*, learning_on: bool, active_control: bool, has_direct_valve: bool, has_setpoint_trv: bool,
+                 outdoor_available: bool, zone: Mapping[str, Any], models: Mapping[str, Any],
+                 gate: Mapping[str, str], valve: Optional[Mapping[str, Any]],
+                 setpoint: Optional[Mapping[str, Any]], preheat_factor: Optional[float],
+                 preheat_events: Mapping[str, int], used: Mapping[str, bool]) -> dict[str, dict[str, Any]]:
+    """Every area with its state; ``used`` says which learned parameters count as applied."""
     effective = learning_on and active_control
-    used = {k: effective and v for k, v in applied_this_cycle(zone).items()}
     areas: dict[str, dict[str, Any]] = {}
 
     areas["heat_rate"] = _evidence_area(
@@ -228,6 +251,30 @@ def build_learning_status(*, learning_on: bool, active_control: bool, summer: bo
         for a in areas.values():
             if a["state"] in ("applying", "ready", "candidate"):
                 a["state"], a["reason"] = "disabled", "active_control_off"
+    return areas
+
+
+def build_learning_status(*, learning_on: bool, active_control: bool, summer: bool,
+                          has_direct_valve: bool, has_setpoint_trv: bool, outdoor_available: bool,
+                          zone: Mapping[str, Any], models: Mapping[str, Any],
+                          gate: Mapping[str, str], valve: Optional[Mapping[str, Any]],
+                          setpoint: Optional[Mapping[str, Any]], preheat_factor: Optional[float],
+                          preheat_events: Mapping[str, int], application: Mapping[str, Any],
+                          evidence: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    """The status block (see module docstring). Pure; malformed pieces read as no data.
+
+    ``gate`` holds the evidence checks the control made last, ``evidence`` the same checks made now."""
+    effective = learning_on and active_control
+    room = dict(learning_on=learning_on, active_control=active_control, has_direct_valve=has_direct_valve,
+                has_setpoint_trv=has_setpoint_trv, outdoor_available=outdoor_available, models=models,
+                valve=valve, setpoint=setpoint, preheat_factor=preheat_factor, preheat_events=preheat_events)
+    areas = _build_areas(
+        **room, zone=zone, gate=gate,
+        used={k: effective and v for k, v in applied_this_cycle(zone).items()})
+    # The same areas without the last cycle: only these count for the percentage.
+    learned = _build_areas(
+        **room, zone={}, gate=_maturity_gate(models, gate if evidence is None else evidence),
+        used=_usable(valve, setpoint))
 
     live = [a for a in areas.values() if a["state"] not in ("not_applicable", "disabled")]
     states = {a["state"] for a in live}
@@ -243,11 +290,11 @@ def build_learning_status(*, learning_on: bool, active_control: bool, summer: bo
                  ("ineffective", "ineffective"), ("suspended", "suspended"), ("stale", "stale_evidence"))
         overall = next((o for s, o in order if s in states), None)
         if overall is None:
-            evidence = sum(_i(a.get("accepted_updates")) + _i(a.get("windows"))
+            accepted = sum(_i(a.get("accepted_updates")) + _i(a.get("windows"))
                            + _i(a.get("events")) for a in areas.values())
-            overall = "learning_in_progress" if evidence > 0 else "insufficient_evidence"
+            overall = "learning_in_progress" if accepted > 0 else "insufficient_evidence"
         why = ""
-    scored = [a for a in areas.values() if a["state"] not in ("not_applicable", "disabled")]
+    scored = [a for a in learned.values() if a["state"] not in ("not_applicable", "disabled")]
     maturity = round(sum(_MATURITY.get(a["state"], 0.0) for a in scored) / len(scored), 1) if scored else 0.0
 
     def _count(key: str) -> int:

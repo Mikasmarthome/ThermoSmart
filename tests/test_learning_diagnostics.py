@@ -177,6 +177,73 @@ def test_a_failing_input_does_not_raise():
     assert s["overall"] in OVERALL_STATES
 
 
+# ── the percentage shows what is learned, not what the last cycle used ─────────
+
+_PREHEATING = {"preheat_status": "valid", "preheat_minutes": 40}
+_SETPOINT_CYCLE = {"tpi_setpoint_adaptive": True, "tpi_setpoint_lead_learned": True, "tpi_anticipation_c": 0.4}
+_CYCLES = {
+    "idle": {},
+    "regulating": {**CYCLE_VALVE, **_SETPOINT_CYCLE},
+    "preheating": {**CYCLE_VALVE, **_SETPOINT_CYCLE, **_PREHEATING},
+    "window_open": {**CYCLE_VALVE, **_SETPOINT_CYCLE, **_PREHEATING, "window_open": True},
+    "summer": {**CYCLE_VALVE, **_SETPOINT_CYCLE, **_PREHEATING, "is_summer": True},
+    "no_outdoor": {**CYCLE_VALVE, "outdoor_temp": None},
+}
+
+
+def _models(**confidence):
+    return {name: {"accepted_updates": 12, "confidence": confidence.get(name, 0.8), "last_update_age_s": 60.0}
+            for name in MODELS}
+
+
+@pytest.mark.parametrize("learned", [
+    pytest.param(dict(models=_models(onset_delay=0.25)), id="onset_low_confidence"),
+    pytest.param(dict(models=_models(onset_delay=0.4)), id="onset_confident"),
+    pytest.param(dict(setpoint={**SETPOINT_ACTIVE, "windows": 0}), id="setpoint_just_stepped"),
+    pytest.param(dict(setpoint={**SETPOINT_ACTIVE, "lead_confirmed": True, "recoveries": 0}), id="lead_confirmed"),
+    pytest.param(dict(setpoint={**SETPOINT_ACTIVE, "applied": False, "reason": "paused:worse",
+                                "last_end": "worse", "phase": "baseline"}), id="rolled_back"),
+    pytest.param(dict(has_direct_valve=True, has_setpoint_trv=False,
+                      valve={**VALVE_ADAPTIVE, "windows": 0, "recoveries": 0}), id="valve_just_stepped"),
+    pytest.param(dict(has_direct_valve=True, has_setpoint_trv=False,
+                      valve={**VALVE_ADAPTIVE, "trial_open": True}), id="valve_trial"),
+])
+@pytest.mark.parametrize("active_control", [True, False])
+def test_the_same_learning_has_the_same_percentage_in_every_cycle(learned, active_control):
+    # A recommendation only claims what the model offered: no lead without a confirmed one.
+    sp = learned.get("setpoint") or {}
+    offered = {"tpi_setpoint_adaptive": bool(sp.get("applied")), "tpi_setpoint_lead_learned": bool(sp.get("lead_confirmed")),
+               "tpi_valve_adaptation": learned.get("valve")}
+    seen = {name: status(**learned, active_control=active_control, preheat_events={"learned": 4}, preheat_factor=1.2,
+                         zone={**cycle, **{k: v for k, v in offered.items() if k in cycle}},
+                         outdoor_available=cycle.get("outdoor_temp", 1.0) is not None)["maturity_pct"]
+            for name, cycle in _CYCLES.items()}
+    assert len(set(seen.values())) == 1, seen
+
+
+def test_a_room_with_an_open_window_keeps_its_percentage():
+    """Airing takes the regulation out of use and may start a pre-heating; neither is learning."""
+    models = {"heat_rate": {"accepted_updates": 9, "confidence": 0.2, "last_update_age_s": 60.0},
+              "onset_delay": {"accepted_updates": 9, "confidence": 0.25, "last_update_age_s": 60.0},
+              "afterheat": {"accepted_updates": 9, "confidence": 0.39, "last_update_age_s": 60.0}}
+    room = dict(models=models, gate={"afterheat": "unconfirmed"}, preheat_events={"learned": 4},
+                setpoint={**SETPOINT_ACTIVE, "windows": 0})
+    airing = status(**room, zone={"window_open": True})
+    later = status(**room, zone={**_PREHEATING, "tpi_setpoint_adaptive": True})
+    assert airing["maturity_pct"] == later["maturity_pct"] == 47.4
+    # The areas still tell what the last cycle did.
+    assert airing["areas"]["setpoint_regulation"]["state"] == "collecting"
+    assert later["areas"]["setpoint_regulation"]["state"] == "applying"
+    assert later["areas"]["onset_delay"]["state"] == "applying"
+
+
+def test_the_onset_delay_counts_from_enough_confidence_like_the_others():
+    def pct(confidence, **kw):
+        return status(models=_models(onset_delay=confidence), zone=_PREHEATING, **kw)["maturity_pct"]
+    assert pct(0.39) < pct(0.4) == pct(0.8)
+    assert pct(0.39, gate={"onset_delay": "unconfirmed"}) == pct(0.39), "too little confidence is no candidate"
+
+
 # ── L6: ordinary rejections are not confounders ──────────────────────────────
 
 def test_rejections_are_called_rejections():

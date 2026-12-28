@@ -52,6 +52,7 @@ class LearningStatusMixin:
                 zone=zone,
                 models=inputs.get("models") or {},
                 gate=inputs.get("gate") or {},
+                evidence=inputs.get("evidence"),
                 valve=inputs.get("valve"),
                 setpoint=inputs.get("setpoint"),
                 preheat_factor=inputs.get("preheat_factor"),

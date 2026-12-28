@@ -390,6 +390,27 @@ async def test_control_gate_reports_unconfirmed_and_falls_back(world):
     assert s.freshness_gate_snapshot()["heat_rate"] == "unconfirmed"
 
 
+async def test_the_learning_percentage_does_not_wait_for_a_preheat_to_check_the_evidence(world):
+    """The check belongs to the pre-heating and is forgotten with a restart; the percentage reads the evidence."""
+    w = await _mature(world)
+    s, models = w.shadow, w.zr.orchestrator.models
+    w.zr.model_update_counts.update(heat_rate=9, onset_delay=9, afterheat=9)
+
+    def percent():
+        return w.c.learning_status_snapshot()["maturity_pct"]
+    for history in (models["afterheat"]._state.history, ev.EvidenceHistory()):
+        models["afterheat"]._state = dataclasses.replace(models["afterheat"]._state, history=history)
+        s._freshness_gate.clear()                          # as after a restart
+        before = percent()
+        assert s._freshness_gate == {}, "the status must not record a check of the control"
+        s.read_preheat_minutes_safe(18.0, 21.0)            # checks heat rate, afterheat and onset delay
+        assert "afterheat" in s._freshness_gate
+        assert percent() == before
+    confirmed = models["heat_rate"]._state
+    models["heat_rate"]._state = dataclasses.replace(confirmed, history=ev.EvidenceHistory())
+    assert percent() < before, "unconfirmed evidence counts less at once"
+
+
 async def test_unconfident_afterheat_does_not_shorten_preheat(world):
     from custom_components.thermosmart.learning.contracts import PredictionType
     w = await _mature(world)

@@ -1277,29 +1277,33 @@ class LearningShadowController:
         modified; a new valid observation makes it applicable again. Fails closed. The result
         is also recorded for diagnostics (``freshness_gate_snapshot``). Never raises."""
         try:
-            from ..models.base import assess_freshness
             zr = self._runtime._zone(self._zone)
-            model = zr.orchestrator.models.get(model_key)
-            ts = getattr(getattr(model, "_state", None), "last_update_ts", None)
-            now = self._utcnow_iso()
-            a = assess_freshness(now, ts)
-            applicable, reason = a.applicable, a.reason
-            # Recent is not enough. One new episode must not revive a value that
-            # mostly stands for old evidence: several recent episodes have to confirm it.
-            history = getattr(getattr(model, "_state", None), "history", None)
-            if applicable and history is not None:
-                general = model._state.general
-                n = getattr(general, "effective_n", None)
-                if n is None:
-                    n = general.rise.effective_n
-                if not history.representative(now, n):
-                    applicable, reason = False, "unconfirmed"
+            applicable, reason = self._assess_evidence(zr.orchestrator.models.get(model_key))
             self._freshness_gate[model_key] = reason
             return applicable, reason
         except Exception as err:
             self._record_error("freshness_gate", err)
             self._freshness_gate[model_key] = "error"
             return False, "error"
+
+    def _assess_evidence(self, model: Any) -> tuple:
+        """The check behind ``evidence_applicable``. Reads only and records nothing."""
+        from ..models.base import assess_freshness
+        ts = getattr(getattr(model, "_state", None), "last_update_ts", None)
+        now = self._utcnow_iso()
+        a = assess_freshness(now, ts)
+        applicable, reason = a.applicable, a.reason
+        # Recent is not enough. One new episode must not revive a value that
+        # mostly stands for old evidence: several recent episodes have to confirm it.
+        history = getattr(getattr(model, "_state", None), "history", None)
+        if applicable and history is not None:
+            general = model._state.general
+            n = getattr(general, "effective_n", None)
+            if n is None:
+                n = general.rise.effective_n
+            if not history.representative(now, n):
+                applicable, reason = False, "unconfirmed"
+        return applicable, reason
 
     def _confidence_gate(self, model_key: str, confidence: float) -> bool:
         """Confidence gate with hysteresis (session state; a restart must qualify again)."""
@@ -3108,8 +3112,8 @@ class LearningShadowController:
         """What the zone status (``learning_status.build_learning_status``) needs from the runtime.
 
         Read-only; creates nothing. Missing pieces are simply absent."""
-        out: dict[str, Any] = {"models": {}, "gate": dict(self._freshness_gate), "valve": None,
-                               "setpoint": None, "preheat_factor": None, "preheat_events": {}}
+        out: dict[str, Any] = {"models": {}, "gate": dict(self._freshness_gate), "evidence": {},
+                               "valve": None, "setpoint": None, "preheat_factor": None, "preheat_events": {}}
         if not self._enabled:
             return out
         try:
@@ -3117,6 +3121,12 @@ class LearningShadowController:
             zr = self._zone_ro()
             if zr is None:
                 return out
+            # The gate remembers the last pre-heating and is empty after a restart; this is now.
+            for name in ("heat_rate", "onset_delay", "afterheat"):
+                try:
+                    out["evidence"][name] = self._assess_evidence(zr.orchestrator.models.get(name))[1]
+                except Exception:
+                    out["evidence"][name] = "error"
             now = datetime.fromisoformat(self._utcnow_iso())
             for key, attr in (("valve", "valve_tpi"), ("setpoint", "setpoint_tpi")):
                 try:

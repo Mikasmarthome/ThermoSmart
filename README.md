@@ -308,7 +308,7 @@ It depends on the room, the devices and how often your heating runs; there is no
 
 **How do I see what ThermoSmart learned?**
 
-The learning progress sensor (`sensor.*_learning_progress`) and the downloaded diagnostics (`learning_status`) show it, and they read the same data. The value is the share of the learnable areas that apply to this room and are mature; areas your devices cannot use (for example a direct valve in a room with only setpoint TRVs) are left out and say why. The `learning_state` says where the room stands:
+The learning progress sensor (`sensor.*_learning_progress`) and the downloaded diagnostics (`learning_status`) show it, and they read the same data. The value is the share of the learnable areas that apply to this room and are mature; areas your devices cannot use (for example a direct valve in a room with only setpoint TRVs) are left out and say why. The value follows what is learned, not what the last cycle used: an open window or a cycle without pre-heating does not change it. The `learning_state` says where the room stands:
 
 | Learning state | Meaning |
 |---|---|

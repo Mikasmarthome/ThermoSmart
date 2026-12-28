@@ -107,6 +107,16 @@ EUROTRONIC_SPZB0001 = DeviceProfile(
     setpoint_delay_seconds=0.5,
 )
 
+EUROTRONIC_COZB0001 = DeviceProfile(
+    identifier="eurotronic_cozb0001",
+    display_name="Eurotronic Comet COZB0001",
+    # Same mode flags as the SPZB0001: in Zigbee2MQTT "heat" is the boost of the device.
+    normal_mode_is_auto=True,
+    setpoint_method=SETPOINT_HVAC_FIRST,
+    hvac_mode_before_write="heat",
+    setpoint_delay_seconds=0.5,
+)
+
 DANFOSS_ALLY = DeviceProfile(
     identifier="danfoss_ally",
     display_name="Danfoss Ally",
@@ -116,11 +126,6 @@ DANFOSS_ALLY = DeviceProfile(
 BOSCH_BTH = DeviceProfile(
     identifier="bosch_bth",
     display_name="Bosch BTH-RA",
-)
-
-INNR_COZB0001 = DeviceProfile(
-    identifier="innr_cozb0001",
-    display_name="Innr COZB001",
 )
 
 AVATTO_ME167 = DeviceProfile(
@@ -202,9 +207,9 @@ ALL_PROFILES: tuple[DeviceProfile, ...] = (
     AQARA_TRV,
     EUROTRONIC_SPIRIT,
     EUROTRONIC_SPZB0001,
+    EUROTRONIC_COZB0001,
     DANFOSS_ALLY,
     BOSCH_BTH,
-    INNR_COZB0001,
     AVATTO_ME167,
     BECA_BHT_002,
     TADO,

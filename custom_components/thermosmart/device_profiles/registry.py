@@ -30,15 +30,15 @@ _LOGGER = logging.getLogger(__name__)
 _MATCH_TABLE: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     # ── Precise model matches first ──────────────────────────────────────────
     ("sonoff_trvzb",        ("TRVZB",),                       ("SONOFF",)),
-    ("innr_cozb0001",       ("COZB001",),                     ("innr", "Innr")),
     ("avatto_me167",        ("ME167",),                       ("Avatto", "AVATTO")),
     # Beca before Tuya: BHT-002-GCLZB also carries a _TZE manufacturer string
     ("beca_bht_002",        ("BHT-002", "BHT002"),            ("BECA", "Beca", "BecaSmart")),
     # Moes before Tuya: Moes TV02 uses _TZE manufacturer fingerprints too
     ("moes_tv02",           ("TV02",),                        ("MOES", "Moes")),
-    # SPZB0001 matched on model only — no manufacturer tuple prevents false
-    # positives when another Eurotronic device lacks the SPZB0001 model string.
+    # SPZB0001 and COZB0001 matched on model only — no manufacturer tuple prevents
+    # false positives when another Eurotronic device lacks these model strings.
     ("eurotronic_spzb0001", ("SPZB0001",),                    ()),
+    ("eurotronic_cozb0001", ("COZB0001",),                    ()),
     ("eurotronic_spirit",   ("Spirit",),                      ("Eurotronic",)),
     ("aqara_trv",           ("SRTS-A01",),                    ("Aqara", "LUMI")),
     ("danfoss_ally",        ("Ally",),                        ("Danfoss",)),

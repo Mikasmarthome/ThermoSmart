@@ -148,7 +148,8 @@ These devices have a named profile with device-specific handling applied automat
 | SONOFF TRVZB | Zigbee (Z2M / ZHA) | Controlled by its setpoint. `valve_opening_degree` is a maximum-opening limit and is not written. While Active Control is on, the room temperature is pushed to the external temperature input, and repeated every 30 minutes while the TRV uses it, because the TRV returns to its own sensor when no values arrive. The source selection is supported for Zigbee2MQTT (`temperature_sensor_select`) and ZHA (`external_temperature_sensor`). HVAC watchdog active. |
 | Eurotronic Spirit | Zigbee (Z2M / ZHA) | The normal HVAC mode is written before each setpoint where needed: `auto` if the integration offers it, otherwise `heat`. |
 | Eurotronic SPZB0001 | Zigbee (Z2M / ZHA) | Same workflow. In Zigbee2MQTT `heat` is the boost function of the device, so ThermoSmart uses `auto`. Direct valve control only while you have set `trv_mode` to `1` (see FAQ). |
-| Avatto ME167 | Zigbee (Z2M) | Calibration offset sign is inverted to match this device's firmware convention. |
+| Eurotronic Comet COZB0001 | Zigbee (Z2M / ZHA) | Same mode handling as the SPZB0001. |
+| Avatto ME167 | Zigbee (Z2M) | The zone option *Calibration invert* decides the sign of the calibration offset. It is off by default, so the offset is written with the normal sign. Only zones set up before this option existed, and not saved in the settings since, use the inverted sign of the profile. Which sign the device needs has not been confirmed on real hardware. |
 | Eve Thermo (HomeKit / SEA80x) | HomeKit | The valve position is exposed as a read-only sensor; ThermoSmart neither writes nor uses it. External temperature, temperature source select, and calibration writes are disabled. |
 | Beca BHT-002 | Zigbee (Z2M) | Calibration plausibility limit tightened to ±3 °C to account for known firmware offset behaviour on some revisions. |
 
@@ -163,7 +164,6 @@ These devices have a named profile. Autodetection of valve, calibration, and qui
 | Aqara TRV (SRTS-A01) | Zigbee (Z2M / ZHA) |
 | Danfoss Ally | Zigbee (Z2M / ZHA) |
 | Bosch BTH-RA | Zigbee (Z2M / ZHA) |
-| Innr COZB001 | Zigbee (Z2M) |
 
 ### Warning profiles — observation only recommended
 

@@ -23,6 +23,7 @@ SWI = "switch.a_external_temperature_sensor"
 Z2M = {"options": ["local_temperature", "remote_temperature", "remote_source_offline"]}
 TRVZB = get_profile("TRVZB", "SONOFF")
 SPZB = get_profile("SPZB0001", "Eurotronic")
+COMET = get_profile("COZB0001", "Eurotronic")
 
 
 @pytest.fixture
@@ -105,6 +106,9 @@ async def test_model_id_identifies_the_device_behind_a_description():
     c = await detect({}, model="Spirit Zigbee wireless heater thermostat (SPZB0001)",
                      manufacturer="Eurotronic")
     assert c._device_profiles[TRV].identifier == "eurotronic_spzb0001"
+    c = await detect({}, model="Comet Zigbee wireless heater thermostat", model_id="COZB0001",
+                     manufacturer="Eurotronic")
+    assert c._device_profiles[TRV].identifier == "eurotronic_cozb0001"
 
 
 # ── SPZB0001: valve mode and HVAC mode ───────────────────────────────────────
@@ -168,6 +172,10 @@ async def test_lost_report_keeps_the_last_known_mode(world):
     (SPZB, ("off", "auto", "heat"), "off", "auto"),
     (SPZB, ("off", "heat"), "off", "heat"),               # ZHA: "heat" is the normal mode
     (SPZB, ("off", "heat"), "heat", "heat"),
+    (COMET, ("off", "auto", "heat"), "heat", "auto"),     # same mode flags as the SPZB0001
+    (COMET, ("off", "auto", "heat"), "auto", "auto"),
+    (COMET, ("off", "auto", "heat"), "off", "auto"),
+    (COMET, ("off", "heat"), "off", "heat"),
     (TRVZB, ("off", "auto", "heat"), "auto", "heat"),
     (None, ("off", "auto", "heat"), "auto", "heat"),
 ])

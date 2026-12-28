@@ -105,6 +105,28 @@ class TestGetProfile:
     def test_eurotronic_spirit_matched_by_manufacturer(self):
         assert get_profile("UnknownModel", "Eurotronic").identifier == "eurotronic_spirit"
 
+    @pytest.mark.parametrize(("model", "manufacturer"), [
+        ("COZB0001", None),
+        ("COZB0001", "Eurotronic"),
+        ("Comet Zigbee wireless heater thermostat COZB0001", "Eurotronic"),
+        ("Comet Zigbee wireless heater thermostat (COZB0001)", "Eurotronic"),
+    ])
+    def test_eurotronic_comet_matched_by_model(self, model, manufacturer):
+        profile = get_profile(model, manufacturer)
+        assert profile.identifier == "eurotronic_cozb0001"
+        assert profile.display_name == "Eurotronic Comet COZB0001"
+
+    def test_comet_differs_from_the_spirit_only_in_its_name(self):
+        """The Comet used to run with the Spirit profile; its handling must stay the same."""
+        comet = dataclasses.asdict(get_profile("COZB0001", "Eurotronic"))
+        spirit = dataclasses.asdict(EUROTRONIC_SPIRIT)
+        for fields in (comet, spirit):
+            del fields["identifier"], fields["display_name"]
+        assert comet == spirit
+
+    def test_innr_is_no_comet(self):
+        assert get_profile("SomeModel", "innr") is GENERIC
+
     # ── Avatto / Beca / Bosch ────────────────────────────────────────────────
     def test_avatto_me167_matched(self):
         assert get_profile("ME167", "AVATTO").identifier == "avatto_me167"

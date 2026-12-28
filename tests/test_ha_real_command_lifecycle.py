@@ -13,6 +13,8 @@ from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import State
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     mock_restore_cache,
@@ -27,6 +29,7 @@ from custom_components.thermosmart.const import (
     TEMP_FROST_PROTECTION,
 )
 from custom_components.thermosmart.coordinator import async_apply_to_all_zones
+from custom_components.thermosmart.learning.clock import FakeClock
 from custom_components.thermosmart.learning.runtime.ha_integration import LearningShadowController
 from tests.helpers_real_ha import (
     add_trvs,
@@ -237,6 +240,28 @@ async def test_cancelling_a_single_command_raises(hass):
         await task
     await spin()
     assert trv.cancelled == 1
+    await _unload_all(hass, trv)
+
+
+async def test_whole_degrees_fahrenheit_do_not_repeat_the_command_forever(hass):
+    """The device takes 21.0 °C exactly, but Home Assistant shows it as 70 °F = 21.1 °C."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a", schedule_enabled=False, comfort_temp=21.0)
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    set_sensor(hass, "temp_a", 21.1)
+    coordinator._clock = clock = FakeClock(dt_util.utcnow())
+    trv.calls.clear()
+    trv._attr_target_temperature = 18.0
+    trv.async_write_ha_state()
+    for _ in range(48):
+        clock.advance(300)
+        await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert trv._attr_target_temperature == pytest.approx(21.0)
+    assert hass.states.get("climate.trv_a").attributes["temperature"] == 70
+    assert 1 <= len(trv.calls) <= 12
     await _unload_all(hass, trv)
 
 

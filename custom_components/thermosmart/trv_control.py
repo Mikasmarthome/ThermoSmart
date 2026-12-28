@@ -60,6 +60,11 @@ _LOGGER = logging.getLogger(__name__)
 VALVE_MODE_OPTIONS = (("2", "1"),)                 # Eurotronic SPZB0001 ``trv_mode``
 
 
+# A report this close to the setpoint sent can be the rounding of the device (whole degrees) or
+# of Home Assistant (whole degrees Fahrenheit).
+_ROUNDING_C = 1.0
+
+
 # ── Dispatch statistics (privacy-safe, no entity IDs) ────────────────────────
 
 class _DispatchStats:
@@ -948,6 +953,33 @@ class TRVControlMixin:
                 eff = profile.maximum_setpoint
         return eff
 
+    def _repetition_waits(self, entity_id: str, setpoint: float, reported: float) -> bool:
+        """Was the device already sent this setpoint, and does it still report the same other one?
+
+        It either rounds, or the command got lost; nobody can tell. So the command is repeated, but
+        each time only after as long as this has been going on. A new setpoint, another report or
+        any other command in between ends it."""
+        unmet = self._unmet_setpoints.get(entity_id)
+        if unmet is None:
+            return False
+        sent, answer, first, last = unmet
+        if ((sent, answer) != (setpoint, reported)
+                or abs(self._last_commanded_setpoints.get(entity_id, sent) - sent) > 0.01):
+            del self._unmet_setpoints[entity_id]
+            return False
+        return (abs(reported - setpoint) < _ROUNDING_C
+                and timedelta(0) <= self._clock.now_utc() - last < last - first)
+
+    def _note_setpoint_sent(self, entity_id: str, setpoint: float, reported: float | None) -> None:
+        """``reported``: what the device reported before this command."""
+        self._last_written_setpoints[entity_id] = setpoint
+        if reported is None:
+            return
+        now = self._clock.now_utc()
+        unmet = self._unmet_setpoints.get(entity_id)
+        first = unmet[2] if unmet is not None and unmet[:2] == (setpoint, reported) else now
+        self._unmet_setpoints[entity_id] = (setpoint, reported, first, now)
+
     # ── Temperatur schreiben ──────────────────────────────────────────
 
     async def _apply_temperature(self, cfg: dict, recommendation: dict) -> "_DispatchStats":
@@ -1061,7 +1093,7 @@ class TRVControlMixin:
         _boost_release_regime = bool(recommendation.get("_at_target_boost_hold"))
 
         # Collect gather-path entities so results can be paired with entity IDs and setpoints.
-        _sp_pending: list = []  # (entity_id, effective_setpoint, coro)
+        _sp_pending: list = []  # (entity_id, effective_setpoint, reported setpoint, coro)
         for entity_id in cfg.get("climate_entities", []):
             state = self._get_trv_state(entity_id)
             if state is None:
@@ -1101,11 +1133,12 @@ class TRVControlMixin:
                     _boost_release_regime
                     and effective_setpoint < current_setpoint - 0.1
                 )
-                if (not _corrective_release
+                _waits = self._repetition_waits(entity_id, effective_setpoint, current_setpoint)
+                if _waits or (not _corrective_release
                         and abs(current_setpoint - effective_setpoint) < tolerance):
                     # The device already holds the requested setpoint within
-                    # tolerance — the requested control state is already satisfied,
-                    # so no new write is issued.
+                    # tolerance, or as close as it can — the requested control state
+                    # is already satisfied, so no new write is issued.
                     stats.record_held()
                     continue
             _LOGGER.debug(
@@ -1141,7 +1174,7 @@ class TRVControlMixin:
                          "temperature": from_internal_temperature_c(self.hass, effective_setpoint)},
                         kind="setpoint",
                     )
-                    self._last_written_setpoints[entity_id] = effective_setpoint  # success only
+                    self._note_setpoint_sent(entity_id, effective_setpoint, current_setpoint)  # success only
                 except Exception as err:
                     _LOGGER.debug(
                         "ThermoSmart '%s': HVAC_FIRST setpoint failed for %s: %s",
@@ -1152,7 +1185,7 @@ class TRVControlMixin:
                              effective_c=effective_setpoint if _hvac_first_exc is None else None,
                              entity_id=entity_id)
             else:
-                _sp_pending.append((entity_id, effective_setpoint, async_device_command(
+                _sp_pending.append((entity_id, effective_setpoint, current_setpoint, async_device_command(
                     self, "climate", "set_temperature",
                     {"entity_id": entity_id,
                      "temperature": from_internal_temperature_c(self.hass, effective_setpoint)},
@@ -1161,8 +1194,8 @@ class TRVControlMixin:
 
         if _sp_pending:
             _gather_results = await asyncio.gather(
-                *[coro for _, _, coro in _sp_pending], return_exceptions=True)
-            for (eid, sp, _), result in zip(_sp_pending, _gather_results):
+                *[coro for *_, coro in _sp_pending], return_exceptions=True)
+            for (eid, sp, reported, _), result in zip(_sp_pending, _gather_results):
                 if isinstance(result, BaseException):
                     _LOGGER.debug(
                         "ThermoSmart '%s': temperature setpoint failed: %s",
@@ -1170,7 +1203,7 @@ class TRVControlMixin:
                     )
                     stats.record(result, entity_id=eid)
                 else:
-                    self._last_written_setpoints[eid] = sp  # success only
+                    self._note_setpoint_sent(eid, sp, reported)  # success only
                     stats.record(None, effective_c=sp, entity_id=eid)
 
         if trv_setpoint > target:

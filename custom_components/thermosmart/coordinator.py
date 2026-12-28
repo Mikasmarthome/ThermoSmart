@@ -284,6 +284,8 @@ class ThermoSmartCoordinator(
         self._presence_unknown_cancel: Callable[[], None] | None = None
 
         self._last_written_setpoints: dict[str, float] = {}
+        # Per TRV (sent, reported, first, last): setpoint commands that did not change its report.
+        self._unmet_setpoints: dict[str, tuple] = {}
         # Boost tracking per zone (keyed by zone_id; used by TRVControlMixin._apply_temperature).
         # Must be initialized before the first coordinator refresh to avoid AttributeError.
         self._boost_active: dict = {}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -589,6 +590,149 @@ async def test_a_stored_tolerance_of_older_versions_changes_nothing(world, store
             seen.append((z["trv_setpoint"], w.sent("set_temperature")))
         return seen
     assert await run({"temp_tolerance": stored}) == await run(None)
+
+
+# ── Devices that report another setpoint than the one they were sent ─────────
+
+EIGHT_HOURS = 96
+
+
+def answers(w, report):
+    """The device stores ``report(sent)`` instead of what it was sent; None: the command got lost."""
+    inner = w.c.hass.services.async_call
+
+    async def call(domain, service, data=None, **kw):
+        before = w.sp()
+        await inner(domain, service, data, **kw)
+        if service == "set_temperature":
+            told = report(data["temperature"])
+            w.states[TRV][1]["temperature"] = before if told is None else told
+    w.c.hass.services.async_call = call
+
+
+async def commands(w, cycles):
+    """The setpoint commands of each cycle, five minutes apart."""
+    sent = []
+    for _ in range(cycles):
+        await w.cycle()
+        sent.append([c[3] for c in w.sent("set_temperature")])
+    return sent
+
+
+def warm(world, target=21.0, **kw):
+    """Without learning, the room just above the target: the setpoint is the target itself."""
+    w = world(room=target + 0.1, **kw)
+    w.c.set_learning_switch(False)
+    w.c.set_active_control(True)
+    w.c.set_override(target)
+    return w
+
+
+@pytest.mark.parametrize("learned", [True, False])
+async def test_a_device_that_rounds_up_is_not_sent_the_same_command_forever(world, learned):
+    w = await zone(world, room=21.1)
+    w.c.set_learning_switch(learned)
+    answers(w, lambda sent: sent + 0.2)
+    sent = await commands(w, EIGHT_HOURS)
+    assert sent[0], "the first command is sent"
+    assert sum(map(len, sent)) <= 10
+
+
+@pytest.mark.parametrize("target", [16.0, 17.5, 21.0, 22.5])
+async def test_whole_degrees_fahrenheit_do_not_repeat_the_command_forever(world, target):
+    """Home Assistant shows thermostats in whole degrees Fahrenheit: 21.0 °C = 69.8 is reported as 70."""
+    w = warm(world, target)
+    w.c.hass.config.units.temperature_unit = "°F"
+    w.states[T][1]["unit_of_measurement"] = "°C"
+    w.states[TRV][1].update(temperature=60 if target > 20 else 70, min_temp=41, max_temp=95,
+                            current_temperature=round(target * 1.8 + 32))
+    answers(w, lambda sent: math.floor(sent + 0.5))
+    sent = await commands(w, EIGHT_HOURS)
+    assert sent[0] == [pytest.approx(target * 1.8 + 32)]
+    assert sum(map(len, sent)) <= 10
+
+
+async def test_a_device_that_rounds_down_to_whole_degrees_is_not_sent_the_same_command_forever(world):
+    w = warm(world, 21.5)
+    answers(w, math.floor)
+    sent = await commands(w, EIGHT_HOURS)
+    assert sent[0] == [21.5] and w.sp() == 21
+    assert sum(map(len, sent)) <= 10
+
+
+async def test_a_lost_command_is_repeated_in_every_cycle(world):
+    w = warm(world)
+    answers(w, lambda sent: None)
+    assert await commands(w, 24) == [[21.0]] * 24
+
+
+async def test_a_small_correction_that_got_lost_still_arrives(world):
+    """Half a degree could be the rounding of the device, so the pauses grow, but it never ends."""
+    w = warm(world, 21.5, trv_temp=21.0)
+    away = [True]
+    answers(w, lambda sent: None if away[0] else sent)
+    first = await commands(w, 12)
+    assert first[:3] == [[21.5]] * 3
+    away[0] = False
+    await commands(w, 12)
+    assert w.sp() == 21.5
+
+
+async def test_a_failed_command_is_repeated_in_every_cycle(world):
+    w = warm(world, 21.5, trv_temp=21.0)
+
+    def refuse(domain, service, data):
+        raise RuntimeError("device rejected the command")
+    w.on_call = refuse
+    assert await commands(w, 24) == [[21.5]] * 24
+
+
+async def test_a_leftover_boost_is_released_and_sent_only_once(world):
+    w = warm(world, trv_temp=21.4)
+    assert await commands(w, 3) == [[21.0], [], []]
+    assert w.sp() == 21.0
+
+
+async def test_a_new_target_is_sent_at_once_while_a_repetition_waits(world):
+    w = warm(world, 21.5)
+    answers(w, math.floor)
+    await commands(w, 24)
+    for target in (22.0, 22.5):
+        w.c.set_override(target)
+        w.states[T][0] = str(target + 0.1)
+        assert await commands(w, 1) == [[target]]
+
+
+async def test_another_command_in_between_ends_the_wait(world):
+    """A window was open, but the thermostat has not reported its frost setpoint yet."""
+    contact = "binary_sensor.window"
+    w = warm(world, 21.5, cfg={"window_sensors": [contact], "window_open_delay": 0, "window_close_delay": 0})
+    w.states[contact] = ["off", {}]
+    answers(w, lambda sent: 21)
+    await commands(w, 24)
+    w.states[contact][0] = "on"
+    assert await commands(w, 1) == [[5.0]]
+    w.states[contact][0] = "off"
+    assert await commands(w, 1) == [[21.5]]
+
+
+async def test_a_change_at_the_device_is_corrected_at_once_every_time(world):
+    w = warm(world, 21.5)
+    answers(w, math.floor)
+    await commands(w, 24)
+    for changed in (22.0, 23.0, 19.0, 22.0):
+        w.states[TRV][1]["temperature"] = changed
+        assert await commands(w, 1) == [[21.5]], changed
+        assert w.sp() == 21
+
+
+async def test_the_same_change_at_an_exact_device_is_corrected_at_once_every_time(world):
+    w = warm(world)
+    await commands(w, 2)
+    for _ in range(3):
+        w.states[TRV][1]["temperature"] = 21.5
+        assert await commands(w, 2) == [[21.0], []]
+        await commands(w, 24)
 
 
 async def test_other_trvs_stay_deterministic(world):

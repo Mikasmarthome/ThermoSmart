@@ -18,9 +18,11 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from homeassistant.core import CoreState
+from homeassistant.util import dt as dt_util
 
 from custom_components.thermosmart.export import _learning_research_daily_export
 from custom_components.thermosmart.learning.clock import FakeClock
@@ -1012,3 +1014,94 @@ def test_damaged_stored_minutes_are_dropped_and_the_day_is_kept():
                       ({"contact": float("nan"), "temperature_drop": True}, {})):
         bucket = deserialize_research_daily_bucket({**raw, "window_pause_minutes": bad})
         assert bucket.window_hold_count == 2 and bucket.window_pause_minutes == kept
+
+
+# ── Daylight saving: delays and the slope use real time, not wall-clock time ─────────
+
+_CHANGES = pytest.mark.parametrize("change", [
+    datetime(2027, 3, 28, 1, 0, tzinfo=timezone.utc),
+    datetime(2026, 10, 25, 1, 0, tzinfo=timezone.utc),
+    datetime(2027, 1, 13, 1, 0, tzinfo=timezone.utc),
+], ids=["spring", "autumn", "ordinary_night"])
+
+
+@pytest.fixture
+def berlin():
+    with patch.object(dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Europe/Berlin")):
+        yield
+
+
+def _dst_zone(start):
+    """A closed contact with a listener, both delays 10 minutes."""
+    z = _Zone(CoreState.running, open_delay=10, close_delay=10)
+    z.clock.set_utc(start)
+    z.set(W1, "off", z.ago(days=1))
+    z.listener()
+    return z
+
+
+def _minutes_until(z, value):
+    for minute in range(0, 91):
+        if z.open() is value:
+            return minute
+        z.advance(minutes=1)
+    return None
+
+
+@_CHANGES
+def test_open_delay_is_not_changed_by_daylight_saving(berlin, change):
+    z = _dst_zone(change - timedelta(minutes=5))
+    z.event(W1, "off", "on")
+    assert _minutes_until(z, True) == 10
+
+
+@_CHANGES
+def test_close_delay_is_not_changed_by_daylight_saving(berlin, change):
+    z = _dst_zone(change - timedelta(minutes=35))
+    z.event(W1, "off", "on")
+    z.advance(minutes=30)
+    assert z.open() is True
+    z.event(W1, "on", "off")                             # 5 minutes before the change
+    assert _minutes_until(z, False) == 10
+
+
+@_CHANGES
+@pytest.mark.parametrize("minutes, confirmed", [(8, False), (30, True)], ids=["short", "long"])
+def test_short_airing_is_not_changed_by_daylight_saving(berlin, change, minutes, confirmed):
+    """Whether an opening was long enough for the close delay, with the change in between."""
+    z = _dst_zone(change - timedelta(minutes=5))
+    z.event(W1, "off", "on")
+    z.advance(minutes=minutes)
+    z.event(W1, "on", "off")
+    assert (W1 in z.c._window_close_at) is confirmed
+
+
+@_CHANGES
+def test_window_wake_up_is_not_changed_by_daylight_saving(berlin, change):
+    """The contact reports the same opening again after the change: only the rest is waited."""
+    delays = []
+    with patch("custom_components.thermosmart.coordinator.async_call_later",
+               side_effect=lambda hass, delay, cb: delays.append(delay) or (lambda: None)):
+        z = _dst_zone(change - timedelta(minutes=2))
+        z.event(W1, "off", "on")
+        z.advance(minutes=4)
+        z.event(W1, "unavailable", "on")
+    assert delays == [600.0, 360.0]
+
+
+@_CHANGES
+def test_room_temperature_slope_is_not_changed_by_daylight_saving(berlin, change):
+    """Every 5-minute cycle measures the slope, also the first one after the change."""
+    from tests import test_sensor_trust as sim
+
+    c = sim._coord(learning=False)
+    c._resolve_base_target = lambda mode, cfg: 20.0
+    readings, slopes = [21.0, 21.0, 20.8, 20.8, 20.8], []
+    c._read_room_temps = lambda sensors: (readings[len(slopes)],) * 2
+    c.hass.states.get = {sim.TRV: sim._trv_state(21.0, 20.0)}.get
+    for i in range(len(readings)):
+        c._clock.set_utc(change + timedelta(minutes=5 * i - 7))
+        sim._arun(c._compute_recommendation(
+            c.zone_cfg, sim.make_weather_data(outdoor_temp=5.0), sim.HEATING_MODE_COMFORT))
+        slopes.append(c._indoor_temp_slope)
+    assert slopes[1:] == [0.0, -0.04, 0.0, 0.0]

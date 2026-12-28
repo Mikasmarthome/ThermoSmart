@@ -462,6 +462,8 @@ class ThermoSmartCoordinator(
 
         Uses dt_util.as_local() for timezone conversion only — not as a time source.
         All fachliche local-time calls in coordinator and its mixins must use this.
+        For the schedule and the time of day only: durations are measured in UTC, because
+        subtracting two local times is an hour off when the clocks change in between.
         """
         return dt_util.as_local(self._clock.now_utc())
 
@@ -754,7 +756,7 @@ class ThermoSmartCoordinator(
                     self._window_seen.add(entity_id)  # entity creation is not a close
                 if old is None or new is None or old.state == new.state:
                     return
-                now = self._now_local()
+                now = self._clock.now_utc()
 
                 if entity_id in window_sensors:
                     self._window_seen.add(entity_id)
@@ -922,7 +924,7 @@ class ThermoSmartCoordinator(
         confirmed decision, or after the retention, the regular schedule applies (not away). A pending
         arrival or departure is dropped: it was not confirmed by a usable state.
         """
-        now = self._now_local()
+        now = self._clock.now_utc()
         if self._presence_pending_target is not None:
             self._cancel_presence_delay_timer()
             self._presence_pending_target = None
@@ -980,7 +982,7 @@ class ThermoSmartCoordinator(
         every restart. Until a real state is seen the raw value is returned
         unchanged and nothing is latched.
         """
-        now = self._now_local()
+        now = self._clock.now_utc()
 
         if self._presence_all_away_confirmed is None:
             if not states_known:
@@ -2425,7 +2427,7 @@ class ThermoSmartCoordinator(
         # _maybe_record_room_sensor_events().
         self._maybe_record_room_sensor_events(cfg, _primary_room_temp, current_temp)
 
-        now = self._now_local()
+        now = self._clock.now_utc()
         _src = "room" if _primary_room_temp is not None else "trv"
         if current_temp is not None and _src != self._indoor_temp_src:
             if self._indoor_temp_src is not None:

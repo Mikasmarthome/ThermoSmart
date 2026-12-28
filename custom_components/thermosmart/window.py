@@ -37,7 +37,7 @@ class WindowMixin:
     """Fenstererkennung mit konfigurierbaren Verzögerungen + Slope-Erkennung."""
 
     def _check_window_open(self, cfg: dict, current_temp: float | None = None) -> bool:
-        now = self._now_local()
+        now = self._clock.now_utc()
         open_delay = timedelta(minutes=cfg.get("window_open_delay", 5))
         close_delay = timedelta(minutes=cfg.get("window_close_delay", 2))
 

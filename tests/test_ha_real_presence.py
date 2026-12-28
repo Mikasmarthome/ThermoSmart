@@ -110,3 +110,11 @@ async def test_manual_override_and_vacation_are_not_changed_by_unknown_presence(
     await _cycle(hass, freezer, c, 5, person="unavailable")
     assert _target(c) == 21.0
     await _unload_all(hass, trv)
+
+
+@pytest.mark.parametrize("start", ["2027-03-28 00:30:00+00:00", "2026-10-25 00:30:00+00:00"],
+                         ids=["spring", "autumn"])
+async def test_the_absence_is_kept_equally_long_when_the_clocks_change(hass, freezer, start):
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    freezer.move_to(start)
+    await test_unavailable_person_after_absence_keeps_the_absence_then_the_schedule(hass, freezer)

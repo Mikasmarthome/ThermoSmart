@@ -7,7 +7,12 @@ applies.
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import pytest
+from homeassistant.util import dt as dt_util
 
 from custom_components.thermosmart.const import PRESENCE_UNKNOWN_RETENTION_SECONDS as RET
 
@@ -238,3 +243,24 @@ class TestSeveralPersons:
             assert coord._get_presence_state()["presence_reliability"] == "known"
         finally:
             p.stop()
+
+
+@pytest.mark.parametrize("change", [
+    datetime(2027, 3, 28, 1, 0, tzinfo=timezone.utc),
+    datetime(2026, 10, 25, 1, 0, tzinfo=timezone.utc),
+    datetime(2027, 1, 13, 1, 0, tzinfo=timezone.utc),
+], ids=["spring", "autumn", "ordinary_night"])
+@patch.object(dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Europe/Berlin"))
+def test_retention_is_not_changed_by_daylight_saving(change):
+    coord, clock, timers, p = _rig(states={_A: "not_home"})
+    try:
+        clock.set_utc(change - timedelta(minutes=30))
+        assert _away(coord) is True
+        _state(coord, a="unavailable")
+        seen = []
+        for _ in range(40):                                  # 5-minute cycles
+            seen.append(_away(coord))
+            _advance(clock, timedelta(minutes=5))
+        assert seen.index(False) * 5 * 60 == RET
+    finally:
+        p.stop()

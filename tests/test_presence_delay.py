@@ -8,6 +8,11 @@ pre-existing instant switch — no pending state is ever introduced.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import pytest
+from homeassistant.util import dt as dt_util
 
 from custom_components.thermosmart.const import (
     CONF_PRESENCE_PERSONS,
@@ -202,3 +207,24 @@ class TestPresenceDelayIntegration:
         set_hass_states(coord, {"person.mika": make_state("home")})
         assert coord._get_presence_state()["all_away"] is False
         assert coord._presence_pending_target is None
+
+
+# ── Daylight saving: the configured delay is real time, not wall-clock time ──────────
+
+@pytest.mark.parametrize("change", [
+    datetime(2027, 3, 28, 1, 0, tzinfo=timezone.utc),
+    datetime(2026, 10, 25, 1, 0, tzinfo=timezone.utc),
+    datetime(2027, 1, 13, 1, 0, tzinfo=timezone.utc),
+], ids=["spring", "autumn", "ordinary_night"])
+@pytest.mark.parametrize("leaving", [True, False], ids=["departure", "arrival"])
+@patch.object(dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Europe/Berlin"))
+def test_delay_is_not_changed_by_daylight_saving(change, leaving):
+    start = change - timedelta(minutes=5)
+    clock = FakeClock(start)
+    coord = _coord(arrival=20, departure=20, clock=clock)
+    coord._resolve_presence_all_away(not leaving)            # bootstrap
+    seen = []
+    for minute in range(0, 91):
+        clock.set_utc(start + timedelta(minutes=minute))
+        seen.append(coord._resolve_presence_all_away(leaving))
+    assert seen.index(leaving) == 20

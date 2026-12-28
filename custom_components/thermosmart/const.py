@@ -274,6 +274,9 @@ WINDOW_SLOPE_MIN_POINTS = 2     # Mindest-Messpunkte unter Schwellwert bevor Ala
 # One measurement spans at least this long: a cycle seconds after the last one adds nothing new, and
 # after a longer gap than the maximum the measuring starts anew.
 WINDOW_SLOPE_MIN_INTERVAL_MINUTES = 1.0
+# A cycle counts by the time since the last one: fully from the normal distance on, less if it came
+# earlier. So extra cycles neither speed up the smoothing nor add up to a detection.
+WINDOW_SLOPE_FULL_INTERVAL_MINUTES = DEFAULT_SCAN_INTERVAL / 60
 WINDOW_SLOPE_MAX_INTERVAL_MINUTES = 30.0
 WINDOW_SLOPE_CLOSE_TOLERANCE = 0.005  # °C/min: no clear fall any more, the detection ends
 WINDOW_SLOPE_MAX_MINUTES = 60   # Longest time one detection without a contact may last

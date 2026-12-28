@@ -7,6 +7,7 @@ Zwei Erkennungsstrategien:
      Logik: EMA-geglätteter Slope < –WINDOW_SLOPE_THRESHOLD für MIN_POINTS Messpunkte
      → Fenster offen; Slope nicht mehr klar fallend (> –WINDOW_SLOPE_CLOSE_TOLERANCE)
      oder WINDOW_SLOPE_MAX_MINUTES erreicht → Fenster geschlossen.
+     Every cycle counts by the time since the last one, so extra cycles change nothing.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from homeassistant.core import CoreState
 from .const import (
     WINDOW_SLOPE_CLOSE_TOLERANCE,
     WINDOW_SLOPE_EMA_ALPHA,
+    WINDOW_SLOPE_FULL_INTERVAL_MINUTES,
     WINDOW_SLOPE_MAX_INTERVAL_MINUTES,
     WINDOW_SLOPE_MAX_MINUTES,
     WINDOW_SLOPE_MIN_INTERVAL_MINUTES,
@@ -31,6 +33,23 @@ from .learning.storage.capture_registry import EPISODE_RETENTION_DEFAULT
 from .learning.storage.retention import confirmed_time
 
 _LOGGER = logging.getLogger(__name__)
+
+# The normal cycle can come a moment early: two of them still make two measurements.
+_POINTS_TOLERANCE = 0.1
+
+
+def _cycle_share(minutes: float | None) -> float:
+    """How much a cycle counts, ``minutes`` after the last one; unknown counts fully."""
+    if minutes is None:
+        return 1.0
+    return min(1.0, max(0.0, minutes / WINDOW_SLOPE_FULL_INTERVAL_MINUTES))
+
+
+def window_step_weight(alpha: float, minutes: float | None) -> float:
+    """Weight of a new value in a smoothing that uses ``alpha`` at the normal cycle distance.
+
+    Several short steps smooth exactly as much as one step over the same time."""
+    return 1.0 - (1.0 - alpha) ** _cycle_share(minutes)
 
 
 class WindowMixin:
@@ -170,19 +189,19 @@ class WindowMixin:
         if current_temp is None:
             return getattr(self, "_slope_window_active", False)
 
-        slope_now = self._measure_window_slope(current_temp)
-        if slope_now is None:
+        measured = self._measure_window_slope(current_temp)
+        if measured is None:
             return self._slope_window_active
+        slope_now, minutes = measured
+        share = _cycle_share(minutes)
 
         # EMA der Slope aktualisieren
         if self._slope_win_ema is None:
             self._slope_win_ema = slope_now
         else:
+            alpha = window_step_weight(WINDOW_SLOPE_EMA_ALPHA, minutes)
             self._slope_win_ema = round(
-                WINDOW_SLOPE_EMA_ALPHA * slope_now
-                + (1.0 - WINDOW_SLOPE_EMA_ALPHA) * self._slope_win_ema,
-                5,
-            )
+                alpha * slope_now + (1.0 - alpha) * self._slope_win_ema, 5)
 
         ema = self._slope_win_ema
 
@@ -195,12 +214,13 @@ class WindowMixin:
 
         # Zähler erhöhen wenn Slope unterhalb Schwellwert
         if ema < -WINDOW_SLOPE_THRESHOLD:
-            self._slope_win_consec += 1
+            self._slope_win_consec += share
         else:
-            self._slope_win_consec = max(0, self._slope_win_consec - 1)
+            self._slope_win_consec = max(0.0, self._slope_win_consec - share)
 
         # Fenster öffnen: genug konsekutive Detektionen
-        if self._slope_win_consec >= WINDOW_SLOPE_MIN_POINTS and not self._slope_window_active:
+        if (self._slope_win_consec >= WINDOW_SLOPE_MIN_POINTS - _POINTS_TOLERANCE
+                and not self._slope_window_active):
             _LOGGER.info(
                 "ThermoSmart '%s': window slope detection triggered "
                 "(EMA slope=%.4f°C/min = %.1f°C/h, threshold=%.3f°C/min)",
@@ -223,19 +243,20 @@ class WindowMixin:
             )
             self._slope_window_active = False
             self._slope_window_since = None
-            self._slope_win_consec = 0
+            self._slope_win_consec = 0.0
 
         return self._slope_window_active
 
-    def _measure_window_slope(self, current_temp: float) -> float | None:
-        """Slope (°C/min) since the last measurement, or None if this cycle is none.
+    def _measure_window_slope(self, current_temp: float) -> tuple[float, float | None] | None:
+        """Slope (°C/min) since the last measurement and the minutes it spans (None for the first
+        one), or None if this cycle is no measurement.
 
         Entity changes trigger extra cycles seconds after the last one. They are skipped and the
         reference stays, so one fall is neither counted twice nor lost between two cycles."""
         now = self._now_local().astimezone(timezone.utc)
         if self._slope_win_ref is None:
             self._slope_win_ref = (now, current_temp)
-            return 0.0
+            return 0.0, None
         since, temp = self._slope_win_ref
         minutes = (now - since).total_seconds() / 60
         if 0.0 <= minutes < WINDOW_SLOPE_MIN_INTERVAL_MINUTES:
@@ -243,7 +264,7 @@ class WindowMixin:
         self._slope_win_ref = (now, current_temp)
         if not 0.0 <= minutes <= WINDOW_SLOPE_MAX_INTERVAL_MINUTES:
             return None                        # long gap, or the clock was set back
-        return round((current_temp - temp) / minutes, 4)
+        return round((current_temp - temp) / minutes, 4), minutes
 
     def _expire_slope_window(self) -> None:
         """End a detection without a contact after WINDOW_SLOPE_MAX_MINUTES.
@@ -263,7 +284,7 @@ class WindowMixin:
         )
         self._slope_window_active = False
         self._slope_window_since = None
-        self._slope_win_consec = 0
+        self._slope_win_consec = 0.0
         self._slope_window_blocked = True
 
 

@@ -16,6 +16,7 @@ Pure-Python harness (MagicMock hass, FakeClock); runs on the Windows host and in
 from __future__ import annotations
 
 import json
+import random
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -612,6 +613,52 @@ def test_a_real_fall_is_detected_with_and_without_extra_cycles(rate, extra):
 def test_normal_cooling_is_no_window(rate, extra):
     times = _with_extra(range(-1200, 3 * 3600, 300), extra)
     assert _window_run([(t, round(21.0 - rate * max(0, t) / 60, 1)) for t in times]) is None
+
+
+def _cycle_times(short, end, seed=0):
+    """Cycle times (s): 5 minutes apart, but an extra cycle comes after 1-3 minutes for the given
+    share of them; "burst": now and then ten cycles in a row, about a minute apart."""
+    rng, t, burst, times = random.Random(seed), -3600.0, 0, []
+    while t < end:
+        times.append(round(t))
+        if short == "burst" and not burst and rng.random() < 0.1:
+            burst = 10
+        if burst:
+            burst -= 1
+            t += rng.uniform(60, 75)
+        elif short != "burst" and rng.random() < short:
+            t += rng.uniform(60, 180)
+        else:
+            t += 300
+    return times
+
+
+def _falling(times, rate, resolution=0.1):
+    """Sensor readings of a room that falls by ``rate`` °C/min from second 0 on."""
+    return [(t, round(round((21.0 - rate * max(0, t) / 60) / resolution) * resolution, 1))
+            for t in times]
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("short", [0.1, 0.3, 0.6, "burst"])
+@pytest.mark.parametrize(("per_hour", "resolution"), [(1.2, 0.1), (1.5, 0.1), (1.8, 0.1), (1.2, 1.0)])
+def test_cooling_is_no_window_however_far_apart_the_cycles_are(per_hour, resolution, short, seed):
+    times = _cycle_times(short, 6 * 3600, seed)
+    assert _window_run(_falling(times, per_hour / 60, resolution)) is None
+
+
+@pytest.mark.parametrize(("rate", "minutes"), [(0.1, 30), (0.15, 25), (0.2, 20), (0.3, 15)])
+def test_a_real_fall_is_detected_as_fast_as_before_at_normal_cycles(rate, minutes):
+    times = range(-3600, 3600, 300)
+    assert _window_run(_falling(times, rate)) == minutes * 60
+
+
+@pytest.mark.parametrize("short", [0.1, 0.3, 0.6, "burst"])
+@pytest.mark.parametrize(("rate", "minutes"), [(0.1, 45), (0.15, 32), (0.2, 27)])
+def test_a_real_fall_is_detected_in_time_however_far_apart_the_cycles_are(rate, minutes, short):
+    for seed in range(3):
+        detected = _window_run(_falling(_cycle_times(short, 3600, seed), rate))
+        assert detected is not None and detected <= minutes * 60
 
 
 def test_a_gap_and_a_clock_set_back_count_as_no_measurement():

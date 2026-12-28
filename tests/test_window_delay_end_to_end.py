@@ -160,18 +160,20 @@ class TestWithoutContactSensor:
     window detection and, by design, has no open delay. This characterises
     that behaviour end to end so it is not mistaken for a delay bug."""
 
-    async def test_fast_cooling_eventually_triggers_window_temp_without_open_delay(self):
+    @pytest.mark.parametrize("step", [1, 2, 3, 5])
+    async def test_fast_cooling_eventually_triggers_window_temp_without_open_delay(self, step):
+        """The same fall takes about as long to be detected, however far apart the cycles are."""
         rig = _Rig(open_delay=5, contact=False)
         await rig.refresh()
         rig.calls.clear()
         first_trigger = None
-        for i in range(1, 11):
-            rig.temp -= 0.15                 # 0.15 C per minute, e.g. window opened
-            rig.wait(minutes=1)
+        for minute in range(step, 41, step):
+            rig.temp -= 0.15 * step          # 0.15 C per minute, e.g. window opened
+            rig.wait(minutes=step)
             data = await rig.refresh()
             if data["zone"]["window_open"] and first_trigger is None:
-                first_trigger = i
-        assert first_trigger is not None
+                first_trigger = minute
+        assert first_trigger is not None and 20 <= first_trigger <= 30
         assert rig.calls and rig.calls[-1] == 5.0
 
 

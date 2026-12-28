@@ -314,3 +314,44 @@ async def test_steady_change_only_sensor_is_trusted_for_24h(hass, freezer, comfo
     assert c._room_sensors_fresh(c.zone_cfg) is True, "external supply is not withdrawn"
     assert created == [], "a steady room is not a silent sensor"
     await _unload_all(hass, trv)
+
+
+@pytest.mark.parametrize("own_reading", [False, True], ids=["room_sensor", "own_whole_degrees"])
+@pytest.mark.parametrize("every", [1, 2, 3, 4, 5, 7])
+async def test_a_thermostat_that_rounds_down_does_not_look_like_an_open_window(
+        hass, freezer, own_reading, every):
+    """The device keeps 21 of a commanded 21.5, so each of its reports starts an extra cycle. The
+    warm room cools by 1.8 °C/h, far from an open window. Only Home Assistant's timer and the reports
+    (every ``every`` half minutes) start the cycles here."""
+    trv, entry, c = await _zone(hass)
+    if own_reading:
+        hass.config_entries.async_update_entry(entry, data={**entry.data, "temp_sensors": []})
+        await hass.async_block_till_done()
+        c = coordinator_of(hass, entry)
+    c.set_override(21.5)
+
+    async def rounds_down(**kwargs):
+        trv.calls.append(kwargs["temperature"])
+        trv._attr_target_temperature = float(int(kwargs["temperature"]))
+        trv.async_write_ha_state()
+
+    trv.async_set_temperature = rounds_down
+    started, seen = [], []
+    note = c.note_cycle_trigger
+    c.note_cycle_trigger = lambda trigger: started.append(trigger) or note(trigger)
+    for half_minute in range(2 * 110):
+        freezer.tick(timedelta(seconds=30))
+        room = 25.9 - 0.015 * half_minute
+        if not own_reading:
+            set_sensor(hass, "temp_a", round(room, 1))
+        if half_minute % every == 0:
+            trv._attr_current_temperature = float(int(room)) if own_reading else round(room + 1, 1)
+            trv._attr_extra_state_attributes = {"report": half_minute}
+            trv.async_write_ha_state()
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        seen.append(c._slope_window_active)
+    assert trv._attr_target_temperature == 21.0 and 21.5 in trv.calls
+    assert started.count("thermostat") >= 2, "precondition: the reports start cycles"
+    assert not any(seen) and 5.0 not in trv.calls
+    await _unload_all(hass, trv)

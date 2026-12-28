@@ -89,7 +89,7 @@ from .learning.research_daily_schemas import (
 )
 from . import schedule
 from .weather_engine import WeatherEngine
-from .window import WindowMixin, WindowPauseLog
+from .window import WindowMixin, WindowPauseLog, window_step_weight
 from .season import SeasonMixin
 from .trv_control import TRVControlMixin, _DispatchStats
 from .maintenance import MaintenanceMixin
@@ -355,6 +355,9 @@ class ThermoSmartCoordinator(
 
         # Sensor-Filterung
         self._sensor_ema: dict[str, float] = {}
+        # The same filter for the window detection by temperature, advanced by time, not per cycle.
+        self._sensor_window_ema: dict[str, float] = {}
+        self._room_window_temp: float | None = None
         self._sensor_noise_count: dict[str, int] = {}
         # Per-sensor recovery state (isolated per sensor id):
         #   _sensor_candidate    — rejected-but-consistent readings gathered as evidence.
@@ -393,7 +396,7 @@ class ThermoSmartCoordinator(
         # Slope-basierte Fenstererkennung (genutzt von WindowMixin._check_window_slope)
         self._slope_win_ema: float | None = None
         self._slope_win_ref: tuple[datetime, float] | None = None   # last measurement (UTC, °C)
-        self._slope_win_consec: int = 0
+        self._slope_win_consec: float = 0.0          # measurements below the threshold, by weight
         self._slope_window_active: bool = False
         self._slope_window_since: datetime | None = None
         self._slope_window_blocked: bool = False
@@ -2505,7 +2508,8 @@ class ThermoSmartCoordinator(
         if self.maintenance_affects_room():
             # The reading cools down after the heat of the run: no slope, no open window.
             self._slope_win_ref = None
-        window_open = self._check_window_open(cfg, current_temp=current_temp)
+        window_open = self._check_window_open(
+            cfg, current_temp=current_temp if _primary_room_temp is None else self._room_window_temp)
 
         comfort_temp = cfg.get("comfort_temp", 21.0)
         night_temp_cfg = cfg.get("night_temp", TEMP_NIGHT)
@@ -3004,12 +3008,18 @@ class ThermoSmartCoordinator(
         self._sensor_noise_count[sensor_id] = 0
         self._sensor_candidate.pop(sensor_id, None)
         self._sensor_ema[sensor_id] = NOISE_FILTER_EMA_ALPHA * raw + (1 - NOISE_FILTER_EMA_ALPHA) * ema
+        if is_temperature:
+            minutes = (now - last_seen).total_seconds() / 60 if last_seen is not None else None
+            alpha = window_step_weight(NOISE_FILTER_EMA_ALPHA, minutes)
+            self._sensor_window_ema[sensor_id] = (
+                alpha * raw + (1 - alpha) * self._sensor_window_ema.get(sensor_id, ema))
         fast_out = self._guard_fast_transient(sensor_id, raw) if is_temperature else raw
         return round(self._sensor_ema[sensor_id], 1), round(fast_out, 1)
 
     def _seed_sensor(self, sensor_id: str, raw: float, is_temperature: bool) -> None:
         """(Re-)initialise one sensor's filter baseline; other sensors are untouched."""
         self._sensor_ema[sensor_id] = raw
+        self._sensor_window_ema[sensor_id] = raw
         self._sensor_noise_count[sensor_id] = 0
         self._sensor_candidate.pop(sensor_id, None)
         if is_temperature:
@@ -3112,6 +3122,7 @@ class ThermoSmartCoordinator(
         temperature reader per cycle.
         """
         ema_vals: list[float] = []
+        window_vals: list[float] = []
         fast_vals: list[float] = []
         sources: set[str] = set()
         seen: set[str] = set()
@@ -3139,6 +3150,7 @@ class ThermoSmartCoordinator(
                 sid, raw, is_temperature=True, state=state, peer_ref=peer_ref)
             if ema is not None:
                 ema_vals.append(ema)
+                window_vals.append(round(self._sensor_window_ema.get(sid, ema), 1))
                 sources.add(sid)
             if fast is not None:
                 fast_vals.append(fast)
@@ -3149,6 +3161,8 @@ class ThermoSmartCoordinator(
         if sources:
             self._room_sources = frozenset(sources)
         ema_avg = round(sum(ema_vals) / len(ema_vals), 1) if ema_vals else None
+        self._room_window_temp = (
+            round(sum(window_vals) / len(window_vals), 1) if window_vals else None)
         fast_avg = round(sum(fast_vals) / len(fast_vals), 1) if fast_vals else None
         configured = any(sensor_ids)
         if ema_avg is not None:

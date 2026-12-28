@@ -71,6 +71,15 @@ const d = make({ hvac_action: 'heating', learning_confidence: 62, preheat_time: 
 ok('existing attributes read', d.confidence === 62 && d.preheat === 14 && d.outdoorTemp === 4.5 && d.trvSetpoint === 23.5 && d.preset === 'comfort' && d.summerMode === false);
 ok('window open label wins over state', (() => { const c = make({ hvac_action: 'heating', window_open: true }, { lang: 'en' }); return c._statusLabel(c._getData()) === I18N.en.window_open; })());
 ok('heating failure label wins', (() => { const c = make({ hvac_action: 'heating', heating_failure: true }, { lang: 'en' }); return c._statusLabel(c._getData()) === I18N.en.heating_failure; })());
+// learning progress: the same label at every percentage, in every language
+for (const lang of Object.keys(I18N)) {
+  const wrong = [0, 49, 50, 62, 79, 80, 100].filter(p => {
+    const h = html({ hvac_action: 'idle', learning_confidence: `${p}.0%` }, { lang });
+    return !h.includes(`<span class="conf-lbl">${I18N[lang].learning_status}</span>`) || !h.includes(`<span class="conf-pct">${p}%</span>`);
+  });
+  ok(`learning label is fixed at every percentage (${lang})`, !!I18N[lang].learning_status && wrong.length === 0, wrong.join(','));
+}
+ok('former learning level texts are gone', Object.values(I18N).every(l => !('confident' in l) && !('learning' in l) && !('collecting' in l)));
 // 5. learning / active switches
 const sw = (l, a) => ({ 'switch.thermosmart_wohnzimmer_learning': { state: l, attributes: {} }, 'switch.thermosmart_wohnzimmer_active_control': { state: a, attributes: {} } });
 let c = make({ hvac_action: 'idle' }, { states: sw('on', 'off') }); let dd = c._getData();

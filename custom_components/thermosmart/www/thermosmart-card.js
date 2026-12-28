@@ -1,9 +1,9 @@
 /**
- * ThermoSmart Lovelace Card v1.2.0
+ * ThermoSmart Lovelace Card v1.2.1
  * https://github.com/Mikasmarthome/ThermoSmart
  */
 
-const CARD_VERSION = '1.2.0'; //Note: also update CARD_ASSET_VERSION in custom_components/thermosmart/const.py whenever the bundled card changes
+const CARD_VERSION = '1.2.1'; //Note: also update CARD_ASSET_VERSION in custom_components/thermosmart/const.py whenever the bundled card changes
 
 // ── i18n ─────────────────────────────────────────────────────────────────────
 
@@ -12,7 +12,7 @@ const I18N = {
     heating: 'Heizt', idle: 'Hält Temp', off: 'Aus',
     demand: 'Wärmebedarf', unknown: 'Unbekannt',
     obs: 'Beobachtung',
-    confident: 'Zuverlässig', learning: 'Lernend', collecting: 'Lernstatus',
+    learning_status: 'Lernstatus',
     battery_low: 'Batterie schwach',
     not_found: 'Entity nicht gefunden',
     no_entity: 'Keine ThermoSmart-Zone gefunden',
@@ -54,7 +54,7 @@ const I18N = {
     heating: 'Heating', idle: 'Idle', off: 'Off',
     demand: 'Heat demand', unknown: 'Unknown',
     obs: 'Observation',
-    confident: 'Reliable', learning: 'Learning', collecting: 'Learning status',
+    learning_status: 'Learning status',
     battery_low: 'Low battery',
     not_found: 'Entity not found',
     no_entity: 'No ThermoSmart zone found',
@@ -96,7 +96,7 @@ const I18N = {
     heating: 'Chauffe', idle: 'Temp atteinte', off: 'Éteint',
     demand: 'Demande de chaleur', unknown: 'Inconnu',
     obs: 'Observation',
-    confident: 'Fiable', learning: 'Apprentissage', collecting: 'Statut d\'apprentissage',
+    learning_status: 'Statut d\'apprentissage',
     battery_low: 'Batterie faible',
     not_found: 'Entité introuvable',
     no_entity: 'Aucune zone ThermoSmart trouvée',
@@ -138,7 +138,7 @@ const I18N = {
     heating: 'Verwarmt', idle: 'Temp bereikt', off: 'Uit',
     demand: 'Warmtevraag', unknown: 'Onbekend',
     obs: 'Observatie',
-    confident: 'Betrouwbaar', learning: 'Lerend', collecting: 'Leerstatus',
+    learning_status: 'Leerstatus',
     battery_low: 'Batterij bijna leeg',
     not_found: 'Entiteit niet gevonden',
     no_entity: 'Geen ThermoSmart-zone gevonden',
@@ -180,7 +180,7 @@ const I18N = {
     heating: 'Riscaldamento', idle: 'Temp raggiunta', off: 'Spento',
     demand: 'Richiesta calore', unknown: 'Sconosciuto',
     obs: 'Osservazione',
-    confident: 'Affidabile', learning: 'Apprendimento', collecting: 'Stato di apprendimento',
+    learning_status: 'Stato di apprendimento',
     battery_low: 'Batteria scarica',
     not_found: 'Entità non trovata',
     no_entity: 'Nessuna zona ThermoSmart trovata',
@@ -222,7 +222,7 @@ const I18N = {
     heating: 'Grzeje', idle: 'Temp osiągnięta', off: 'Wyłączony',
     demand: 'Zapotrzebowanie', unknown: 'Nieznany',
     obs: 'Obserwacja',
-    confident: 'Niezawodny', learning: 'Uczenie się', collecting: 'Status uczenia',
+    learning_status: 'Status uczenia',
     battery_low: 'Niski poziom baterii',
     not_found: 'Encja nie znaleziona',
     no_entity: 'Nie znaleziono strefy ThermoSmart',
@@ -264,7 +264,7 @@ const I18N = {
     heating: 'Värmer', idle: 'Temp nådd', off: 'Av',
     demand: 'Värmebehov', unknown: 'Okänd',
     obs: 'Observation',
-    confident: 'Tillförlitlig', learning: 'Lärande', collecting: 'Inlärningsstatus',
+    learning_status: 'Inlärningsstatus',
     battery_low: 'Lågt batteri',
     not_found: 'Entitet hittades inte',
     no_entity: 'Ingen ThermoSmart-zon hittades',
@@ -306,7 +306,7 @@ const I18N = {
     heating: 'Calentando', idle: 'Temp. alcanzada', off: 'Apagado',
     demand: 'Demanda de calor', unknown: 'Desconocido',
     obs: 'Observación',
-    confident: 'Fiable', learning: 'Aprendiendo', collecting: 'Estado de aprendizaje',
+    learning_status: 'Estado de aprendizaje',
     battery_low: 'Batería baja',
     not_found: 'Entidad no encontrada',
     no_entity: 'No se encontró ninguna zona ThermoSmart',
@@ -348,7 +348,7 @@ const I18N = {
     heating: 'Aquecendo', idle: 'Temp. atingida', off: 'Desligado',
     demand: 'Pedido de calor', unknown: 'Desconhecido',
     obs: 'Observação',
-    confident: 'Confiável', learning: 'Aprendendo', collecting: 'Estado de aprendizagem',
+    learning_status: 'Estado de aprendizagem',
     battery_low: 'Bateria fraca',
     not_found: 'Entidade não encontrada',
     no_entity: 'Nenhuma zona ThermoSmart encontrada',
@@ -390,7 +390,7 @@ const I18N = {
     heating: 'Topí', idle: 'Teplota dosažena', off: 'Vypnuto',
     demand: 'Požadavek tepla', unknown: 'Neznámý',
     obs: 'Sledování',
-    confident: 'Spolehlivý', learning: 'Učení', collecting: 'Stav učení',
+    learning_status: 'Stav učení',
     battery_low: 'Slabá baterie',
     not_found: 'Entita nenalezena',
     no_entity: 'Nebyla nalezena žádná zóna ThermoSmart',
@@ -432,7 +432,7 @@ const I18N = {
     heating: 'Varmer', idle: 'Temp. nået', off: 'Fra',
     demand: 'Varmebehov', unknown: 'Ukendt',
     obs: 'Observation',
-    confident: 'Pålidelig', learning: 'Lærer', collecting: 'Læringsstatus',
+    learning_status: 'Læringsstatus',
     battery_low: 'Lavt batteri',
     not_found: 'Enhed ikke fundet',
     no_entity: 'Ingen ThermoSmart-zone fundet',
@@ -474,7 +474,7 @@ const I18N = {
     heating: 'Lämmittää', idle: 'Lämpötila saavutettu', off: 'Pois päältä',
     demand: 'Lämmöntarve', unknown: 'Tuntematon',
     obs: 'Tarkkailu',
-    confident: 'Luotettava', learning: 'Oppii', collecting: 'Oppimisstatus',
+    learning_status: 'Oppimisstatus',
     battery_low: 'Akku heikko',
     not_found: 'Entiteettiä ei löydy',
     no_entity: 'ThermoSmart-vyöhykettä ei löydy',
@@ -516,7 +516,7 @@ const I18N = {
     heating: 'Varmer', idle: 'Temp. nådd', off: 'Av',
     demand: 'Varmebehov', unknown: 'Ukjent',
     obs: 'Observasjon',
-    confident: 'Pålitelig', learning: 'Lærer', collecting: 'Læringsstatus',
+    learning_status: 'Læringsstatus',
     battery_low: 'Lavt batteri',
     not_found: 'Enhet ikke funnet',
     no_entity: 'Ingen ThermoSmart-sone funnet',
@@ -558,7 +558,7 @@ const I18N = {
     heating: 'Отоплява', idle: 'Темп. достигната', off: 'Изключено',
     demand: 'Нужда от топлина', unknown: 'Неизвестно',
     obs: 'Наблюдение',
-    confident: 'Надежден', learning: 'Учи', collecting: 'Статус на обучение',
+    learning_status: 'Статус на обучение',
     battery_low: 'Слаба батерия',
     not_found: 'Обектът не е намерен',
     no_entity: 'Не е намерена ThermoSmart зона',
@@ -600,7 +600,7 @@ const I18N = {
     heating: 'Escalfant', idle: 'Temp. assolida', off: 'Apagat',
     demand: 'Demanda de calor', unknown: 'Desconegut',
     obs: 'Observació',
-    confident: 'Fiable', learning: 'Aprenent', collecting: 'Estat d\'aprenentatge',
+    learning_status: 'Estat d\'aprenentatge',
     battery_low: 'Bateria baixa',
     not_found: 'Entitat no trobada',
     no_entity: 'No s\'ha trobat cap zona ThermoSmart',
@@ -642,7 +642,7 @@ const I18N = {
     heating: 'Θερμαίνει', idle: 'Θερμ. επιτεύχθηκε', off: 'Απενεργ.',
     demand: 'Ζήτηση θέρμανσης', unknown: 'Άγνωστο',
     obs: 'Παρακολούθηση',
-    confident: 'Αξιόπιστο', learning: 'Μάθηση', collecting: 'Κατάσταση μάθησης',
+    learning_status: 'Κατάσταση μάθησης',
     battery_low: 'Χαμηλή μπαταρία',
     not_found: 'Η οντότητα δεν βρέθηκε',
     no_entity: 'Δεν βρέθηκε ζώνη ThermoSmart',
@@ -684,7 +684,7 @@ const I18N = {
     heating: 'Fűt', idle: 'Hőm. elérve', off: 'Kikapcsolt',
     demand: 'Hőigény', unknown: 'Ismeretlen',
     obs: 'Megfigyelés',
-    confident: 'Megbízható', learning: 'Tanulás', collecting: 'Tanulási állapot',
+    learning_status: 'Tanulási állapot',
     battery_low: 'Gyenge akkumulátor',
     not_found: 'Az entitás nem található',
     no_entity: 'Nem található ThermoSmart zóna',
@@ -726,7 +726,7 @@ const I18N = {
     heating: 'Încălzește', idle: 'Temp. atinsă', off: 'Oprit',
     demand: 'Cerere de căldură', unknown: 'Necunoscut',
     obs: 'Observare',
-    confident: 'Fiabil', learning: 'Învățare', collecting: 'Status de învățare',
+    learning_status: 'Status de învățare',
     battery_low: 'Baterie slabă',
     not_found: 'Entitatea nu a fost găsită',
     no_entity: 'Nu s-a găsit nicio zonă ThermoSmart',
@@ -768,7 +768,7 @@ const I18N = {
     heating: 'Нагрев', idle: 'Темп. достигнута', off: 'Выключено',
     demand: 'Запрос тепла', unknown: 'Неизвестно',
     obs: 'Наблюдение',
-    confident: 'Надёжный', learning: 'Обучение', collecting: 'Статус обучения',
+    learning_status: 'Статус обучения',
     battery_low: 'Слабая батарея',
     not_found: 'Объект не найден',
     no_entity: 'Зона ThermoSmart не найдена',
@@ -810,7 +810,7 @@ const I18N = {
     heating: 'Kúri', idle: 'Teplota dosiahnutá', off: 'Vypnuté',
     demand: 'Požiadavka tepla', unknown: 'Neznámy',
     obs: 'Pozorovanie',
-    confident: 'Spoľahlivý', learning: 'Učenie', collecting: 'Stav učenia',
+    learning_status: 'Stav učenia',
     battery_low: 'Slabá batéria',
     not_found: 'Entita nenájdená',
     no_entity: 'Nebola nájdená žiadna zóna ThermoSmart',
@@ -852,7 +852,7 @@ const I18N = {
     heating: 'Ogrevanje', idle: 'Temp. dosežena', off: 'Izklopljeno',
     demand: 'Potreba po toploti', unknown: 'Neznano',
     obs: 'Opazovanje',
-    confident: 'Zanesljiv', learning: 'Učenje', collecting: 'Status učenja',
+    learning_status: 'Status učenja',
     battery_low: 'Slaba baterija',
     not_found: 'Entiteta ni najdena',
     no_entity: 'Nobena cona ThermoSmart ni bila najdena',
@@ -894,7 +894,7 @@ const I18N = {
     heating: 'Isıtıyor', idle: 'Sıcaklık sağlandı', off: 'Kapalı',
     demand: 'Isı talebi', unknown: 'Bilinmiyor',
     obs: 'Gözlem',
-    confident: 'Güvenilir', learning: 'Öğreniyor', collecting: 'Öğrenme durumu',
+    learning_status: 'Öğrenme durumu',
     battery_low: 'Düşük pil',
     not_found: 'Varlık bulunamadı',
     no_entity: 'ThermoSmart bölgesi bulunamadı',
@@ -936,7 +936,7 @@ const I18N = {
     heating: 'Нагріває', idle: 'Темп. досягнута', off: 'Вимкнено',
     demand: 'Запит тепла', unknown: 'Невідомо',
     obs: 'Спостереження',
-    confident: 'Надійний', learning: 'Навчання', collecting: 'Статус навчання',
+    learning_status: 'Статус навчання',
     battery_low: 'Слабка батарея',
     not_found: 'Об\'єкт не знайдено',
     no_entity: 'Зону ThermoSmart не знайдено',
@@ -978,7 +978,7 @@ const I18N = {
     heating: '加热中', idle: '已达温度', off: '关闭',
     demand: '供暖需求', unknown: '未知',
     obs: '观测',
-    confident: '可靠', learning: '学习中', collecting: '学习状态',
+    learning_status: '学习状态',
     battery_low: '电池电量低',
     not_found: '未找到实体',
     no_entity: '未找到 ThermoSmart 区域',
@@ -1589,15 +1589,10 @@ class ThermosmartCard extends HTMLElement {
 
   _buildConf(d) {
     const pct = Math.min(100, Math.max(0, d.confidence)).toFixed(0);
-    const lbl = d.confidence >= 80
-      ? tr(this._hass, 'confident')
-      : d.confidence >= 50
-      ? tr(this._hass, 'learning')
-      : tr(this._hass, 'collecting');
     const bar = d.stateKey === 'off' ? '#4fc3f7' : d.col.main;
     return `<div class="conf-row">
       <ha-icon icon="mdi:brain" style="--mdc-icon-size:13px;opacity:.5"></ha-icon>
-      <span class="conf-lbl">${lbl}</span>
+      <span class="conf-lbl">${tr(this._hass, 'learning_status')}</span>
       <div class="conf-bg"><div class="conf-fill" style="width:${pct}%;background:${bar}"></div></div>
       <span class="conf-pct">${pct}%</span>
     </div>`;

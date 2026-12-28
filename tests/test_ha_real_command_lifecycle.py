@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 import re
 
@@ -11,19 +12,22 @@ from homeassistant.components.climate import HVACMode
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import State
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     mock_restore_cache,
 )
 
 from custom_components.thermosmart import device_commands
+from custom_components.thermosmart.activity import DECISION_LOG_ENTRIES, DecisionLog
 from custom_components.thermosmart.const import (
     DOMAIN,
     DOMAIN_GLOBAL_SUMMER,
     DOMAIN_GLOBAL_VACATION,
     TEMP_FROST_PROTECTION,
 )
+from custom_components.thermosmart.coordinator import async_apply_to_all_zones
+from custom_components.thermosmart.learning.runtime.ha_integration import LearningShadowController
 from tests.helpers_real_ha import (
     add_trvs,
     advance,
@@ -1305,3 +1309,207 @@ async def test_an_unchanged_report_updates_nothing(hass):
     assert updates == [1]
     remove()
     await _unload_all(hass, trv)
+
+
+# ── diagnostics: PID of the devices, decisions, what started a cycle ─────
+
+async def _diagnostics(hass, entry):
+    from custom_components.thermosmart.diagnostics import async_get_config_entry_diagnostics
+    return await async_get_config_entry_diagnostics(hass, entry)
+
+
+def _on_device(hass, owner, trv, *switches):
+    """Put a thermostat and switches (object id, original name) on one device."""
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=owner.entry_id, identifiers={("test", trv)}, name="Thermostat of Anna")
+    registry = er.async_get(hass)
+    registry.async_get_or_create("climate", "test", trv, suggested_object_id=trv, device_id=device.id)
+    return [registry.async_get_or_create(
+        "switch", "test", object_id, suggested_object_id=object_id, original_name=name,
+        device_id=device.id).entity_id for object_id, name in switches]
+
+
+async def test_the_pid_of_each_device_is_read_and_never_switched(hass):
+    owner = MockConfigEntry(domain="test")
+    owner.add_to_hass(hass)
+    names = ("pid_on", "pid_off", "pid_renamed", "pid_gone", "no_pid", "no_device")
+    (on,) = _on_device(hass, owner, "pid_on", ("anna_smart_temperature_control", None))
+    (off,) = _on_device(hass, owner, "pid_off", ("anna_pid", None))
+    (renamed,) = _on_device(hass, owner, "pid_renamed", ("my_switch", "Smart temperature control"))
+    (gone,) = _on_device(hass, owner, "pid_gone", ("gone_smart_temperature_control", None))
+    others = _on_device(hass, owner, "no_pid", ("anna_child_lock", None), ("anna_rapid", "Rapid heating"))
+    for switch, state in ((on, "on"), (off, "off"), (renamed, "on"), (gone, "unavailable"),
+                          *((o, "on") for o in others)):
+        hass.states.async_set(switch, state)
+    switched = []
+    for service in ("turn_on", "turn_off", "toggle"):
+        hass.services.async_register("homeassistant", service, switched.append)
+    hass.bus.async_listen("call_service", lambda e: switched.append(e)
+                          if str(e.data["service_data"].get("entity_id", "")).endswith(
+                              tuple(s.split(".")[1] for s in (on, off, renamed, gone))) else None)
+    entry = zone_entry(hass, "a", trvs=list(names))
+    await setup_entry(hass, entry)
+    await _activate(hass, entry)
+
+    result = await _diagnostics(hass, entry)
+    assert result["device_pid"] == {"trv_1": "on", "trv_2": "off", "trv_3": "on", "trv_4": "unknown",
+                                    "trv_5": "unknown", "trv_6": "unknown"}
+    hass.states.async_set(on, "off")                        # read when the export is made
+    assert (await _diagnostics(hass, entry))["device_pid"]["trv_1"] == "off"
+    assert switched == []
+    new = json.dumps([result["device_pid"], result["recent_decisions"]]).lower()
+    assert not [w for w in ("anna", "climate.", "switch.", "sensor.", "pid_on", "zone_a") if w in new]
+    await _unload_all(hass)
+
+
+async def test_the_last_decisions_show_target_room_command_and_reason(hass):
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = _window_zone(hass)
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    await coordinator.async_refresh()
+
+    async def last():
+        return (await _diagnostics(hass, entry))["recent_decisions"][-1]
+
+    decision = await last()
+    assert set(decision) == {"time", "trigger", "reason", "target_c", "room_c", "setpoint_c",
+                             "trv_setpoints_c", "command"}
+    assert decision["reason"] == "selected_mode" and decision["trigger"] == "interval"
+    assert decision["target_c"] == coordinator.data["zone"]["effective_target"]
+    assert decision["room_c"] == 18.0
+    assert decision["trv_setpoints_c"] == [trv.calls[-1]] and decision["command"] == "unchanged"
+
+    coordinator.set_mode("night")
+    await coordinator.async_refresh()
+    decision = await last()
+    assert (decision["command"], decision["trv_setpoints_c"]) == ("sent", [trv.calls[-1]])
+
+    trv.fail = True
+    coordinator.set_mode("comfort")
+    await coordinator.async_refresh()
+    decision = await last()
+    assert decision["command"] == "failed"
+    assert decision["trv_setpoints_c"] != [trv.calls[-1]]   # what the device last accepted
+    trv.fail = False
+
+    hass.states.async_set(WINDOW, "on")
+    await spin()
+    await advance(hass, 15)
+    await coordinator.async_refresh()
+    decision = await last()
+    assert (decision["reason"], decision["target_c"]) == ("window_open", None)
+    assert decision["trv_setpoints_c"] == [WINDOW_FROST]
+
+    for _ in range(DECISION_LOG_ENTRIES + 5):
+        await coordinator.async_refresh()
+    decisions = (await _diagnostics(hass, entry))["recent_decisions"]
+    assert len(decisions) == DECISION_LOG_ENTRIES
+    assert [d["time"] for d in decisions] == sorted(d["time"] for d in decisions)
+    assert len(json.dumps(decisions, indent=2)) < 10_000    # stays a small part of the export
+    await _unload_all(hass, trv)
+
+
+async def test_what_started_each_cycle_is_counted_per_day_and_kept(hass, hass_storage):
+    person = "person.anna"
+    hass.states.async_set(person, "home")
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = _window_zone(hass, presence_persons=[person])
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    triggers = []
+    real_cycle = coordinator._async_run_cycle
+
+    async def cycle():
+        try:
+            return await real_cycle()
+        finally:
+            triggers.append(coordinator._cycle_trigger)
+    coordinator._async_run_cycle = cycle
+
+    async def counts():
+        daily = (await _diagnostics(hass, entry))["research_daily"]
+        (day,) = daily["daily"]
+        assert daily["summary"]["cycle_triggers"] == day["cycle_triggers"]
+        return day["cycle_triggers"]
+
+    async def settle():
+        await spin()
+        await advance(hass, 15)
+        await advance(hass, 30)
+        await spin()
+
+    async def manual_change():
+        trv._attr_target_temperature = 12.0
+        trv.async_write_ha_state()
+
+    async def window(state):
+        hass.states.async_set(WINDOW, state)
+
+    async def away():
+        hass.states.async_set(person, "not_home")
+
+    async def interval():
+        await coordinator.async_refresh()
+
+    async def end_of_maintenance():
+        await coordinator._async_maintenance_return({})
+
+    select = entity_id(hass, "select", f"{entry.entry_id}_mode")
+    before = await counts()
+    assert before["startup"] == 1
+    for action, expected in (
+            (interval, "interval"),
+            (manual_change, "thermostat"),
+            (lambda: window("on"), "window"),
+            (lambda: window("off"), "window"),
+            (away, "presence"),
+            (lambda: call(hass, "switch", "turn_off", _switch(hass, entry)), "switch"),
+            (lambda: call(hass, "switch", "turn_on", _switch(hass, entry)), "switch"),
+            (lambda: call(hass, "select", "select_option", select, option="night"), "mode"),
+            (lambda: call(hass, "climate", "set_temperature", _climate(hass, entry),
+                          temperature=20.0), "target"),
+            (lambda: async_apply_to_all_zones(
+                [coordinator], lambda z: z.set_vacation_override(True)), "global_mode"),
+            (end_of_maintenance, "maintenance")):
+        triggers.clear()
+        await action()
+        await settle()
+        assert triggers and triggers[0] == expected, (expected, triggers)
+    after = await counts()
+    assert after["interval"] > before.get("interval", 0)
+    assert {"thermostat", "window", "presence", "switch", "mode", "target", "global_mode",
+            "maintenance"} <= set(after)
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    kept = await counts()
+    assert kept["startup"] == 2 and all(kept[t] >= n for t, n in after.items())
+    await _unload_all(hass, trv)
+
+
+async def test_the_new_diagnostics_cannot_change_the_control(hass, monkeypatch):
+    """The same commands when recording fails in every cycle, and the export still works."""
+    async def run(zone):
+        (trv,) = await add_trvs(hass, f"trv_{zone}")
+        entry = zone_entry(hass, zone)
+        await setup_entry(hass, entry)
+        coordinator = await _activate(hass, entry)
+        for mode in ("night", "comfort", "eco", "comfort"):
+            coordinator.set_mode(mode)
+            await coordinator.async_refresh()
+            assert coordinator.last_update_success
+        return trv, entry, coordinator
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("diagnostics broken")
+
+    good, _entry, _coordinator = await run("a")
+    monkeypatch.setattr(DecisionLog, "add", broken)
+    monkeypatch.setattr(DecisionLog, "snapshot", broken)
+    monkeypatch.setattr(LearningShadowController, "record_cycle_trigger_safe", broken)
+    bad, entry, _coordinator = await run("b")
+    assert good.calls and bad.calls == good.calls
+    result = await _diagnostics(hass, entry)
+    assert result["recent_decisions"] is None and result["runtime_state"]["active_control"] is True
+    await _unload_all(hass, good, bad)

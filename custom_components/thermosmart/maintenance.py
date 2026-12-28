@@ -49,6 +49,7 @@ from .device_commands import (
     is_command_running,
     is_shutting_down,
 )
+from .learning.research_daily_schemas import CYCLE_MAINTENANCE
 from .temperature_units import finite_float, from_internal_temperature_c, to_internal_temperature_c
 
 _LOGGER = logging.getLogger(__name__)
@@ -348,6 +349,7 @@ class MaintenanceMixin:
     async def _async_maintenance_return(self, plan: dict) -> int:
         """Let a control cycle write the setpoint of now; how many devices do not confirm it?"""
         # A task of its own: cancelling this one must not tear a control cycle apart.
+        self.note_cycle_trigger(CYCLE_MAINTENANCE)
         self.hass.async_create_task(self.async_refresh())
 
         def missing() -> list[str]:

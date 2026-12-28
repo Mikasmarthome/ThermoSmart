@@ -14,6 +14,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
+from .activity import is_device_pid_switch
 from .device_commands import (
     async_device_command, count_device_command, is_dispatch_revoked, is_shutting_down,
 )
@@ -749,6 +750,25 @@ class TRVControlMixin:
             self._learning_shadow.record_device_command_safe(self._trv_slot(entity_id), kind)
         except Exception:
             pass
+
+    def device_pid_status(self) -> dict[str, str]:
+        """Is the thermostat's own PID control on? ``{"trv_1": "on" | "off" | "unknown"}``.
+
+        For the diagnostics only, read when they are made: ThermoSmart neither switches nor
+        considers it. A thermostat without such a switch is ``unknown``."""
+        registry = er.async_get(self.hass)
+        result = {}
+        for index, climate_id in enumerate(self.zone_cfg.get("climate_entities", []), 1):
+            climate = registry.async_get(climate_id) if climate_id else None
+            status = "unknown"
+            if climate is not None and climate.device_id:
+                for entry in er.async_entries_for_device(registry, climate.device_id):
+                    state = self.hass.states.get(entry.entity_id) if is_device_pid_switch(entry) else None
+                    if state is not None and state.state in ("on", "off"):
+                        status = state.state
+                        break
+            result[f"trv_{index}"] = status
+        return result
 
     def _trv_slot(self, entity_id: str) -> str:
         """``trv_<position in the zone's configuration>``: stored and exported instead of an entity id."""

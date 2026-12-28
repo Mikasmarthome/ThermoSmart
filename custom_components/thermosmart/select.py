@@ -17,6 +17,7 @@ from .const import (
     DOMAIN_GLOBAL_SUMMER,
 )
 from .coordinator import ThermoSmartCoordinator, async_apply_to_all_zones
+from .learning.research_daily_schemas import CYCLE_MODE
 from .global_entities import async_host_global_entity
 
 _LOGGER = logging.getLogger(__name__)
@@ -129,6 +130,7 @@ class ThermoSmartModeSelect(SelectEntity, RestoreEntity):
             return
         self._coordinator.set_mode(option)
         self.async_write_ha_state()
+        self._coordinator.note_cycle_trigger(CYCLE_MODE)
         await self._coordinator.async_request_refresh()
 
 

@@ -16,7 +16,7 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .activity import build_heating_activity, refresh_reported_action
+from .activity import DecisionLog, build_heating_activity, refresh_reported_action
 from .learning_view import LearningStatusMixin
 from .handover import HandoverMixin
 from .sensor_outage import SensorOutageMixin
@@ -83,7 +83,10 @@ from .const import (
 from .device_profiles import DeviceProfile
 from .learning.clock import Clock, SystemClock
 from .learning.models.preheat_timing import ComfortMinutes, ComfortStartLog
-from .learning.research_daily_schemas import WINDOW_CONTACT, WINDOW_TEMPERATURE_DROP
+from .learning.research_daily_schemas import (
+    CYCLE_GLOBAL_MODE, CYCLE_INTERVAL, CYCLE_PRESENCE, CYCLE_STARTUP, CYCLE_THERMOSTAT, CYCLE_WINDOW,
+    WINDOW_CONTACT, WINDOW_TEMPERATURE_DROP,
+)
 from . import schedule
 from .weather_engine import WeatherEngine
 from .window import WindowMixin, WindowPauseLog
@@ -152,7 +155,7 @@ async def async_apply_to_all_zones(coordinators, apply) -> None:
     for zone in zones:
         apply(zone)
     results = await asyncio.gather(
-        *(zone.async_refresh_after_change() for zone in zones),
+        *(zone.async_refresh_after_change(CYCLE_GLOBAL_MODE) for zone in zones),
         return_exceptions=True,
     )
     for zone, result in zip(zones, results):
@@ -235,6 +238,12 @@ class ThermoSmartCoordinator(
         self._window_pause_log = WindowPauseLog()
         # How long the room was too cold or too warm in the comfort period (diagnostics only).
         self._comfort_minutes = ComfortMinutes()
+        # What asked for the next cycle first, what started the current one, and the last
+        # decisions (diagnostics only).
+        self._next_cycle_trigger: str | None = None
+        self._cycle_trigger: str = CYCLE_INTERVAL
+        self._uncounted_cycles: deque[str] = deque(maxlen=10)   # before the daily data was attached
+        self._decision_log = DecisionLog()
         self._init_handover()
         self._init_sensor_outage()
         self._init_learning_status()
@@ -456,6 +465,7 @@ class ThermoSmartCoordinator(
         """Attach the Learning runtime (adaptive-control capable; effective mode
         is derived per cycle from the Learning and Active Control switches)."""
         self._learning_shadow = shadow
+        self._store_cycle_counts()
 
     def _now_local(self):
         """Return current local time derived from the injected clock.
@@ -575,7 +585,12 @@ class ThermoSmartCoordinator(
         """Resume normal operation when the unload did not succeed."""
         self._shutting_down = False
 
-    async def async_refresh_after_change(self) -> None:
+    def note_cycle_trigger(self, trigger: str) -> None:
+        """Remember what asks for the next cycle (diagnostics only). The first one counts."""
+        if self._next_cycle_trigger is None:
+            self._next_cycle_trigger = trigger
+
+    async def async_refresh_after_change(self, trigger: str) -> None:
         """Refresh so that an external change (window, global control) is applied.
 
         A debounced request made while a cycle is running can be dropped by
@@ -584,15 +599,17 @@ class ThermoSmartCoordinator(
         """
         if self._shutting_down:
             return
+        self.note_cycle_trigger(trigger)
         if self._cycle_running:
             self._followup_pending = True
             return
         await self.async_request_refresh()
 
     @callback
-    def _request_event_refresh(self) -> None:
+    def _request_event_refresh(self, trigger: str) -> None:
         if self._shutting_down:
             return
+        self.note_cycle_trigger(trigger)
         if self._cycle_running:
             self._followup_pending = True
             return
@@ -616,6 +633,7 @@ class ThermoSmartCoordinator(
         self._cycle_generation = None
         changed, self._trv_changes_in_cycle = self._trv_changes_in_cycle, set()
         if any(map(self._trv_differs_from_command, changed)):
+            self.note_cycle_trigger(CYCLE_THERMOSTAT)
             self._followup_pending = True
         if self._followup_pending and not self._shutting_down:
             self._followup_pending = False
@@ -772,7 +790,7 @@ class ThermoSmartCoordinator(
                         @callback
                         def _expired(_now):
                             self._window_delay_cancel.pop(_eid, None)
-                            self._request_event_refresh()
+                            self._request_event_refresh(CYCLE_WINDOW)
 
                         self._window_delay_cancel[_eid] = async_call_later(
                             self.hass, max(0.0, delay_td.total_seconds()), _expired)
@@ -808,7 +826,8 @@ class ThermoSmartCoordinator(
                     "ThermoSmart '%s': %s changed (%s → %s) – immediate update",
                     self.zone_name, entity_id, old.state, new.state,
                 )
-                self._request_event_refresh()
+                self._request_event_refresh(
+                    CYCLE_WINDOW if entity_id in window_sensors else CYCLE_PRESENCE)
 
             cancel = async_track_state_change_event(
                 self.hass, list(all_tracked), _handle_state_change
@@ -859,7 +878,7 @@ class ThermoSmartCoordinator(
                             "(%.1f°C instead of %.1f°C) – immediate correction",
                             self.zone_name, entity_id, float(new_setpoint), last_written,
                         )
-                        self._request_event_refresh()
+                        self._request_event_refresh(CYCLE_THERMOSTAT)
                 except (TypeError, ValueError):
                     pass
 
@@ -922,7 +941,7 @@ class ThermoSmartCoordinator(
     @callback
     def _presence_unknown_expired(self, _now) -> None:
         self._presence_unknown_cancel = None
-        self._request_event_refresh()
+        self._request_event_refresh(CYCLE_PRESENCE)
 
     def _presence_without_usable_state(self) -> bool:
         """Decision while no configured person has a usable state.
@@ -956,7 +975,7 @@ class ThermoSmartCoordinator(
     @callback
     def _presence_delay_expired(self, _now) -> None:
         self._presence_delay_cancel = None
-        self._request_event_refresh()
+        self._request_event_refresh(CYCLE_PRESENCE)
 
     @staticmethod
     def _presence_delay_minutes(raw) -> float:
@@ -1137,8 +1156,10 @@ class ThermoSmartCoordinator(
         if self.maintenance_holds() and self._active_control and self.data is not None:
             # The valve maintenance holds the thermostats for at most a few minutes. It notices
             # itself what must end it, and always requests a cycle when it is over.
+            self._next_cycle_trigger = None
             return self.data
         self._cycle_running = True
+        self._count_cycle()
         try:
             # Reset per-cycle live decision record — prevents cross-cycle staleness
             # when the shadow is absent or removed between cycles.
@@ -1741,6 +1762,8 @@ class ThermoSmartCoordinator(
                         pass
                 else:
                     self._learning_shadow.clear_last_trace()
+
+            self._note_decision(cfg, recommendation, None if effective_summer else _sp_stats)
 
             # Weekly valve maintenance: decides itself whether it is due (never with Active
             # Control off). It runs in its own task after this cycle.
@@ -3178,6 +3201,62 @@ class ThermoSmartCoordinator(
         written = self._last_written_setpoints.get(entity_id)
         highest = setpoint if written is None else max(setpoint, written)
         return highest <= temperature - _FALSE_HEATING_MARGIN_C + 1e-6
+
+    def _count_cycle(self) -> None:
+        """Count this cycle by what started it. Never affects the cycle."""
+        trigger, self._next_cycle_trigger = self._next_cycle_trigger, None
+        self._cycle_trigger = CYCLE_STARTUP if self.data is None else trigger or CYCLE_INTERVAL
+        self._uncounted_cycles.append(self._cycle_trigger)
+        self._store_cycle_counts()
+
+    def _store_cycle_counts(self) -> None:
+        """Hand the counted cycles to the daily data. The first one runs before it is attached."""
+        try:
+            while self._learning_shadow is not None and self._uncounted_cycles:
+                self._learning_shadow.record_cycle_trigger_safe(self._uncounted_cycles.popleft())
+        except Exception as err:
+            _LOGGER.debug("ThermoSmart '%s': cycle not counted: %s", self.zone_name, err)
+
+    def _decision_reason(self, recommendation: dict) -> str:
+        """``_control_reason``, finer where the diagnostics need it."""
+        reason = self._control_reason(recommendation)
+        if reason in ("schedule", "presence"):
+            if recommendation.get("effective_target") is None:
+                return "no_target"
+            if self._mode != HEATING_MODE_AUTO:
+                return "selected_mode"
+            if recommendation.get("preheat_active"):
+                return "preheat"
+        return reason
+
+    def _note_decision(self, cfg: dict, recommendation: dict, stats: _DispatchStats | None) -> None:
+        """Log of decisions for the diagnostics. Never affects the cycle.
+
+        ``stats``: result of sending the setpoints, None where it is not known (summer)."""
+        try:
+            command = None
+            if stats is not None:
+                command = ("failed" if stats.targets_failed else "sent" if stats.targets_succeeded
+                           else "unchanged" if stats.targets_held else "none")
+            self._decision_log.add(
+                self._clock.now_utc(), trigger=self._cycle_trigger,
+                reason=self._decision_reason(recommendation),
+                target=recommendation.get("effective_target"),
+                room=room if (room := recommendation.get("fast_room_temp")) is not None
+                else recommendation.get("current_temp"),
+                setpoint=recommendation.get("trv_setpoint"),
+                last_sent=[self._last_written_setpoints.get(e)
+                           for e in cfg.get("climate_entities", []) if e],
+                command=command,
+                valve_pct=recommendation.get("tpi_duty_cycle")
+                if self._active_control and recommendation.get("tpi_valve_direct") else None)
+        except Exception as err:
+            _LOGGER.debug("ThermoSmart '%s': decision not logged: %s", self.zone_name, err)
+
+    def decision_snapshot(self) -> list[dict]:
+        """The last decisions (diagnostics), the times in the time zone of Home Assistant."""
+        return [{**e, "time": dt_util.as_local(e["time"]).isoformat(timespec="seconds")}
+                for e in self._decision_log.snapshot()]
 
     def _note_comfort_start(self, cfg: dict, recommendation: dict) -> None:
         """Log of comfort starts for the diagnostics. Never affects the cycle."""

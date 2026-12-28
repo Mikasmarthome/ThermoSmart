@@ -731,6 +731,8 @@ def _episode_schema_version() -> int:
 # ALL valid buckets regardless, so long-term totals/min/max/last stay
 # complete even when the daily list itself is truncated.
 _RESEARCH_DAILY_EXPORT_MAX_BUCKETS = 90
+# What started the control cycles is listed per day for the newest days only; the summary has all.
+_CYCLE_TRIGGER_EXPORT_DAYS = 30
 
 # Fixed, pre-defined counter fields eligible for a compact "daily" entry —
 # included only when > 0, mirroring ResearchDailyBucket's own field set
@@ -853,7 +855,8 @@ def _learning_research_daily_export(coord, *, now: datetime) -> dict:
             RESEARCH_DAILY_RETENTION_MAX_DAYS,
         )
         from .learning.research_daily_schemas import (
-            RESEARCH_DAILY_SCHEMA_VERSION, add_comfort_minutes, add_trv_commands, add_window_minutes,
+            RESEARCH_DAILY_SCHEMA_VERSION, add_comfort_minutes, add_cycle_triggers, add_trv_commands,
+            add_window_minutes,
         )
 
         malformed_skipped = 0
@@ -903,6 +906,9 @@ def _learning_research_daily_export(coord, *, now: datetime) -> dict:
             block["records_truncated"] = truncated
             block["truncation_reason"] = "export_cap_exceeded" if truncated > 0 else None
             block["daily"] = [_learning_research_daily_compact_entry(b) for b in kept]
+            for entry, b in zip(block["daily"][:_CYCLE_TRIGGER_EXPORT_DAYS], kept):
+                if b.cycle_triggers:
+                    entry["cycle_triggers"] = b.cycle_triggers
 
             summary: dict = {name: 0 for name in _RESEARCH_DAILY_COUNTER_FIELDS}
             sum_totals = {sum_field: 0.0 for sum_field, _count_field in _RESEARCH_DAILY_SUM_COUNT_PAIRS}
@@ -979,6 +985,8 @@ def _learning_research_daily_export(coord, *, now: datetime) -> dict:
                 summary["window_pause_minutes"] = {t: round(m, 1) for t, m in minutes.items()}
             if minutes := add_comfort_minutes(*(b.comfort_minutes for b in buckets)):
                 summary["comfort_minutes"] = {k: round(m, 1) for k, m in minutes.items()}
+            if triggers := add_cycle_triggers(*(b.cycle_triggers for b in buckets)):
+                summary["cycle_triggers"] = triggers
 
             block["summary"] = summary
 
@@ -1135,6 +1143,24 @@ def _learning_critical_events_export(coord, *, now: datetime) -> dict:
         return safe
     except Exception as err:
         return {"available": False, "critical_events_error": str(err)}
+
+
+def _control_trace_export(coord: Any, method: str, kind: type) -> Any:
+    """``device_pid_status`` or ``decision_snapshot`` of a coordinator, checked like the rest of the export.
+
+    None without a coordinator, on an error or if anything in it looked private. Never raises."""
+    if coord is None:
+        return None
+    try:
+        from .learning.privacy import scan_payload
+        block = getattr(coord, method)()
+        if not isinstance(block, kind):
+            return None
+        safe = _learning_strip_forbidden(block)
+        return None if scan_payload(safe) else safe
+    except Exception as err:
+        _LOGGER.debug("Diagnostics: %s not available: %s", method, err)
+        return None
 
 
 def _device_profile_export(coord: Any) -> dict | None:

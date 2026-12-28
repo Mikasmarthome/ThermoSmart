@@ -53,6 +53,7 @@ from .device_commands import (
     DeviceCommandPending, async_device_command, is_command_running, is_dispatch_revoked,
     is_shutting_down,
 )
+from .learning.research_daily_schemas import CYCLE_HANDOVER, CYCLE_MAINTENANCE
 from .temperature_source import async_set_option, option_pair, read_source
 from .temperature_units import (
     finite_float, from_internal_temperature_c, to_internal_temperature_c,
@@ -722,14 +723,14 @@ class HandoverMixin:
         self._window_pause_log.restore(data.get("window_pauses"), self._clock.now_utc())
         if self._active_control:
             if self._maintenance_due:
-                self._request_event_refresh()        # a valve maintenance was cut off
+                self._request_event_refresh(CYCLE_MAINTENANCE)        # a valve maintenance was cut off
             return
         resumes = data.get("resumes")
         resumes = resumes if isinstance(resumes, int) and not isinstance(resumes, bool) else 0
         if (data.get("open") is True or self._maintenance_due) and self._handover is None and resumes < HANDOVER_MAX_RESUMES:
             _LOGGER.info("ThermoSmart '%s': resuming an interrupted handover", self.zone_name)
             self._begin_handover(resumes + 1)
-            self._request_event_refresh()
+            self._request_event_refresh(CYCLE_HANDOVER)
 
     # ── Leaving the devices ──────────────────────────────────────────
 
@@ -821,7 +822,7 @@ class HandoverMixin:
         @callback
         def _retry(_now) -> None:
             self._handover_retry_cancel = None
-            self._request_event_refresh()
+            self._request_event_refresh(CYCLE_HANDOVER)
 
         self._handover_retry_cancel = async_call_later(
             self.hass, HANDOVER_RETRY_SECONDS, _retry)

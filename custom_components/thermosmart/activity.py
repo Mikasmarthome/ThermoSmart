@@ -15,13 +15,58 @@ The result contains no entity ids.
 """
 from __future__ import annotations
 
+from collections import deque
+from datetime import datetime
+import re
 from typing import Any
 
 from .temperature_units import finite_float
 
+# About two hours of regular cycles. Kept in memory only.
+DECISION_LOG_ENTRIES = 24
+
 SOURCE_REPORTED = "device_reported"
 SOURCE_INFERRED = "inferred_from_demand"
 SOURCE_UNKNOWN = "unknown"
+
+
+# How a switch for the device's own (PID) temperature control is called, whatever the device.
+_DEVICE_PID_NAME = re.compile(
+    r"(?:^|[._ ])(?:smart[_ ]temperature[_ ]control|pid(?:[_ ](?:control|mode|regulation))?)(?:_\d+)?$")
+
+
+def is_device_pid_switch(entry: Any) -> bool:
+    """Whether a registry entry is the switch of a thermostat's own PID control."""
+    if not entry.entity_id.startswith("switch."):
+        return False
+    names = (entry.entity_id, getattr(entry, "translation_key", None), getattr(entry, "original_name", None))
+    return any(isinstance(n, str) and _DEVICE_PID_NAME.search(n.strip().lower()) for n in names)
+
+
+class DecisionLog:
+    """The last control decisions of a zone, for the diagnostics. Nothing reads it to control anything."""
+
+    def __init__(self) -> None:
+        self._entries: deque[dict[str, Any]] = deque(maxlen=DECISION_LOG_ENTRIES)
+
+    def add(self, ts: datetime, *, trigger: str, reason: str, target: Any, room: Any, setpoint: Any,
+            last_sent: list[Any], command: str | None, valve_pct: Any = None) -> None:
+        def rounded(value: Any) -> float | None:
+            number = finite_float(value)
+            return None if number is None else round(number, 2)
+
+        entry = {"time": ts, "trigger": trigger, "reason": reason, "target_c": rounded(target),
+                 "room_c": rounded(room), "setpoint_c": rounded(setpoint),
+                 "trv_setpoints_c": [rounded(v) for v in last_sent]}
+        if command is not None:
+            entry["command"] = command
+        if valve_pct is not None:
+            entry["valve_pct"] = rounded(valve_pct)
+        self._entries.append(entry)
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """Newest last."""
+        return [dict(e) for e in self._entries]
 
 
 def _percent(state: Any) -> float | None:

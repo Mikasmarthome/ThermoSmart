@@ -26,10 +26,21 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from custom_components.thermosmart.activity import is_device_pid_switch
 from custom_components.thermosmart.const import DOMAIN
 from custom_components.thermosmart.diagnostics import (
     DIAGNOSTICS_SCHEMA_VERSION,
     async_get_config_entry_diagnostics,
+)
+from custom_components.thermosmart.export import _learning_research_daily_export
+from custom_components.thermosmart.learning.research_daily_schemas import (
+    ResearchDailyBucket, ResearchDailyObservation,
+)
+from custom_components.thermosmart.learning.storage.research_daily_persistence import (
+    record_research_daily_observation,
+)
+from custom_components.thermosmart.learning.storage.research_daily_serialization import (
+    deserialize_research_daily_bucket, serialize_research_daily_bucket,
 )
 
 _FORBIDDEN_SUBSTRINGS = (
@@ -274,3 +285,45 @@ class TestZoneEntryDiagnostics:
 
         result = await async_get_config_entry_diagnostics(hass, zone)
         assert result["generated_at_utc"] == "2026-01-13T08:00:00+00:00"
+
+
+@pytest.mark.parametrize(("entity_id", "translation_key", "name", "found"), [
+    ("switch.x_smart_temperature_control", None, None, True),
+    ("switch.x_smart_temperature_control_2", None, None, True),
+    ("switch.own_name", "smart_temperature_control", None, True),
+    ("switch.own_name", None, "Smart temperature control", True),
+    ("switch.x_pid", None, None, True),
+    ("switch.own_name", None, "PID control", True),
+    ("switch.x_rapid", None, "Rapid", False),
+    ("switch.x_pid_autotune", None, None, False),
+    ("switch.x_child_lock", "child_lock", "Child lock", False),
+    ("sensor.x_pid", None, None, False),
+])
+def test_the_pid_switch_is_found_by_its_name_on_any_device(entity_id, translation_key, name, found):
+    entry = MagicMock(entity_id=entity_id, translation_key=translation_key, original_name=name)
+    assert is_device_pid_switch(entry) is found
+
+
+def test_cycle_triggers_are_listed_for_the_newest_days_and_summed_over_all():
+    days = [f"2026-{month:02d}-{day:02d}" for month in (1, 2) for day in range(1, 21)]
+    coord = MagicMock()
+    coord._learning_shadow.research_daily_snapshot.return_value = {
+        day: serialize_research_daily_bucket(ResearchDailyBucket(
+            schema_version=1, bucket_date=day, cycle_triggers={"interval": 288, "window": 1}))
+        for day in days}
+    block = _learning_research_daily_export(coord, now=datetime(2026, 2, 20, tzinfo=timezone.utc))
+    assert [e["bucket_date"] for e in block["daily"] if "cycle_triggers" in e] == days[:9:-1]
+    assert block["summary"]["cycle_triggers"] == {"interval": 40 * 288, "window": 40}
+
+
+def test_cycle_triggers_are_added_stored_and_cleaned():
+    bucket = ResearchDailyBucket(schema_version=1, bucket_date="2026-01-05")
+    for trigger in ("window", "interval", "interval", "climate.private_name"):
+        bucket = record_research_daily_observation(bucket, ResearchDailyObservation(
+            bucket_date="2026-01-05", cycle_triggers={trigger: 1}))
+    stored = serialize_research_daily_bucket(bucket)
+    assert stored["cycle_triggers"] == {"interval": 2, "window": 1}
+    assert deserialize_research_daily_bucket(stored) == bucket
+    # Data of an older version has none.
+    del stored["cycle_triggers"]
+    assert deserialize_research_daily_bucket(stored).cycle_triggers == {}

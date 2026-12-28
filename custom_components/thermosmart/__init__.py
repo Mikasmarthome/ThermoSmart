@@ -49,6 +49,7 @@ from .coordinator import ThermoSmartCoordinator
 from .handover import (
     async_hand_back_temperature_sources, async_lower_setpoints, notify_sources_unconfirmed,
 )
+from .learning.research_daily_schemas import CYCLE_GLOBAL_MODE
 from .weather_engine import WeatherEngine
 
 _LOGGER = logging.getLogger(__name__)
@@ -347,6 +348,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         coordinator.set_summer_override(_SUMMER_OPT_MAP.get(_summer_opt))
         _needs_refresh = True
     if _needs_refresh:
+        coordinator.note_cycle_trigger(CYCLE_GLOBAL_MODE)
         await coordinator.async_request_refresh()
 
     await coordinator.async_detect_device_entities()

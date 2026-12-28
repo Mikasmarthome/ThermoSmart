@@ -31,6 +31,7 @@ from .const import (
 )
 from .climate_compat import TemperatureApi
 from .coordinator import ThermoSmartCoordinator
+from .learning.research_daily_schemas import CYCLE_MODE, CYCLE_SWITCH, CYCLE_TARGET
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -109,6 +110,7 @@ class ThermoSmartClimate(TemperatureApi, CoordinatorEntity, ClimateEntity, Resto
                         period = last.attributes.get("override_schedule_period")
                         self.coordinator.set_override(
                             float(override_temp), period if isinstance(period, str) and period else None)
+                        self.coordinator.note_cycle_trigger(CYCLE_TARGET)
                         await self.coordinator.async_request_refresh()
             except (TypeError, ValueError):
                 pass
@@ -250,6 +252,7 @@ class ThermoSmartClimate(TemperatureApi, CoordinatorEntity, ClimateEntity, Resto
             return
         self.coordinator.set_override(float(temp))
         self.async_write_ha_state()
+        self.coordinator.note_cycle_trigger(CYCLE_TARGET)
         await self.coordinator.async_request_refresh()
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
@@ -257,7 +260,7 @@ class ThermoSmartClimate(TemperatureApi, CoordinatorEntity, ClimateEntity, Resto
         active = hvac_mode == HVACMode.HEAT
         self.coordinator.set_active_control(active)
         self.async_write_ha_state()
-        await self.coordinator.async_refresh_after_change()
+        await self.coordinator.async_refresh_after_change(CYCLE_SWITCH)
 
     async def async_turn_on(self) -> None:
         await self.async_set_hvac_mode(HVACMode.HEAT)
@@ -270,5 +273,6 @@ class ThermoSmartClimate(TemperatureApi, CoordinatorEntity, ClimateEntity, Resto
         mode = PRESET_TO_MODE.get(preset_mode, HEATING_MODE_AUTO)
         self.coordinator.set_mode(mode)
         self.async_write_ha_state()
+        self.coordinator.note_cycle_trigger(CYCLE_MODE)
         await self.coordinator.async_request_refresh()
 

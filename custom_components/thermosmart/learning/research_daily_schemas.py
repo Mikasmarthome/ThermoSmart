@@ -121,6 +121,36 @@ COMFORT_TOTAL, COMFORT_TOO_COLD, COMFORT_TOO_WARM, COMFORT_WINDOW, COMFORT_NO_VA
     "total", "too_cold", "too_warm", "window_open", "no_value")
 
 
+# What started a control cycle. Exactly one per cycle: the first thing that asked for it.
+CYCLE_INTERVAL, CYCLE_STARTUP, CYCLE_WINDOW, CYCLE_PRESENCE, CYCLE_THERMOSTAT, CYCLE_SWITCH, \
+    CYCLE_MODE, CYCLE_TARGET, CYCLE_GLOBAL_MODE, CYCLE_MAINTENANCE, CYCLE_HANDOVER = CYCLE_TRIGGERS = (
+        "interval",      # nothing in particular, the regular interval
+        "startup",       # first cycle after loading the zone
+        "window",        # window contact, or the end of its delay
+        "presence",      # person, or the end of a presence delay
+        "thermostat",    # setpoint changed on the thermostat
+        "switch",        # Active Control or Learning
+        "mode",          # mode of the zone
+        "target",        # temperature set by hand
+        "global_mode",   # vacation or summer for all zones
+        "maintenance",   # end of a valve maintenance
+        "handover",      # returning the thermostat to its own control
+    )
+
+
+def clean_cycle_triggers(raw: Any) -> dict[str, int]:
+    """``{trigger: count}`` with known triggers and positive counts only."""
+    if not isinstance(raw, Mapping):
+        return {}
+    return {t: raw[t] for t in CYCLE_TRIGGERS if type(raw.get(t)) is int and raw[t] > 0}
+
+
+def add_cycle_triggers(*parts: Any) -> dict[str, int]:
+    """Sum of several ``{trigger: count}`` mappings; the inputs stay unchanged."""
+    cleaned = [clean_cycle_triggers(part) for part in parts]
+    return clean_cycle_triggers({t: sum(c.get(t, 0) for c in cleaned) for t in CYCLE_TRIGGERS})
+
+
 def _clean_minutes(raw: Any, kinds: tuple[str, ...]) -> dict[str, float]:
     if not isinstance(raw, Mapping):
         return {}
@@ -215,6 +245,9 @@ class ResearchDailyBucket:
     # {kind: minutes of the comfort period}
     comfort_minutes: Mapping[str, float] = field(default_factory=dict)
 
+    # {trigger: control cycles it started}
+    cycle_triggers: Mapping[str, int] = field(default_factory=dict)
+
     def __post_init__(self) -> None:
         _validate_bucket_date(self.bucket_date)
         for name in (
@@ -297,6 +330,7 @@ class ResearchDailyObservation:
     trv_commands: Mapping[str, Mapping[str, int]] = field(default_factory=dict)  # newly sent
     window_pause_minutes: Mapping[str, float] = field(default_factory=dict)       # newly passed
     comfort_minutes: Mapping[str, float] = field(default_factory=dict)            # newly passed
+    cycle_triggers: Mapping[str, int] = field(default_factory=dict)               # newly started
 
     def __post_init__(self) -> None:
         _validate_bucket_date(self.bucket_date)

@@ -1087,6 +1087,18 @@ class LearningShadowController:
         except Exception as err:
             self._research_daily_last_error = str(err)
 
+    def record_cycle_trigger_safe(self, trigger: str) -> None:
+        """Count one control cycle by what started it (diagnostics only). Never raises.
+
+        Grows with every cycle: on its own it is written once an hour at most."""
+        from ..research_daily_schemas import ResearchDailyObservation
+
+        try:
+            self.record_research_daily_observation_safe(ResearchDailyObservation(
+                bucket_date=self._utcnow_iso()[:10], cycle_triggers={trigger: 1}), may_wait=True)
+        except Exception as err:
+            self._research_daily_last_error = str(err)
+
     async def _async_load_research_daily_safe(self) -> None:
         """Load persisted research daily buckets via
         LearningCaptureStores.research_daily_store().

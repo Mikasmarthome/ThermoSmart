@@ -37,6 +37,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN, VERSION
 from .export import (
+    _control_trace_export,
     _device_profile_export,
     _learning_application_export,
     _learning_effectiveness_export,
@@ -150,6 +151,10 @@ async def _zone_diagnostics(
         if coord is not None else None,
         "sensor_outage": ((coord.data or {}).get("zone") or {}).get("sensor_outage")
         if coord is not None else None,
+        # The thermostats' own PID control (on, off, unknown), only read. No switch: unknown.
+        "device_pid": _control_trace_export(coord, "device_pid_status", dict),
+        # The last cycles since the start: what started them, what was decided and why.
+        "recent_decisions": _control_trace_export(coord, "decision_snapshot", list),
         "learning_progress": _learning_progress_export(coord),
         "learning_effectiveness": _learning_effectiveness_export(coord),
         "learning_application": _learning_application_export(coord),

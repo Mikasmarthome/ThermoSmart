@@ -91,6 +91,10 @@ CALIBRATION_SETTLE_SECONDS = 1800
 # while the device reports the manual mode, which is the user's choice on the device.
 AUTO_VALVE_MODE_PATTERNS = ["trv_mode"]           # Eurotronic SPZB0001 (Zigbee2MQTT)
 
+# Configured entities that do not exist are reported this long after Home Assistant has started
+# (or after a later reload): other integrations may add theirs late.
+MISSING_ENTITY_REPORT_SECONDS = 120
+
 # Seconds all external temp sensors must be unavailable before switching TRV to internal
 TEMP_SOURCE_SENSOR_GRACE_SECONDS = 300
 

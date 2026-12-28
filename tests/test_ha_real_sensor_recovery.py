@@ -5,12 +5,14 @@ import asyncio
 from datetime import timedelta
 
 import pytest
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import CoreState
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.util.async_ import get_scheduled_timer_handles
 
 from custom_components.thermosmart.const import DOMAIN
 from tests.helpers_real_ha import (
-    add_trvs, call, coordinator_of, entity_id, set_sensor, setup_entry, spin, zone_entry,
+    add_trvs, advance, call, coordinator_of, entity_id, set_sensor, setup_entry, spin, zone_entry,
 )
 from tests.test_ha_real_command_lifecycle import _activate, _unload_all
 
@@ -153,4 +155,110 @@ async def test_real_reload_keeps_a_genuine_recent_close_and_cleans_timers(hass, 
     freezer.tick(130)
     await c2.async_refresh()
     assert c2.data["zone"]["window_open"] is False
+    await _unload_all(hass, trv)
+
+
+# ── Missing entities are reported only after a wait ──────────────────────────
+OUTDOOR, WIN = "sensor.outdoor", "binary_sensor.win"
+WAIT = 120                 # seconds after Home Assistant has started, or after a later (re)load
+
+
+def _missing(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records
+            if r.name == "custom_components.thermosmart" and "not found" in r.getMessage()]
+
+
+def _open_checks(hass) -> int:
+    jobs = [h._args[-1] for h in get_scheduled_timer_handles(hass.loop)
+            if not h.cancelled() and h._args]
+    return sum(getattr(job, "name", None) == "thermosmart missing entity check" for job in jobs)
+
+
+async def _started(hass) -> None:
+    hass.set_state(CoreState.running)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await hass.async_block_till_done()
+
+
+async def test_entities_that_appear_during_the_wait_are_not_reported(hass, caplog):
+    hass.set_state(CoreState.starting)
+    entry = zone_entry(hass, "a", window_sensors=[WIN], outdoor_temp_sensor=OUTDOOR)
+    await setup_entry(hass, entry)                          # nothing but the room sensor exists yet
+    (trv,) = await add_trvs(hass, "trv_a")
+    await _started(hass)
+    await advance(hass, WAIT / 2)
+    hass.states.async_set(WIN, "off")
+    hass.states.async_set(OUTDOOR, "5.0", _attrs())
+    await advance(hass, WAIT + 1)
+    assert _missing(caplog) == []
+    await _unload_all(hass, trv)
+
+
+async def test_a_missing_entity_is_reported_once_for_all_zones(hass, caplog):
+    trvs = await add_trvs(hass, "trv_a", "trv_b")
+    hass.set_state(CoreState.starting)
+    entries = [zone_entry(hass, z, outdoor_temp_sensor=OUTDOOR) for z in ("a", "b")]
+    for entry in entries:
+        await setup_entry(hass, entry)
+    await advance(hass, WAIT + 1)                           # a slow start does not use up the wait
+    await _started(hass)
+    await advance(hass, WAIT / 2)
+    assert _missing(caplog) == []
+    await advance(hass, WAIT + 1)
+    (message,) = _missing(caplog)
+    assert OUTDOOR in message and "'a', 'b'" in message
+    await advance(hass, 10 * WAIT)
+    assert len(_missing(caplog)) == 1
+    await _unload_all(hass, *trvs)
+
+
+async def test_a_reload_reports_a_missing_entity_again(hass, caplog):
+    trvs = await add_trvs(hass, "trv_a", "trv_b")
+    entries = [zone_entry(hass, z, outdoor_temp_sensor=OUTDOOR) for z in ("a", "b")]
+    for entry in entries:
+        await setup_entry(hass, entry)
+    await advance(hass, WAIT + 1)
+    assert len(_missing(caplog)) == 1
+    caplog.clear()
+    assert await hass.config_entries.async_reload(entries[1].entry_id)
+    await hass.async_block_till_done()
+    await advance(hass, WAIT + 1)
+    (message,) = _missing(caplog)
+    assert OUTDOOR in message and "'b'" in message and "'a'" not in message
+    await _unload_all(hass, *trvs)
+
+
+async def test_unload_during_the_wait_leaves_no_timer_and_no_report(hass, caplog):
+    trvs = await add_trvs(hass, "trv_a", "trv_b")
+    entries = [zone_entry(hass, "a", window_sensors=[WIN]),
+               zone_entry(hass, "b", outdoor_temp_sensor=OUTDOOR)]
+    for entry in entries:
+        await setup_entry(hass, entry)
+    assert _open_checks(hass) == 1
+    assert await hass.config_entries.async_unload(entries[0].entry_id)
+    assert _open_checks(hass) == 1                          # still needed for the other zone
+    await advance(hass, WAIT + 1)
+    (message,) = _missing(caplog)
+    assert OUTDOOR in message
+    caplog.clear()
+    assert await hass.config_entries.async_reload(entries[1].entry_id)
+    await hass.async_block_till_done()
+    assert _open_checks(hass) == 1
+    assert await hass.config_entries.async_unload(entries[1].entry_id)
+    assert _open_checks(hass) == 0
+    await advance(hass, WAIT + 1)
+    assert _missing(caplog) == []
+    await _unload_all(hass, *trvs)
+
+
+async def test_unload_before_home_assistant_has_started_reports_nothing(hass, caplog):
+    (trv,) = await add_trvs(hass, "trv_a")
+    hass.set_state(CoreState.starting)
+    entry = zone_entry(hass, "a", outdoor_temp_sensor=OUTDOOR)
+    await setup_entry(hass, entry)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await _started(hass)
+    assert _open_checks(hass) == 0
+    await advance(hass, WAIT + 1)
+    assert _missing(caplog) == []
     await _unload_all(hass, trv)

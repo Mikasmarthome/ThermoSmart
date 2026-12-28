@@ -23,10 +23,12 @@ import os
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HassJob, HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import restore_state
+from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.start import async_at_started
 
 from .const import (
     DOMAIN,
@@ -41,6 +43,7 @@ from .const import (
     CARD_FILENAME,
     CARD_URL_PATH,
     CARD_ASSET_VERSION,
+    MISSING_ENTITY_REPORT_SECONDS,
 )
 from .coordinator import ThermoSmartCoordinator
 from .handover import (
@@ -156,43 +159,75 @@ def _restored_learning_switch_state(hass: HomeAssistant, entry: ConfigEntry) -> 
     return stored.state.state == "on"
 
 
-def _validate_sensors(hass: HomeAssistant, cfg: dict) -> None:
-    """Prüft ob alle konfigurierten Sensor-Entities beim Start existieren.
+# Configuration keys naming entities a zone reads or controls: (key, label, note in the warning)
+_CHECKED_ENTITIES = (
+    (CONF_OUTDOOR_TEMP_SENSOR,     "outdoor temperature sensor", " – value is ignored"),
+    (CONF_OUTDOOR_HUMIDITY_SENSOR, "outdoor humidity sensor",    " – value is ignored"),
+    (CONF_OUTDOOR_WIND_SENSOR,     "wind sensor",                " – value is ignored"),
+    (CONF_OUTDOOR_SOLAR_SENSOR,    "solar sensor",               " – value is ignored"),
+    (CONF_OUTDOOR_RAIN_SENSOR,     "rain sensor",                " – value is ignored"),
+    ("temp_sensors",     "room temperature sensor", ""),
+    ("humidity_sensors", "room humidity sensor",    ""),
+    ("window_sensors",   "window sensor",           ""),
+    ("climate_entities", "climate entity (TRV)",    ""),
+)
+_MISSING_ENTITY_CHECK = "missing_entity_check"
 
-    Loggt eine einmalige Warning für jede fehlende Entity damit Fehlkonfigurationen
-    sofort erkennbar sind – verhindert stille None-Werte im Betrieb.
+
+class _MissingEntityCheck:
+    """Report configured entities that do not exist, once each for all waiting zones.
+
+    While Home Assistant starts, most entities are created after the zones are loaded. The
+    check therefore waits, and all zones loaded in the meantime share it. Log only.
     """
-    zone_name = cfg.get("name", "?")
 
-    # Einzelne Sensor-Entities
-    sensor_keys = [
-        (CONF_OUTDOOR_TEMP_SENSOR,     "outdoor temperature sensor"),
-        (CONF_OUTDOOR_HUMIDITY_SENSOR, "outdoor humidity sensor"),
-        (CONF_OUTDOOR_WIND_SENSOR,     "wind sensor"),
-        (CONF_OUTDOOR_SOLAR_SENSOR,    "solar sensor"),
-        (CONF_OUTDOOR_RAIN_SENSOR,     "rain sensor"),
-    ]
-    for key, label in sensor_keys:
-        entity_id = cfg.get(key)
-        if entity_id and hass.states.get(entity_id) is None:
-            _LOGGER.warning(
-                "ThermoSmart '%s': %s '%s' not found – value is ignored",
-                zone_name, label, entity_id,
-            )
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._hass = hass
+        self._zones: dict[str, dict] = {}       # entry id -> configuration
+        self._unsubs: list = []
 
-    # Listen-Entities (Temperatur- und Feuchte-Sensoren der Zone)
-    for key, label in (
-        ("temp_sensors",     "room temperature sensor"),
-        ("humidity_sensors", "room humidity sensor"),
-        ("window_sensors",   "window sensor"),
-        ("climate_entities", "climate entity (TRV)"),
-    ):
-        for entity_id in cfg.get(key, []):
-            if entity_id and hass.states.get(entity_id) is None:
-                _LOGGER.warning(
-                    "ThermoSmart '%s': %s '%s' not found",
-                    zone_name, label, entity_id,
-                )
+    @callback
+    def async_add(self, entry_id: str, cfg: dict) -> None:
+        self._zones[entry_id] = cfg
+        self._cancel()
+        self._unsubs.append(async_at_started(self._hass, self._start_wait))
+
+    @callback
+    def async_remove(self, entry_id: str) -> None:
+        self._zones.pop(entry_id, None)
+        if not self._zones:
+            self._cancel()
+
+    @callback
+    def _cancel(self) -> None:
+        while self._unsubs:
+            self._unsubs.pop()()
+
+    @callback
+    def _start_wait(self, _hass: HomeAssistant) -> None:
+        self._unsubs.append(async_call_later(
+            self._hass, MISSING_ENTITY_REPORT_SECONDS,
+            HassJob(self._report, "thermosmart missing entity check", cancel_on_shutdown=True),
+        ))
+
+    @callback
+    def _report(self, _now) -> None:
+        self._unsubs.clear()
+        zones, self._zones = self._zones, {}
+        missing: dict[str, tuple[str, str, list[str]]] = {}
+        for cfg in zones.values():
+            name = f"'{cfg.get('name', '?')}'"
+            for key, label, note in _CHECKED_ENTITIES:
+                configured = cfg.get(key) or []
+                for entity_id in [configured] if isinstance(configured, str) else configured:
+                    if not entity_id or self._hass.states.get(entity_id) is not None:
+                        continue
+                    names = missing.setdefault(entity_id, (label, note, []))[2]
+                    if name not in names:
+                        names.append(name)
+        for entity_id, (label, note, names) in missing.items():
+            _LOGGER.warning("ThermoSmart %s: %s '%s' not found%s",
+                            ", ".join(names), label, entity_id, note)
 
 
 # Upper bound for the Learning flush during entry unload. Home Assistant bounds
@@ -288,9 +323,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # combined with this switch inside coordinator._learning_mode_enabled().
     restored_switch = _restored_learning_switch_state(hass, entry)
 
-    # Sensor-Existenz prüfen – einmalig beim Start, damit Fehlkonfigurationen
-    # sofort im Log sichtbar sind statt erst nach 5 Minuten stillem None
-    _validate_sensors(hass, cfg)
+    check = hass.data[DOMAIN].setdefault(_MISSING_ENTITY_CHECK, _MissingEntityCheck(hass))
+    check.async_add(entry.entry_id, cfg)
+    entry.async_on_unload(lambda: check.async_remove(entry.entry_id))
 
     coordinator = ThermoSmartCoordinator(
         hass, entry,

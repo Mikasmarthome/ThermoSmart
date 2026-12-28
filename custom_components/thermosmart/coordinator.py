@@ -623,7 +623,7 @@ class ThermoSmartCoordinator(
         if state is None or written is None:
             return False
         try:
-            reported = finite_float(state.attributes.get("temperature"))
+            reported = to_internal_temperature_c(self.hass, state.attributes.get("temperature"))
             return reported is not None and abs(reported - written) > 0.4
         except (TypeError, ValueError):
             return False
@@ -866,7 +866,7 @@ class ThermoSmartCoordinator(
                 if new_setpoint is None or last_written is None:
                     return
                 try:
-                    new_setpoint = finite_float(new_setpoint)
+                    new_setpoint = to_internal_temperature_c(self.hass, new_setpoint)
                     if new_setpoint is None:
                         return
                     if abs(new_setpoint - last_written) > 0.4:

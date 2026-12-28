@@ -735,6 +735,71 @@ async def test_the_same_change_at_an_exact_device_is_corrected_at_once_every_tim
         await commands(w, 24)
 
 
+CONTACT = "binary_sensor.window"
+
+
+async def window_open(world, frost=7.5, **kw):
+    """The window is open and the frost setpoint not sent yet."""
+    w = warm(world, 21.5, cfg={"window_sensors": [CONTACT], "window_open_delay": 0, "window_close_delay": 0,
+                               "window_open_temp": frost}, **kw)
+    w.states[CONTACT] = ["off", {}]
+    await commands(w, 2)
+    w.states[CONTACT][0] = "on"
+    return w
+
+
+@pytest.mark.parametrize("rounds", [math.floor, math.ceil])
+async def test_an_open_window_does_not_repeat_the_command_forever(world, rounds):
+    w = await window_open(world)
+    answers(w, rounds)
+    sent = await commands(w, EIGHT_HOURS)
+    assert sent[0] == [7.5] and w.sp() == rounds(7.5)
+    assert 2 <= sum(map(len, sent)) <= 10
+
+
+async def test_window_open_and_close_are_sent_at_once_while_a_repetition_waits(world):
+    w = await window_open(world)
+    answers(w, math.floor)
+    for _ in range(3):
+        w.states[CONTACT][0] = "on"
+        assert (await commands(w, 24))[0] == [7.5]
+        w.states[CONTACT][0] = "off"
+        assert (await commands(w, 24))[0] == [21.5]
+
+
+async def test_a_change_at_the_device_while_the_window_is_open_is_corrected_at_once(world):
+    w = await window_open(world)
+    answers(w, math.floor)
+    await commands(w, 24)
+    for changed in (8.0, 21.0, 5.0):
+        w.states[TRV][1]["temperature"] = changed
+        assert await commands(w, 1) == [[7.5]], changed
+
+
+async def test_a_lost_window_command_is_repeated_in_every_cycle(world):
+    w = await window_open(world)
+    answers(w, lambda sent: None)
+    assert await commands(w, 24) == [[7.5]] * 24
+
+
+async def test_a_failed_window_command_is_repeated_in_every_cycle(world):
+    w = await window_open(world)
+    w.states[TRV][1]["temperature"] = 7.0
+
+    def refuse(domain, service, data):
+        raise RuntimeError("device rejected the command")
+    w.on_call = refuse
+    assert await commands(w, 24) == [[7.5]] * 24
+
+
+async def test_an_exact_device_that_loses_the_window_setpoint_gets_it_back_at_once(world):
+    w = await window_open(world)
+    for _ in range(3):
+        w.states[TRV][1]["temperature"] = 7.0
+        assert await commands(w, 2) == [[7.5], []]
+        await commands(w, 24)
+
+
 async def test_other_trvs_stay_deterministic(world):
     w = await zone(world, trim=0.1)
     w.zr.setpoint_tpi.devices = "something"

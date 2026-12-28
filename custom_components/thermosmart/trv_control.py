@@ -996,7 +996,7 @@ class TRVControlMixin:
         if target is None:
             if recommendation.get("window_open"):
                 effective_frost = cfg.get(CONF_WINDOW_OPEN_TEMP, WINDOW_OPEN_SETPOINT)
-                # Collect (entity_id, frost_temp, coro) so results can be paired with entities.
+                # Collect (entity_id, frost_temp, reported, coro) so results can be paired with entities.
                 _frost_pending: list = []
                 for entity_id in cfg.get("climate_entities", []):
                     state = self._get_trv_state(entity_id)
@@ -1043,13 +1043,14 @@ class TRVControlMixin:
                         self.hass, state.attributes.get("temperature"))
                     if (not self.maintenance_return_due(entity_id, frost_temp, current_setpoint_c)
                             and current_setpoint_c is not None
-                            and abs(current_setpoint_c - frost_temp) < 0.3):
-                        # Already holding the window-open/frost setpoint — satisfied,
-                        # no new write. M1: record the ACTUAL observed setpoint, not
-                        # the requested frost value.
+                            and (self._repetition_waits(entity_id, frost_temp, current_setpoint_c)
+                                 or abs(current_setpoint_c - frost_temp) < 0.3)):
+                        # Already holding the window-open/frost setpoint, or as close
+                        # as it can — satisfied, no new write. M1: record the ACTUAL
+                        # observed setpoint, not the requested frost value.
                         stats.record_held()
                         continue
-                    _frost_pending.append((entity_id, frost_temp, async_device_command(
+                    _frost_pending.append((entity_id, frost_temp, current_setpoint_c, async_device_command(
                         self, "climate", "set_temperature",
                         {"entity_id": entity_id,
                          "temperature": from_internal_temperature_c(self.hass, frost_temp)},
@@ -1057,8 +1058,8 @@ class TRVControlMixin:
                     )))
                 if _frost_pending:
                     _results = await asyncio.gather(
-                        *[coro for _, _, coro in _frost_pending], return_exceptions=True)
-                    for (eid, sp, _), result in zip(_frost_pending, _results):
+                        *[coro for *_, coro in _frost_pending], return_exceptions=True)
+                    for (eid, sp, reported, _), result in zip(_frost_pending, _results):
                         if isinstance(result, BaseException):
                             _LOGGER.debug(
                                 "ThermoSmart '%s': window-open setpoint failed for %s: %s",
@@ -1066,7 +1067,7 @@ class TRVControlMixin:
                             )
                             stats.record(result, entity_id=eid)
                         else:
-                            self._last_written_setpoints[eid] = sp  # success only
+                            self._note_setpoint_sent(eid, sp, reported)  # success only
                             stats.record(None)
                 # Immediately reflect the written frost temp in the sensor display.
                 # Without this, the display fallback (which runs before _apply_temperature)

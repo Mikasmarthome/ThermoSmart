@@ -14,7 +14,7 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import State
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
-from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     mock_restore_cache,
@@ -262,6 +262,77 @@ async def test_whole_degrees_fahrenheit_do_not_repeat_the_command_forever(hass):
     assert trv._attr_target_temperature == pytest.approx(21.0)
     assert hass.states.get("climate.trv_a").attributes["temperature"] == 70
     assert 1 <= len(trv.calls) <= 12
+    await _unload_all(hass, trv)
+
+
+async def _settled_at_21(hass, units):
+    """The device holds 21.0 °C; in Fahrenheit Home Assistant shows it as 70 °F."""
+    hass.config.units = units
+    (trv,) = await add_trvs(hass, "trv_a")
+    entry = zone_entry(hass, "a", schedule_enabled=False, comfort_temp=21.0)
+    set_sensor(hass, "temp_a", 21.1)
+    await setup_entry(hass, entry)
+    coordinator = await _activate(hass, entry)
+    assert trv._attr_target_temperature == pytest.approx(21.0)
+    trv.calls.clear()
+    return trv, coordinator
+
+
+@pytest.mark.parametrize("units", [METRIC_SYSTEM, US_CUSTOMARY_SYSTEM], ids=["C", "F"])
+async def test_a_report_without_a_new_setpoint_starts_no_cycle(hass, caplog, units):
+    trv, coordinator = await _settled_at_21(hass, units)
+    cycles = _SlowCycle(coordinator)
+    cycles.gate.set()
+    caplog.clear()
+    caplog.set_level(logging.INFO, logger="custom_components.thermosmart")
+    for temperature in (19.0, 20.0, 22.0):
+        trv._attr_current_temperature = temperature
+        trv.async_write_ha_state()
+        await spin()
+        await advance(hass, 15)
+    assert "manual TRV change detected" not in caplog.text
+    assert cycles.entered == 0 and trv.calls == []
+    await _unload_all(hass, trv)
+
+
+@pytest.mark.parametrize("units", [METRIC_SYSTEM, US_CUSTOMARY_SYSTEM], ids=["C", "F"])
+@pytest.mark.parametrize("changed", [18.0, 20.0, 22.0, 25.0])
+async def test_a_change_at_the_device_is_corrected_at_once(hass, caplog, units, changed):
+    trv, coordinator = await _settled_at_21(hass, units)
+    cycles = _SlowCycle(coordinator)
+    cycles.gate.set()
+    caplog.clear()
+    caplog.set_level(logging.INFO, logger="custom_components.thermosmart")
+    _stale(trv, changed)
+    await spin()
+    await advance(hass, 15)
+    await spin()
+    assert cycles.entered >= 1 and trv.calls == [pytest.approx(21.0)]
+    assert trv._attr_target_temperature == pytest.approx(21.0)
+    assert coordinator._override is None
+    (line,) = [r.getMessage() for r in caplog.records if "manual TRV change detected" in r.getMessage()]
+    logged = float(line.split("(")[1].split("°C")[0])
+    assert logged == pytest.approx(changed, abs=0.35), "logged in Celsius"
+    await _unload_all(hass, trv)
+
+
+@pytest.mark.parametrize("units", [METRIC_SYSTEM, US_CUSTOMARY_SYSTEM], ids=["C", "F"])
+@pytest.mark.parametrize(("changed", "expected"), [(None, 1), (25.0, 2)])
+async def test_only_a_changed_setpoint_during_a_cycle_starts_another_one(hass, units, changed, expected):
+    trv, coordinator = await _settled_at_21(hass, units)
+    slow = _SlowCycle(coordinator)
+    running = hass.async_create_task(coordinator.async_refresh())
+    await spin()
+    trv._attr_current_temperature = 19.0
+    if changed is not None:
+        trv._attr_target_temperature = changed
+    trv.async_write_ha_state()
+    await spin()
+    slow.gate.set()
+    await asyncio.wait_for(running, 5)
+    await hass.async_block_till_done()
+    assert slow.entered == expected
+    assert trv._attr_target_temperature == pytest.approx(21.0)
     await _unload_all(hass, trv)
 
 

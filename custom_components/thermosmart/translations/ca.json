@@ -44,7 +44,6 @@
           "vacation_temp": "Temperatura de vacances (protecció antigelada)",
           "eco_temp": "Temperatura eco (estalvi d'energia, entre nocturna i confort)",
           "window_open_temp": "Temperatura amb finestra oberta",
-          "temp_tolerance": "Tolerancia de temperatura – llindar d'actualització del punt de consigna",
           "schedule_enabled": "Activar horari",
           "sched_wd_morning": "Dia feiner: Confort des de",
           "sched_wd_night": "Dia feiner: Nit des de",
@@ -59,8 +58,7 @@
           "sched_we_night": "La temperatura nocturna s'aplica a partir d'aquesta hora",
           "away_temp": "S'aplica automàticament només si la detecció de presència està configurada (Pas 3). Pot establir-se manualment a través del selector de mode.",
           "eco_temp": "S'utilitza quan el selector de mode s'estableix manualment en 'Eco'. No s'aplica automàticament.",
-          "window_open_temp": "Temperatura objectiu mentre una finestra és oberta. Per a termostats que no admeten valors molt baixos, useu un valor més alt com ara 10 °C.",
-          "temp_tolerance": "Canvi mínim al punt de consigna TRV calculat abans que ThermoSmart enviï una nova actualització. Redueix les escriptures innecessàries al termòstat. 0,5 °C funciona bé per a la majoria d'habitacions."
+          "window_open_temp": "Temperatura objectiu mentre una finestra és oberta. Per a termostats que no admeten valors molt baixos, useu un valor més alt com ara 10 °C."
         }
       },
       "presence": {
@@ -148,7 +146,6 @@
           "vacation_temp": "Temperatura de vacances",
           "eco_temp": "Temperatura eco",
           "window_open_temp": "Temperatura amb finestra oberta",
-          "temp_tolerance": "Tolerància de temperatura",
           "schedule_enabled": "Activar horari",
           "sched_wd_morning": "Dia feiner: Confort des de",
           "sched_wd_night": "Dia feiner: Nit des de",
@@ -163,8 +160,7 @@
           "sched_we_night": "La temperatura nocturna s'aplica a partir d'aquesta hora",
           "away_temp": "S'aplica automàticament només si la detecció de presència està configurada (Pas 3). Pot establir-se manualment a través del selector de mode.",
           "eco_temp": "S'utilitza quan el selector de mode s'estableix manualment en 'Eco'. No s'aplica automàticament.",
-          "window_open_temp": "Temperatura objectiu mentre una finestra és oberta. Per a termostats que no admeten valors molt baixos, useu un valor més alt com ara 10 °C.",
-          "temp_tolerance": "Canvi mínim al punt de consigna TRV calculat abans que ThermoSmart enviï una nova actualització. Redueix les escriptures innecessàries al termòstat. 0,5 °C funciona bé per a la majoria d'habitacions."
+          "window_open_temp": "Temperatura objectiu mentre una finestra és oberta. Per a termostats que no admeten valors molt baixos, useu un valor més alt com ara 10 °C."
         }
       },
       "presence": {

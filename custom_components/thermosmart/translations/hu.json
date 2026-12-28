@@ -44,7 +44,6 @@
           "vacation_temp": "Vakációs hőmérséklet (fagyvédelem)",
           "eco_temp": "Eco hőmérséklet (energiatakarékos, éjszakai és kényelmi között)",
           "window_open_temp": "Hőmérséklet nyitott ablakkal",
-          "temp_tolerance": "Hőmérsékleti tűréshatár – küszöb a beállítási pont frissítéséhez",
           "schedule_enabled": "Időbeli ütemterv engedélyezése",
           "sched_wd_morning": "Hétköznap: Komfort-tól",
           "sched_wd_night": "Hétköznap: Éjszaka-tól",
@@ -59,8 +58,7 @@
           "sched_we_night": "Az éjszakai hőmérséklet ettől az időponttól érvényes",
           "away_temp": "Csak akkor kerül automatikusan alkalmazásra, ha a jelenlétérzékelés konfigurálva van (3. lépés). Manuálisan is beállítható az üzemmód-választón keresztül.",
           "eco_temp": "Akkor használatos, ha az üzemmód-választót manuálisan 'Eco'-ra állítják. Nem aktiválódik automatikusan.",
-          "window_open_temp": "Célhőmérséklet, amíg egy ablak nyitva van. Az olyan termosztátokhoz, amelyek nem támogatnak nagyon alacsony értékeket, használjon magasabb értéket, például 10 °C-ot.",
-          "temp_tolerance": "A TRV számított beállítási pontjának minimális változása, mielőtt a ThermoSmart új frissítést küld. Csökkenti a termosztatba való felesleges írásokat. 0,5 °C a legtöbb szobában jól működik."
+          "window_open_temp": "Célhőmérséklet, amíg egy ablak nyitva van. Az olyan termosztátokhoz, amelyek nem támogatnak nagyon alacsony értékeket, használjon magasabb értéket, például 10 °C-ot."
         }
       },
       "presence": {
@@ -148,7 +146,6 @@
           "vacation_temp": "Vakációs hőmérséklet",
           "eco_temp": "Eco hőmérséklet",
           "window_open_temp": "Hőmérséklet nyitott ablakkal",
-          "temp_tolerance": "Hőmérsékleti tűréshatár",
           "schedule_enabled": "Időbeli ütemterv engedélyezése",
           "sched_wd_morning": "Hétköznap: Komfort-tól",
           "sched_wd_night": "Hétköznap: Éjszaka-tól",
@@ -163,8 +160,7 @@
           "sched_we_night": "Az éjszakai hőmérséklet ettől az időponttól érvényes",
           "away_temp": "Csak akkor kerül automatikusan alkalmazásra, ha a jelenlétérzékelés konfigurálva van (3. lépés). Manuálisan is beállítható az üzemmód-választón keresztül.",
           "eco_temp": "Akkor használatos, ha az üzemmód-választót manuálisan 'Eco'-ra állítják. Nem aktiválódik automatikusan.",
-          "window_open_temp": "Célhőmérséklet, amíg egy ablak nyitva van. Az olyan termosztátokhoz, amelyek nem támogatnak nagyon alacsony értékeket, használjon magasabb értéket, például 10 °C-ot.",
-          "temp_tolerance": "A TRV számított beállítási pontjának minimális változása, mielőtt a ThermoSmart új frissítést küld. Csökkenti a termosztatba való felesleges írásokat. 0,5 °C a legtöbb szobában jól működik."
+          "window_open_temp": "Célhőmérséklet, amíg egy ablak nyitva van. Az olyan termosztátokhoz, amelyek nem támogatnak nagyon alacsony értékeket, használjon magasabb értéket, például 10 °C-ot."
         }
       },
       "presence": {

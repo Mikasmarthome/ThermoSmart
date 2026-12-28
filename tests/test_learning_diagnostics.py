@@ -268,7 +268,7 @@ def _coord(states, *, active=True, direct=()):
                            _auto_valve_limit_map={"climate.a": {"opening": "number.open", "closing": "number.close"}})
 
 
-CFG = {"climate_entities": ["climate.a", "climate.b"], "temp_tolerance": 0.5}
+CFG = {"climate_entities": ["climate.a", "climate.b"]}
 
 
 def test_a_demand_without_a_report_is_inferred_and_labelled_so():
@@ -278,6 +278,15 @@ def test_a_demand_without_a_report_is_inferred_and_labelled_so():
     assert a["heating_source"] == "inferred_from_demand" and a["heating"] is True
     assert a["reported_hvac_action"] is None and a["delivered_heat"] == "not_measured"
     assert a["commanded"] == {"kind": "setpoint", "setpoint_c": 22.0}
+
+
+def test_a_stored_tolerance_of_older_versions_does_not_change_the_demand():
+    c = _coord({"climate.a": _St("heat"), "climate.b": _St("heat")})
+    for room, below in ((20.4, True), (20.6, False)):
+        rec = {"current_temp": room, "effective_target": 21.0, "tpi_duty_cycle": 0.0}
+        a = activity.build_heating_activity(c, {**CFG, "temp_tolerance": 2.0}, rec)
+        assert a["requested_demand"]["room_below_target"] is below
+        assert a == activity.build_heating_activity(c, CFG, rec)
 
 
 def test_a_device_report_wins_over_the_demand():

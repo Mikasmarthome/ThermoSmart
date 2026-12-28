@@ -61,7 +61,6 @@ def make_zone_config(**overrides) -> dict:
         "vacation_temp": 12.0,
         "eco_temp": 19.0,
         "window_open_temp": 5.0,
-        "temp_tolerance": 0.5,
         "schedule_enabled": True,
         "sched_wd_morning": "06:00",
         "sched_wd_night": "22:00",

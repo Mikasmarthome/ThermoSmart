@@ -48,6 +48,7 @@ from .const import (
     SENSOR_OUTAGE_FLAP_RECOVERY_SECONDS,
     SENSOR_OUTAGE_MAX_ATTEMPTS,
     SENSOR_OUTAGE_RETRY_SECONDS,
+    SETPOINT_TOLERANCE_C,
     WINDOW_OPEN_SETPOINT,
     TPI_VALVE_BUMP_PCT,
     TPI_VALVE_BUMP_DELAY,
@@ -1049,7 +1050,7 @@ class TRVControlMixin:
             return stats
 
         trv_setpoint = recommendation.get("trv_setpoint", target)
-        tolerance = recommendation.get("_setpoint_tolerance", cfg.get("temp_tolerance", 0.5))
+        tolerance = recommendation.get("_setpoint_tolerance", SETPOINT_TOLERANCE_C)
         # (§5) boost-release intent: the controller is in the at-target
         # suppression regime (hysteresis-aware) and therefore commands no positive
         # boost this cycle. Any device setpoint still sitting above the device-resolved
@@ -1087,8 +1088,8 @@ class TRVControlMixin:
                 # (§5) corrective-reduction override: while the controller is in
                 # the boost-release regime, a DOWNWARD move to the device-RESOLVED
                 # control setpoint must dispatch even when the drop is smaller than the
-                # configured tolerance. Otherwise a large tolerance (e.g. 2.0°C) leaves
-                # an obsolete boosted setpoint stranded on the device. The test is
+                # tolerance. Otherwise an obsolete boosted setpoint stays
+                # stranded on the device. The test is
                 # purely against the per-device effective setpoint (no adjusted_target
                 # comparison), so it is correct under weather offsets, step-snap and
                 # device-minimum clamps. It is strictly downward (never forces an upward

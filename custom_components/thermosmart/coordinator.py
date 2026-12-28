@@ -1352,7 +1352,7 @@ class ThermoSmartCoordinator(
                         outdoor=_outdoor,
                         devices=self._trv_kinds(cfg), recovering=self._recovery.active)
                     recommendation["tpi_setpoint_adaptation"] = _setpoint_tpi.get("diag")
-                _grid = self._adaptive_setpoint_grid(cfg, _setpoint_trvs)
+                _grid = self._adaptive_setpoint_grid(_setpoint_trvs)
                 _pulse = bool(_setpoint_tpi.get("pulse"))
                 if _grid is None and _setpoint_tpi.get("adaptive") and not _pulse:
                     _setpoint_tpi["diag"].update(applied=False, reason="setpoint_steps_too_coarse")
@@ -1537,7 +1537,7 @@ class ThermoSmartCoordinator(
                                 100.0, (trv_setpoint - tpi_room) / TPI_MAX_BOOST_CELSIUS * 100.0))
 
                 # Lets the dispatch release an obsolete raised setpoint even within the
-                # configured tolerance (see _apply_temperature). Hysteresis-aware.
+                # tolerance (see _apply_temperature). Hysteresis-aware.
                 recommendation["_at_target_boost_hold"] = bool(self._boost_suppress_hold)
 
                 recommendation["trv_setpoint"] = trv_setpoint
@@ -1886,7 +1886,7 @@ class ThermoSmartCoordinator(
                             adaptive=bool(recommendation.get("tpi_setpoint_adaptive")),
                             recovering=self._adaptive_setpoint.recovering,
                             duty=(recommendation.get("tpi_duty_cycle") or 0.0) / 100.0,
-                            fine_steps=self._adaptive_setpoint_grid(cfg, _trvs) is not None,
+                            fine_steps=self._adaptive_setpoint_grid(_trvs) is not None,
                             commands=sum(e in _sp_stats.effective_setpoints_by_entity
                                          for e in _trvs) / len(_trvs),
                             devices=self._trv_kinds(cfg))
@@ -1937,9 +1937,9 @@ class ThermoSmartCoordinator(
     def _trv_kinds(self, cfg: dict) -> list[str]:
         return [f"{e}:{self._direct_valve(e)}" for e in cfg.get("climate_entities", []) if e]
 
-    def _adaptive_setpoint_grid(self, cfg: dict, trvs: list[str]) -> float | None:
+    def _adaptive_setpoint_grid(self, trvs: list[str]) -> float | None:
         """Smallest setpoint change worth a command, or None: too coarse for small corrections."""
-        steps = [AdaptiveSetpoint.GRID_K, finite_float(cfg.get("temp_tolerance")) or 0.0]
+        steps = [AdaptiveSetpoint.GRID_K]
         for entity_id in trvs:
             state = self.hass.states.get(entity_id)
             if state is not None:

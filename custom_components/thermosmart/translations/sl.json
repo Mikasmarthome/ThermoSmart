@@ -44,7 +44,6 @@
           "vacation_temp": "Počitniška temperatura (zaščita pred zmrzovanjem)",
           "eco_temp": "Eco temperatura (varčevanje z energijo, med nočno in udobno)",
           "window_open_temp": "Temperatura pri odprtem oknu",
-          "temp_tolerance": "Temperaturna toleranca – prag za posodobitev nastavitvene točke",
           "schedule_enabled": "Aktivacija časovnega urnika",
           "sched_wd_morning": "Delavnik: Udobje od",
           "sched_wd_night": "Delavnik: Noč od",
@@ -59,8 +58,7 @@
           "sched_we_night": "Nočna temperatura velja od tega časa",
           "away_temp": "Samodejno se uporabi samo, ko je konfigurirana zaznava prisotnosti (Korak 3). Lahko se nastavi tudi ročno prek izbirnika načina.",
           "eco_temp": "Uporablja se, ko je izbirnik načina ročno nastavljen na 'Eco'. Ne aktivira se samodejno.",
-          "window_open_temp": "Ciljna temperatura, ko je okno odprto. Za termostate, ki ne podpirajo zelo nizkih vrednosti, uporabite višjo vrednost, npr. 10 °C.",
-          "temp_tolerance": "Minimalna sprememba izračunane nastavitvene točke TRV, preden ThermoSmart pošlje novo posodobitev. Zmanjša nepotrebno pisanje v termostat. 0,5 °C deluje dobro za večino sob."
+          "window_open_temp": "Ciljna temperatura, ko je okno odprto. Za termostate, ki ne podpirajo zelo nizkih vrednosti, uporabite višjo vrednost, npr. 10 °C."
         }
       },
       "presence": {
@@ -148,7 +146,6 @@
           "vacation_temp": "Počitniška temperatura",
           "eco_temp": "Eco temperatura",
           "window_open_temp": "Temperatura pri odprtem oknu",
-          "temp_tolerance": "Temperaturna toleranca",
           "schedule_enabled": "Aktivacija časovnega urnika",
           "sched_wd_morning": "Delavnik: Udobje od",
           "sched_wd_night": "Delavnik: Noč od",
@@ -163,8 +160,7 @@
           "sched_we_night": "Nočna temperatura velja od tega časa",
           "away_temp": "Samodejno se uporabi samo, ko je konfigurirana zaznava prisotnosti (Korak 3). Lahko se nastavi tudi ročno prek izbirnika načina.",
           "eco_temp": "Uporablja se, ko je izbirnik načina ročno nastavljen na 'Eco'. Ne aktivira se samodejno.",
-          "window_open_temp": "Ciljna temperatura, ko je okno odprto. Za termostate, ki ne podpirajo zelo nizkih vrednosti, uporabite višjo vrednost, npr. 10 °C.",
-          "temp_tolerance": "Minimalna sprememba izračunane nastavitvene točke TRV, preden ThermoSmart pošlje novo posodobitev. Zmanjša nepotrebno pisanje v termostat. 0,5 °C deluje dobro za večino sob."
+          "window_open_temp": "Ciljna temperatura, ko je okno odprto. Za termostate, ki ne podpirajo zelo nizkih vrednosti, uporabite višjo vrednost, npr. 10 °C."
         }
       },
       "presence": {

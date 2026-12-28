@@ -44,7 +44,6 @@
           "vacation_temp": "Semestertemperatur (frostskydd)",
           "eco_temp": "Eco-temperatur (energisparande, mellan natt och komfort)",
           "window_open_temp": "Temperatur vid öppet fönster",
-          "temp_tolerance": "Temperaturtolerans – tröskel för börvärdesuppdatering",
           "schedule_enabled": "Aktivera tidsschema",
           "sched_wd_morning": "Vardag: Komfort från",
           "sched_wd_night": "Vardag: Natt från",
@@ -59,8 +58,7 @@
           "sched_we_night": "Natttemperaturen gäller från denna tid",
           "away_temp": "Tillämpas automatiskt bara om närvarodetektering är konfigurerad (Steg 3). Kan också ställas in manuellt via lägesväljaren.",
           "eco_temp": "Används när lägesväljaren manuellt är satt till 'Eco'. Aktiveras inte automatiskt.",
-          "window_open_temp": "Måltemperatur när ett fönster är öppet. För termostater som inte stödjer mycket låga börvärden, använd ett högre värde som t.ex. 10 °C.",
-          "temp_tolerance": "Minsta förändring av det beräknade TRV-börvärdet innan ThermoSmart skickar en ny uppdatering. Minskar onödiga skrivningar till termostaten. 0,5 °C fungerar bra för de flesta rum."
+          "window_open_temp": "Måltemperatur när ett fönster är öppet. För termostater som inte stödjer mycket låga börvärden, använd ett högre värde som t.ex. 10 °C."
         }
       },
       "presence": {
@@ -148,7 +146,6 @@
           "vacation_temp": "Semestertemperatur",
           "eco_temp": "Eco-temperatur",
           "window_open_temp": "Temperatur vid öppet fönster",
-          "temp_tolerance": "Temperaturtolerans",
           "schedule_enabled": "Aktivera tidsschema",
           "sched_wd_morning": "Vardag: Komfort från",
           "sched_wd_night": "Vardag: Natt från",
@@ -163,8 +160,7 @@
           "sched_we_night": "Natttemperaturen gäller från denna tid",
           "away_temp": "Tillämpas automatiskt bara om närvarodetektering är konfigurerad (Steg 3). Kan också ställas in manuellt via lägesväljaren.",
           "eco_temp": "Används när lägesväljaren manuellt är satt till 'Eco'. Aktiveras inte automatiskt.",
-          "window_open_temp": "Måltemperatur när ett fönster är öppet. För termostater som inte stödjer mycket låga börvärden, använd ett högre värde som t.ex. 10 °C.",
-          "temp_tolerance": "Minsta förändring av det beräknade TRV-börvärdet innan ThermoSmart skickar en ny uppdatering. Minskar onödiga skrivningar till termostaten. 0,5 °C fungerar bra för de flesta rum."
+          "window_open_temp": "Måltemperatur när ett fönster är öppet. För termostater som inte stödjer mycket låga börvärden, använd ett högre värde som t.ex. 10 °C."
         }
       },
       "presence": {

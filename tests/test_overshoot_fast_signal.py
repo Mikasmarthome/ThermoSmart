@@ -34,7 +34,6 @@ _CFG = {
     "temp_sensors": [_TEMP],
     "climate_entities": [_TRV],
     "window_sensors": [],
-    "temp_tolerance": 0.5,
     "schedule_enabled": True,
 }
 # outdoor 10°C → small positive outdoor feed-forward term in compute_tpi

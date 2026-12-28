@@ -44,7 +44,6 @@
           "vacation_temp": "Lomalämpötila (pakkassuoja)",
           "eco_temp": "Eco-lämpötila (energiansäästö, yön ja mukavuuden välillä)",
           "window_open_temp": "Lämpötila ikkuna auki",
-          "temp_tolerance": "Lämpötilansietokyky – kynnysarvo asetuspisteen päivitykselle",
           "schedule_enabled": "Ota aikataulu käyttöön",
           "sched_wd_morning": "Arkipäivä: Mukavuus alkaen",
           "sched_wd_night": "Arkipäivä: Yö alkaen",
@@ -59,8 +58,7 @@
           "sched_we_night": "Yölämpötila on voimassa tästä ajasta alkaen",
           "away_temp": "Käytetään automaattisesti vain, kun läsnäolon tunnistus on määritetty (Vaihe 3). Voidaan myös asettaa manuaalisesti tilavalitsimen kautta.",
           "eco_temp": "Käytetään, kun tilavalitsin asetetaan manuaalisesti arvoon 'Eco'. Ei aktivoidu automaattisesti.",
-          "window_open_temp": "Tavoitelämpötila, kun ikkuna on auki. Termostaateille, jotka eivät tue erittäin matalia asetuksia, käytä korkeampaa arvoa, kuten 10 °C.",
-          "temp_tolerance": "Lasketun TRV-asetuspisteen vähimmäismuutos ennen kuin ThermoSmart lähettää uuden päivityksen. Vähentää tarpeettomia kirjoituksia termostaattiin. 0,5 °C toimii hyvin useimmissa huoneissa."
+          "window_open_temp": "Tavoitelämpötila, kun ikkuna on auki. Termostaateille, jotka eivät tue erittäin matalia asetuksia, käytä korkeampaa arvoa, kuten 10 °C."
         }
       },
       "presence": {
@@ -148,7 +146,6 @@
           "vacation_temp": "Lomalämpötila",
           "eco_temp": "Eco-lämpötila",
           "window_open_temp": "Lämpötila ikkuna auki",
-          "temp_tolerance": "Lämpötilansietokyky",
           "schedule_enabled": "Ota aikataulu käyttöön",
           "sched_wd_morning": "Arkipäivä: Mukavuus alkaen",
           "sched_wd_night": "Arkipäivä: Yö alkaen",
@@ -163,8 +160,7 @@
           "sched_we_night": "Yölämpötila on voimassa tästä ajasta alkaen",
           "away_temp": "Käytetään automaattisesti vain, kun läsnäolon tunnistus on määritetty (Vaihe 3). Voidaan myös asettaa manuaalisesti tilavalitsimen kautta.",
           "eco_temp": "Käytetään, kun tilavalitsin asetetaan manuaalisesti arvoon 'Eco'. Ei aktivoidu automaattisesti.",
-          "window_open_temp": "Tavoitelämpötila, kun ikkuna on auki. Termostaateille, jotka eivät tue erittäin matalia asetuksia, käytä korkeampaa arvoa, kuten 10 °C.",
-          "temp_tolerance": "Lasketun TRV-asetuspisteen vähimmäismuutos ennen kuin ThermoSmart lähettää uuden päivityksen. Vähentää tarpeettomia kirjoituksia termostaattiin. 0,5 °C toimii hyvin useimmissa huoneissa."
+          "window_open_temp": "Tavoitelämpötila, kun ikkuna on auki. Termostaateille, jotka eivät tue erittäin matalia asetuksia, käytä korkeampaa arvoa, kuten 10 °C."
         }
       },
       "presence": {

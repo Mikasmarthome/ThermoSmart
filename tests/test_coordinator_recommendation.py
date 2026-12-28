@@ -32,7 +32,6 @@ _CFG = {
     "vacation_temp": 12.0,
     "eco_temp": 19.0,
     "window_open_temp": 5.0,
-    "temp_tolerance": 0.5,
     "temp_sensors": ["sensor.test_temp"],
     "climate_entities": ["climate.test_trv"],
     "window_sensors": [],

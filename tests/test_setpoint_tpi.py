@@ -548,17 +548,47 @@ async def test_without_an_outdoor_temperature_the_offset_is_that_of_a_mild_day(w
     assert z["tpi_setpoint_offset_c"] == pytest.approx(0.1 * (21.0 - 10.0)) and w.sp() == 22.0
 
 
-@pytest.mark.parametrize(("step", "tolerance", "applied"), [
-    (0.5, 0.5, True), (1.0, 0.5, True), (0.1, 1.0, True), (2.0, 0.5, False), (0.5, 2.0, False)])
-async def test_coarse_devices_and_tolerances(world, step, tolerance, applied):
-    w = await zone(world, trim=0.1, cfg={"temp_tolerance": tolerance})
+@pytest.mark.parametrize(("step", "applied"), [(0.1, True), (0.5, True), (1.0, True), (2.0, False)])
+async def test_coarse_devices(world, step, applied):
+    w = await zone(world, trim=0.1)
     w.states[TRV][1]["target_temp_step"] = step
     z = await w.cycle()
     assert z["tpi_setpoint_adaptive"] is applied
     if applied:
-        assert (w.sp() - 21.0) % max(step, tolerance, 0.5) == 0
+        assert (w.sp() - 21.0) % max(step, 0.5) == 0
     else:
         assert z["tpi_setpoint_adaptation"]["reason"] == "setpoint_steps_too_coarse"
+
+
+@pytest.mark.parametrize("stored", [None, 0.1, 2.0])
+async def test_a_target_change_of_half_a_degree_arrives(world, stored):
+    """In a warm room nothing but the new target moves the setpoint. ``stored``: the tolerance older
+    versions could be given; it stays in the entry and is ignored."""
+    w = world(room=21.5, trv_temp=20.0, cfg=None if stored is None else {"temp_tolerance": stored})
+    w.c.set_learning_switch(False)
+    w.c.set_active_control(True)
+    await w.cycle()
+    assert w.sp() == 21.0
+    for target in (21.5, 21.0):
+        w.c.set_override(target)
+        await w.cycle()
+        assert w.sp() == target
+
+
+@pytest.mark.parametrize("learned", [True, False])
+@pytest.mark.parametrize("stored", [0.1, 1.0, 2.0])
+async def test_a_stored_tolerance_of_older_versions_changes_nothing(world, stored, learned):
+    async def run(cfg):
+        w = await zone(world, trim=0.1, cfg=cfg)
+        w.c.set_learning_switch(learned)
+        seen = []
+        for room in (19.0, 19.6, 20.2, 20.6, 20.9, 21.0, 21.2, 21.1, 20.9, 20.7, 20.6, 20.8):
+            w.states[T][0] = str(room)
+            z = await w.cycle()
+            assert z["tpi_setpoint_adaptive"] is learned
+            seen.append((z["trv_setpoint"], w.sent("set_temperature")))
+        return seen
+    assert await run({"temp_tolerance": stored}) == await run(None)
 
 
 async def test_other_trvs_stay_deterministic(world):

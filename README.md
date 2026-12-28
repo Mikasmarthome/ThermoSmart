@@ -83,7 +83,7 @@ Add **ThermoSmart System** first (Summer mode select + Vacation switch), then ad
 | Step | Fields |
 |---|---|
 | **1 – Devices** | Zone name · TRVs · Temperature sensors *(optional)* · Humidity sensors · Window / door sensors · Window delays *(apply to window / door sensors; without one, ThermoSmart detects open windows from the temperature drop)* · Valve maintenance · Calibration invert |
-| **2 – Temperatures** | Comfort · Night · Away · Vacation · Eco · Tolerance · Weekday/weekend schedule times |
+| **2 – Temperatures** | Comfort · Night · Away · Vacation · Eco · Weekday/weekend schedule times |
 | **3 – Presence** | Person entities · Home zone · Arrival delay · Departure delay *(minutes; 0 = react immediately)* |
 | **4 – Weather** | Weather entity · Outdoor temp/humidity · Wind speed · Solar radiation · Precipitation |
 

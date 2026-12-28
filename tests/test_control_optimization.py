@@ -669,7 +669,8 @@ async def test_mixed_zones_are_never_pulsed(world):
 
 
 async def test_pulses_suit_devices_whose_steps_are_too_coarse_for_anything_else(world):
-    w = await pulse_zone(world, cfg={"temp_tolerance": 2.0})
+    w = await pulse_zone(world)
+    w.states[TRV][1]["target_temp_step"] = 2.0
     z = await w.cycle()
     assert z["tpi_setpoint_adaptive"] and w.zr.setpoint_tpi.may_smooth is False
 

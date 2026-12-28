@@ -266,14 +266,14 @@ class TestP1FastTransientGuard:
 # ════════════════════════════════════════════════════════════════════════════
 
 class TestP1CorrectiveDispatch:
-    async def _dispatch(self, *, device_temp, trv_setpoint, adjusted_target, tolerance,
+    async def _dispatch(self, *, device_temp, trv_setpoint, adjusted_target,
                         release_regime, climate_extra=None):
         from tests.helpers_ha_runtime import make_dispatching_coordinator
         states = {"temperature": device_temp}
         if climate_extra:
             states.update(climate_extra)
         coord = make_dispatching_coordinator(
-            {"temp_tolerance": tolerance, "comfort_temp": adjusted_target},
+            {"comfort_temp": adjusted_target},
             climate_entities=[_TRV],
             climate_states={_TRV: states},
         )
@@ -286,43 +286,43 @@ class TestP1CorrectiveDispatch:
     # ── the five confirmed suppression cases (device-resolved, not adjusted_target) ──
     @pytest.mark.asyncio
     async def test_case_weather_offset_plus_1(self):
-        """+1.0°C weather offset: control target 21.5 ≠ adjusted 20.5; release from 23.0."""
+        """+1.0°C weather offset: control target 21.5 ≠ adjusted 20.5; release from 21.9."""
         writes, _ = await self._dispatch(
-            device_temp=23.0, trv_setpoint=21.5, adjusted_target=20.5,
-            tolerance=2.0, release_regime=True)
+            device_temp=21.9, trv_setpoint=21.5, adjusted_target=20.5,
+            release_regime=True)
         assert len(writes) == 1 and float(writes[0]["data"]["temperature"]) == 21.5
 
     @pytest.mark.asyncio
     async def test_case_weather_offset_plus_0_5(self):
         writes, _ = await self._dispatch(
-            device_temp=22.0, trv_setpoint=21.0, adjusted_target=20.5,
-            tolerance=2.0, release_regime=True)
+            device_temp=21.3, trv_setpoint=21.0, adjusted_target=20.5,
+            release_regime=True)
         assert len(writes) == 1 and float(writes[0]["data"]["temperature"]) == 21.0
 
     @pytest.mark.asyncio
     async def test_case_device_step_1_0(self):
         """1.0°C device step snaps the resolved setpoint; release still dispatches."""
         writes, _ = await self._dispatch(
-            device_temp=22.0, trv_setpoint=20.5, adjusted_target=20.5,
-            tolerance=2.0, release_regime=True,
+            device_temp=21.4, trv_setpoint=20.6, adjusted_target=20.6,
+            release_regime=True,
             climate_extra={"target_temp_step": 1.0})
         assert len(writes) == 1
-        assert float(writes[0]["data"]["temperature"]) in (20.0, 21.0)  # snapped
+        assert float(writes[0]["data"]["temperature"]) == 21.0  # snapped
 
     @pytest.mark.asyncio
     async def test_case_device_step_0_5_target_20_3(self):
         writes, _ = await self._dispatch(
-            device_temp=22.0, trv_setpoint=20.3, adjusted_target=20.3,
-            tolerance=2.0, release_regime=True,
+            device_temp=20.9, trv_setpoint=20.3, adjusted_target=20.3,
+            release_regime=True,
             climate_extra={"target_temp_step": 0.5})
         assert len(writes) == 1  # snapped (20.0/20.5), dispatched despite < tolerance
 
     @pytest.mark.asyncio
     async def test_case_device_minimum_21(self):
-        """Device minimum 21°C clamps the resolved setpoint; release from 23.0 dispatches."""
+        """Device minimum 21°C clamps the resolved setpoint; release from 21.4 dispatches."""
         writes, _ = await self._dispatch(
-            device_temp=23.0, trv_setpoint=20.0, adjusted_target=20.0,
-            tolerance=2.0, release_regime=True,
+            device_temp=21.4, trv_setpoint=20.0, adjusted_target=20.0,
+            release_regime=True,
             climate_extra={"min_temp": 21.0})
         assert len(writes) == 1 and float(writes[0]["data"]["temperature"]) == 21.0
 
@@ -332,23 +332,23 @@ class TestP1CorrectiveDispatch:
         """Device already at the resolved setpoint → no redundant corrective write."""
         writes, _ = await self._dispatch(
             device_temp=20.5, trv_setpoint=20.5, adjusted_target=20.5,
-            tolerance=2.0, release_regime=True)
+            release_regime=True)
         assert writes == []
 
     @pytest.mark.asyncio
     async def test_no_release_regime_keeps_tolerance_dedup(self):
         """Outside the boost-release regime a within-tolerance change stays deduped."""
         writes, _ = await self._dispatch(
-            device_temp=22.0, trv_setpoint=20.5, adjusted_target=20.5,
-            tolerance=2.0, release_regime=False)
+            device_temp=20.9, trv_setpoint=20.5, adjusted_target=20.5,
+            release_regime=False)
         assert writes == []
 
     @pytest.mark.asyncio
     async def test_release_regime_never_forces_upward_write(self):
         """Release regime only dispatches DOWNWARD moves — an upward within-tol stays deduped."""
         writes, _ = await self._dispatch(
-            device_temp=20.0, trv_setpoint=21.0, adjusted_target=20.5,
-            tolerance=2.0, release_regime=True)
+            device_temp=20.6, trv_setpoint=21.0, adjusted_target=20.5,
+            release_regime=True)
         assert writes == []
 
 

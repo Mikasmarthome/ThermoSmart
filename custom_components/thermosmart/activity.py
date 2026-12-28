@@ -20,6 +20,7 @@ from datetime import datetime
 import re
 from typing import Any
 
+from .const import SETPOINT_TOLERANCE_C
 from .temperature_units import finite_float
 
 # About two hours of regular cycles. Kept in memory only.
@@ -138,9 +139,7 @@ def build_heating_activity(coordinator: Any, cfg: dict, recommendation: dict) ->
     target = finite_float(recommendation.get("effective_target"))
     if target is None:
         target = finite_float(recommendation.get("adjusted_target"))
-    tolerance = finite_float(cfg.get("temp_tolerance"))
-    tolerance = 0.5 if tolerance is None else tolerance
-    below = None if current is None or target is None else current < target - tolerance
+    below = None if current is None or target is None else current < target - SETPOINT_TOLERANCE_C
     demand = None
     if coordinator._active_control:
         demand = bool(below) if duty is None else (duty > 0.0 or bool(below))

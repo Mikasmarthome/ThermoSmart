@@ -44,7 +44,6 @@
           "vacation_temp": "Dovolenkový teplota (ochrana pred mrazom)",
           "eco_temp": "Eco teplota (úspora energie, medzi nočnou a komfortnou)",
           "window_open_temp": "Teplota pri otvorenom okne",
-          "temp_tolerance": "Teplotná tolerancia – prah aktualizácie žiadanej hodnoty",
           "schedule_enabled": "Aktivovať časový plán",
           "sched_wd_morning": "Pracovný deň: Komfort od",
           "sched_wd_night": "Pracovný deň: Noc od",
@@ -59,8 +58,7 @@
           "sched_we_night": "Nočná teplota platí od tohto času",
           "away_temp": "Použije sa automaticky len pri nakonfigurovanom rozpoznávaní prítomnosti (Krok 3). Možno nastaviť aj ručne prostredníctvom výberu režimu.",
           "eco_temp": "Použije sa, keď je výber režimu ručne nastavený na 'Eco'. Neaktivuje sa automaticky.",
-          "window_open_temp": "Cieľová teplota, keď je okno otvorené. Pre termostaty, ktoré nepodporujú veľmi nízke hodnoty, použite vyššiu hodnotu, napríklad 10 °C.",
-          "temp_tolerance": "Minimálna zmena vypočítanej žiadanej hodnoty TRV pred odoslaním novej aktualizácie ThermoSmartom. Znižuje zbytočné zápisy do termostatu. 0,5 °C funguje dobre pre väčšinu miestností."
+          "window_open_temp": "Cieľová teplota, keď je okno otvorené. Pre termostaty, ktoré nepodporujú veľmi nízke hodnoty, použite vyššiu hodnotu, napríklad 10 °C."
         }
       },
       "presence": {
@@ -148,7 +146,6 @@
           "vacation_temp": "Dovolenkový teplota",
           "eco_temp": "Eco teplota",
           "window_open_temp": "Teplota pri otvorenom okne",
-          "temp_tolerance": "Teplotná tolerancia",
           "schedule_enabled": "Aktivovať časový plán",
           "sched_wd_morning": "Pracovný deň: Komfort od",
           "sched_wd_night": "Pracovný deň: Noc od",
@@ -163,8 +160,7 @@
           "sched_we_night": "Nočná teplota platí od tohto času",
           "away_temp": "Použije sa automaticky len pri nakonfigurovanom rozpoznávaní prítomnosti (Krok 3). Možno nastaviť aj ručne prostredníctvom výberu režimu.",
           "eco_temp": "Použije sa, keď je výber režimu ručne nastavený na 'Eco'. Neaktivuje sa automaticky.",
-          "window_open_temp": "Cieľová teplota, keď je okno otvorené. Pre termostaty, ktoré nepodporujú veľmi nízke hodnoty, použite vyššiu hodnotu, napríklad 10 °C.",
-          "temp_tolerance": "Minimálna zmena vypočítanej žiadanej hodnoty TRV pred odoslaním novej aktualizácie ThermoSmartom. Znižuje zbytočné zápisy do termostatu. 0,5 °C funguje dobre pre väčšinu miestností."
+          "window_open_temp": "Cieľová teplota, keď je okno otvorené. Pre termostaty, ktoré nepodporujú veľmi nízke hodnoty, použite vyššiu hodnotu, napríklad 10 °C."
         }
       },
       "presence": {

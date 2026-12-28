@@ -372,9 +372,8 @@ class HandoverMixin:
                 for e in self.zone_cfg.get("climate_entities", []) if e)):
             self._lowered_for = None
         if self._lowered_for is not None:
-            # Neither the way down nor the way back may get lost in a wide configured tolerance.
-            recommendation["_setpoint_tolerance"] = min(
-                0.25, finite_float(self.zone_cfg.get("temp_tolerance")) or 0.25)
+            # Neither the way down nor the way back may get lost in the ordinary tolerance.
+            recommendation["_setpoint_tolerance"] = 0.25
 
     def _reports_below(self, entity_id: str, setpoint: float) -> bool:
         state = self.hass.states.get(entity_id)

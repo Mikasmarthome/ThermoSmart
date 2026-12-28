@@ -67,13 +67,11 @@ def _coord_with_svc(*, fail: bool = False, delay: float = 0.0) -> object:
 
 _CFG_ONE = {
     "climate_entities": ["climate.trv"],
-    "temp_tolerance": 0.5,
     "window_open_temp": WINDOW_OPEN_SETPOINT,
 }
 
 _CFG_TWO = {
     "climate_entities": ["climate.trv1", "climate.trv2"],
-    "temp_tolerance": 0.5,
     "window_open_temp": WINDOW_OPEN_SETPOINT,
 }
 

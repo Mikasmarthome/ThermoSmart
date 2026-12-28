@@ -44,7 +44,6 @@
           "vacation_temp": "Ferietemperatur (frostbeskyttelse)",
           "eco_temp": "Eco-temperatur (energibesparelse, mellem nat og komfort)",
           "window_open_temp": "Temperatur ved åbent vindue",
-          "temp_tolerance": "Temperaturtolerance – grænse for setpoint-opdatering",
           "schedule_enabled": "Aktivér tidsplan",
           "sched_wd_morning": "Hverdag: Komfort fra",
           "sched_wd_night": "Hverdag: Nat fra",
@@ -59,8 +58,7 @@
           "sched_we_night": "Nattemperaturen gælder fra dette tidspunkt",
           "away_temp": "Anvendes kun automatisk, når tilstedeværelsesgenkendelse er konfigureret (Trin 3). Kan også angives manuelt via tilstandsvælgeren.",
           "eco_temp": "Bruges når tilstandsvælgeren manuelt er sat til 'Eco'. Aktiveres ikke automatisk.",
-          "window_open_temp": "Måltemperatur, mens et vindue er åbent. For termostater, der ikke understøtter meget lave indstillinger, brug en højere værdi som f.eks. 10 °C.",
-          "temp_tolerance": "Minimumsændring af det beregnede TRV-indstillingspunkt, før ThermoSmart sender en ny opdatering. Reducerer unødvendige skrivninger til termostaten. 0,5 °C fungerer godt for de fleste rum."
+          "window_open_temp": "Måltemperatur, mens et vindue er åbent. For termostater, der ikke understøtter meget lave indstillinger, brug en højere værdi som f.eks. 10 °C."
         }
       },
       "presence": {
@@ -148,7 +146,6 @@
           "vacation_temp": "Ferietemperatur",
           "eco_temp": "Eco-temperatur",
           "window_open_temp": "Temperatur ved åbent vindue",
-          "temp_tolerance": "Temperaturtolerance",
           "schedule_enabled": "Aktivér tidsplan",
           "sched_wd_morning": "Hverdag: Komfort fra",
           "sched_wd_night": "Hverdag: Nat fra",
@@ -163,8 +160,7 @@
           "sched_we_night": "Nattemperaturen gælder fra dette tidspunkt",
           "away_temp": "Anvendes kun automatisk, når tilstedeværelsesgenkendelse er konfigureret (Trin 3). Kan også angives manuelt via tilstandsvælgeren.",
           "eco_temp": "Bruges når tilstandsvælgeren manuelt er sat til 'Eco'. Aktiveres ikke automatisk.",
-          "window_open_temp": "Måltemperatur, mens et vindue er åbent. For termostater, der ikke understøtter meget lave indstillinger, brug en højere værdi som f.eks. 10 °C.",
-          "temp_tolerance": "Minimumsændring af det beregnede TRV-indstillingspunkt, før ThermoSmart sender en ny opdatering. Reducerer unødvendige skrivninger til termostaten. 0,5 °C fungerer godt for de fleste rum."
+          "window_open_temp": "Måltemperatur, mens et vindue er åbent. For termostater, der ikke understøtter meget lave indstillinger, brug en højere værdi som f.eks. 10 °C."
         }
       },
       "presence": {

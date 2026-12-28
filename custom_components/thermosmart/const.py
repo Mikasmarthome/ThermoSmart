@@ -232,6 +232,9 @@ SENSOR_STALE_GAP_S = 1800
 # a 0.5°C-step TRV) so genuine cooling below target still re-enables boost
 # within one cycle.
 NEAR_TARGET_BOOST_HYSTERESIS_C = 0.3
+# Smallest difference between the setpoint a TRV reports and the wanted one that is worth a command.
+# Not above 0.5: a target change of half a degree has to reach the TRV.
+SETPOINT_TOLERANCE_C = 0.5
 
 # Fast-signal transient guard (°C).
 # The fast (unsmoothed) control signal has only the ±NOISE_FILTER_SPIKE_THRESHOLD

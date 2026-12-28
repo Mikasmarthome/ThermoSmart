@@ -153,9 +153,8 @@ async def test_a_lead_does_not_survive_a_gap(world):
     assert z["trv_setpoint"] == pytest.approx(deterministic(z, 20.0), abs=0.06)
 
 
-@pytest.mark.parametrize("tolerance", [0.5, 1.0, 2.0])
-async def test_a_wide_tolerance_leaves_no_device_below_the_target(world, tolerance):
-    w, _ = await coasting(world, cfg={"temp_tolerance": tolerance})
+async def test_no_device_stays_below_the_target(world):
+    w, _ = await coasting(world)
     assert w.sp() == 19.5
     w.states[T][0] = "20.9"
     for _ in range(6):
@@ -164,7 +163,7 @@ async def test_a_wide_tolerance_leaves_no_device_below_the_target(world, toleran
 
 
 async def test_the_way_back_is_repeated_until_the_device_reports_it(world):
-    w, _ = await coasting(world, cfg={"temp_tolerance": 2.0})
+    w, _ = await coasting(world)
     w.c.set_learning_switch(False)
     w.states[T][0] = "21.0"
 

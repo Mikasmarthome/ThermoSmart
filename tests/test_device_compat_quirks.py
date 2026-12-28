@@ -42,7 +42,6 @@ from tests.helpers import make_coordinator, make_state, set_hass_states
 
 _CFG = {
     "climate_entities": ["climate.trv"],
-    "temp_tolerance": 0.5,
     "window_open_temp": 5.0,
 }
 _TS = "2025-01-01T00:00:00+00:00"

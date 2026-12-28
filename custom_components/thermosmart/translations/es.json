@@ -44,7 +44,6 @@
           "vacation_temp": "Temperatura de vacaciones (protección antihelada)",
           "eco_temp": "Temperatura eco (ahorro de energía, entre nocturna y confort)",
           "window_open_temp": "Temperatura con ventana abierta",
-          "temp_tolerance": "Tolerancia de temperatura – umbral de actualización del setpoint",
           "schedule_enabled": "Activar horario",
           "sched_wd_morning": "Día de semana: Confort desde",
           "sched_wd_night": "Día de semana: Noche desde",
@@ -59,8 +58,7 @@
           "sched_we_night": "La temperatura nocturna se aplica a partir de esta hora",
           "away_temp": "Solo se aplica automáticamente cuando la detección de presencia está configurada (Paso 3). También se puede configurar manualmente mediante el selector de modo.",
           "eco_temp": "Se usa cuando el selector de modo se configura manualmente en 'Eco'. No se activa automáticamente.",
-          "window_open_temp": "Temperatura objetivo mientras una ventana está abierta. Para termostatos que no admiten consignas muy bajas, use un valor más alto como 10 °C.",
-          "temp_tolerance": "Cambio mínimo en el punto de ajuste TRV calculado antes de que ThermoSmart envíe una nueva actualización. Reduce las escrituras innecesarias al termostato. 0,5 °C funciona bien para la mayoría de habitaciones."
+          "window_open_temp": "Temperatura objetivo mientras una ventana está abierta. Para termostatos que no admiten consignas muy bajas, use un valor más alto como 10 °C."
         }
       },
       "presence": {
@@ -148,7 +146,6 @@
           "vacation_temp": "Temperatura de vacaciones",
           "eco_temp": "Temperatura eco",
           "window_open_temp": "Temperatura con ventana abierta",
-          "temp_tolerance": "Tolerancia de temperatura",
           "schedule_enabled": "Activar horario",
           "sched_wd_morning": "Día de semana: Confort desde",
           "sched_wd_night": "Día de semana: Noche desde",
@@ -163,8 +160,7 @@
           "sched_we_night": "La temperatura nocturna se aplica a partir de esta hora",
           "away_temp": "Solo se aplica automáticamente cuando la detección de presencia está configurada (Paso 3). También se puede configurar manualmente mediante el selector de modo.",
           "eco_temp": "Se usa cuando el selector de modo se configura manualmente en 'Eco'. No se activa automáticamente.",
-          "window_open_temp": "Temperatura objetivo mientras una ventana está abierta. Para termostatos que no admiten consignas muy bajas, use un valor más alto como 10 °C.",
-          "temp_tolerance": "Cambio mínimo en el punto de ajuste TRV calculado antes de que ThermoSmart envíe una nueva actualización. Reduce las escrituras innecesarias al termostato. 0,5 °C funciona bien para la mayoría de habitaciones."
+          "window_open_temp": "Temperatura objetivo mientras una ventana está abierta. Para termostatos que no admiten consignas muy bajas, use un valor más alto como 10 °C."
         }
       },
       "presence": {

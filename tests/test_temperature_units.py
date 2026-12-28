@@ -240,7 +240,7 @@ class TestClimateSetTemperatureDispatchConversion:
             }),
         })
         recommendation = {"adjusted_target": 21.0, "trv_setpoint": 21.0, "window_open": False}
-        await coord._apply_temperature({"climate_entities": ["climate.trv"], "temp_tolerance": 0.5},
+        await coord._apply_temperature({"climate_entities": ["climate.trv"]},
                                        recommendation)
 
         assert coord.hass.services.async_call.called
@@ -258,7 +258,7 @@ class TestClimateSetTemperatureDispatchConversion:
             }),
         })
         recommendation = {"adjusted_target": 21.0, "trv_setpoint": 21.0, "window_open": False}
-        await coord._apply_temperature({"climate_entities": ["climate.trv"], "temp_tolerance": 0.5},
+        await coord._apply_temperature({"climate_entities": ["climate.trv"]},
                                        recommendation)
         call_data = coord.hass.services.async_call.call_args[0][2]
         assert call_data["temperature"] == pytest.approx(21.0, abs=0.1)

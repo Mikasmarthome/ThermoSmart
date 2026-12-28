@@ -58,7 +58,6 @@ _BASE_DATA = {
     CONF_VACATION_TEMP: 12.0,
     CONF_ECO_TEMP: 18.0,
     CONF_WINDOW_OPEN_TEMP: 12.0,
-    "temp_tolerance": 0.5,
     CONF_SCHEDULE_ENABLED: True,
     CONF_SCHED_WD_MORNING: "06:00:00",
     CONF_SCHED_WD_NIGHT: "22:00:00",
@@ -82,7 +81,7 @@ _STEP_DEVICES = {k: _BASE_DATA[k] for k in [
 ]}
 _STEP_SCHEDULE = {k: _BASE_DATA[k] for k in [
     "comfort_temp", "night_temp", "away_temp", CONF_VACATION_TEMP, CONF_ECO_TEMP,
-    CONF_WINDOW_OPEN_TEMP, "temp_tolerance", CONF_SCHEDULE_ENABLED,
+    CONF_WINDOW_OPEN_TEMP, CONF_SCHEDULE_ENABLED,
     CONF_SCHED_WD_MORNING, CONF_SCHED_WD_NIGHT, CONF_SCHED_WE_MORNING, CONF_SCHED_WE_NIGHT,
 ]}
 _STEP_PRESENCE = {k: _BASE_DATA[k] for k in [
@@ -476,6 +475,17 @@ class TestOptionsHubOldConfigCompatibility:
         result = await _save_section(hass, form, {**_STEP_DEVICES, "name": "Neuer Name"})
         assert result["type"] == FlowResultType.CREATE_ENTRY
         assert result["data"]["name"] == "Neuer Name"
+
+    async def test_a_stored_tolerance_survives_without_a_field(self, hass, enable_custom_integrations):
+        """The setting is gone; its stored value stays, so that an older version finds it again."""
+        entry = _zone_entry(temp_tolerance=2.0)
+        entry.add_to_hass(hass)
+        hub = await _open_hub(hass, entry)
+        form = await _select_section(hass, hub, "schedule")
+        assert "temp_tolerance" not in {str(k) for k in form["data_schema"].schema}
+        result = await hass.config_entries.options.async_configure(form["flow_id"], _STEP_SCHEDULE)
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert result["data"]["temp_tolerance"] == 2.0
 
     async def test_legacy_learning_enabled_key_survives_without_ui_field(
         self, hass, enable_custom_integrations

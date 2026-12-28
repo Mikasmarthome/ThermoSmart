@@ -1043,3 +1043,71 @@ async def test_no_heat_for_less_than_an_hour_is_never_shown(world, caplog):
     shown, seen, _, _ = await _no_heat(world, cold_min=55, valve=False)
     assert not any(shown) and "HEATING FAILURE" not in caplog.text
     assert _minutes_until(seen["comfort_log"], seen["episodes"]) == 35 and seen["comfort_log"][-1] is False
+
+
+CONTACT = "binary_sensor.window"
+
+
+async def _room_follows(world, room_at, *, hours=6, contact_open=False):
+    """The room temperature is ``room_at(minutes)``, whatever the heating does. One cycle every 5 min.
+
+    Returns per cycle: shown as heating failure, heat requested, window open."""
+    w = world(room=room_at(0), cfg={"window_sensors": [CONTACT]} if contact_open else None)
+    if contact_open:
+        w.states[CONTACT] = ["off", {}]
+    w.c.set_active_control(True)
+    for _ in range(3):
+        await w.cycle()
+    if contact_open:
+        w.states[CONTACT][0] = "on"
+    seen = []
+    for minutes in range(0, hours * 60 + 1, 5):
+        w.states[T][0] = str(round(room_at(minutes), 1))
+        z = await w.cycle()
+        seen.append((z["heating_failure"], z["trv_setpoint"] - z["current_temp"] >= 2.0, z["window_open"]))
+    return seen
+
+
+def _falling(rate_per_hour):
+    return lambda minutes: 20.0 - rate_per_hour * minutes / 60
+
+
+@pytest.mark.parametrize("rate", [1.5, 2.0, 3.0])
+async def test_a_room_that_cools_fast_without_heat_is_shown_as_heating_failure(world, rate):
+    seen = await _room_follows(world, _falling(rate))
+    first = [failure for failure, _, _ in seen].index(True) * 5
+    assert 60 <= first <= 120
+    assert all(failure for failure, _, _ in seen[first // 5:]), "shown as long as the room keeps cooling"
+
+
+@pytest.mark.parametrize("rate", [0.6, 1.0])
+async def test_a_room_that_cools_slowly_has_a_heat_request_and_no_window_all_the_time(world, rate):
+    """Nothing but the rate itself keeps the slow rooms of the next test from being shown."""
+    seen = await _room_follows(world, _falling(rate))
+    assert all(requested and not window for _, requested, window in seen)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "Known gap: the slope comes from values rounded to 0.1 °C, and one cycle without a step "
+    "starts the waiting time anew. Below about 1.2 °C per hour the time is never reached."))
+@pytest.mark.parametrize("rate", [0.6, 1.0])
+async def test_a_room_that_cools_slowly_without_heat_is_shown_as_heating_failure(world, rate):
+    seen = await _room_follows(world, _falling(rate))
+    assert any(failure for failure, _, _ in seen)
+
+
+@pytest.mark.parametrize("room_at", [
+    pytest.param(lambda m: 18.0 - 0.01 * m if m < 30 else min(21.0, 17.7 + 0.03 * (m - 30)), id="start of heating"),
+    pytest.param(lambda m: 20.0 - 0.025 * m if m < 60 else min(21.0, 18.5 + 0.03 * (m - 60)), id="hot water for an hour"),
+    pytest.param(lambda m: 20.0 - 0.1 * m if m < 20 else min(21.0, 18.0 + 0.05 * (m - 20)), id="airing without a contact"),
+    pytest.param(lambda m: 18.5 + 1.5 * 0.5 ** (m / 40), id="radiator too small, the room settles lower"),
+])
+async def test_a_harmless_drop_is_not_shown_as_heating_failure(world, room_at):
+    seen = await _room_follows(world, room_at)
+    assert any(requested for _, requested, _ in seen)
+    assert not any(failure for failure, _, _ in seen)
+
+
+async def test_a_room_that_cools_with_an_open_window_contact_is_not_shown_as_heating_failure(world):
+    seen = await _room_follows(world, _falling(2.0), contact_open=True)
+    assert seen[-1][2] and not any(failure for failure, _, _ in seen)

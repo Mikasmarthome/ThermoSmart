@@ -16,7 +16,7 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .activity import build_heating_activity
+from .activity import build_heating_activity, refresh_reported_action
 from .learning_view import LearningStatusMixin
 from .handover import HandoverMixin
 from .sensor_outage import SensorOutageMixin
@@ -814,14 +814,17 @@ class ThermoSmartCoordinator(
             @callback
             def _handle_trv_change(event) -> None:
                 new = event.data.get("new_state")
-                if new is None:
-                    return
+                show = self._refresh_reported_action(self.data)
                 # TRV-only zone: keep display cache current when no external sensor.
-                if not temp_sensors:
+                if new is not None and not temp_sensors:
                     trv_t = self._read_trv_avg_temp(list(climate_entities))
                     if trv_t is not None:
                         self._live_temp = trv_t
-                        self.async_update_listeners()
+                        show = True
+                if show:
+                    self.async_update_listeners()
+                if new is None:
+                    return
                 if not self._active_control:
                     return
                 if self.maintenance_holds():
@@ -1112,7 +1115,16 @@ class ThermoSmartCoordinator(
         Newer Home Assistant serialises refreshes itself; the supported minimum (2024.12) does not,
         so two cycles could otherwise run at once and command the same devices."""
         async with self._cycle_lock:
-            return await self._async_run_cycle()
+            data = await self._async_run_cycle()
+            # A device may have answered this cycle's own command since the cycle read its report.
+            self._refresh_reported_action(data)
+            return data
+
+    def _refresh_reported_action(self, data: dict | None) -> bool:
+        """Show what the TRVs report now. No cycle, no command, nothing for Learning."""
+        zone = (data or {}).get("zone")
+        return bool(zone) and refresh_reported_action(
+            self.hass, self.zone_cfg.get("climate_entities", []), zone)
 
     async def _async_run_cycle(self) -> dict:
         if self._shutting_down:

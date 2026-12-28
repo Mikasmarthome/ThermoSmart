@@ -57,6 +57,33 @@ def reported_hvac_action(hass: Any, climate_entities: list[str]) -> tuple[str | 
     return action, reporting, total
 
 
+def _heating_state(action: str | None, demand: bool | None) -> tuple[bool | None, str]:
+    """(heating, where that comes from). A demand is only known under Active Control."""
+    if action is not None:
+        return action == "heating", SOURCE_REPORTED
+    if demand is not None:
+        return demand, SOURCE_INFERRED
+    return None, SOURCE_UNKNOWN
+
+
+def refresh_reported_action(hass: Any, climate_entities: list[str], zone: dict) -> bool:
+    """Bring what the devices report in a zone's activity block up to date, for display only.
+
+    Returns whether anything changed. The block is replaced, not edited: the entity's previous
+    state still refers to the old one, and Home Assistant would see no difference."""
+    old = zone.get("heating_activity")
+    if not old:
+        return False
+    action, reporting, total = reported_hvac_action(hass, climate_entities)
+    heating, source = _heating_state(action, old["requested_demand"]["active"])
+    new = {**old, "reported_hvac_action": action, "devices_reporting": reporting,
+           "devices_total": total, "heating": heating, "heating_source": source}
+    if new == old:
+        return False
+    zone["heating_activity"] = new
+    return True
+
+
 def build_heating_activity(coordinator: Any, cfg: dict, recommendation: dict) -> dict[str, Any]:
     """The activity block of a cycle (diagnostics and the climate entity's ``hvac_action``)."""
     hass = coordinator.hass
@@ -92,12 +119,7 @@ def build_heating_activity(coordinator: Any, cfg: dict, recommendation: dict) ->
             if value is not None:
                 limits.setdefault(name, []).append(value)
 
-    if action is not None:
-        source, inferred = SOURCE_REPORTED, action == "heating"
-    elif demand is not None and coordinator._active_control:
-        source, inferred = SOURCE_INFERRED, demand
-    else:
-        source, inferred = SOURCE_UNKNOWN, None
+    inferred, source = _heating_state(action, demand)
     return {
         "requested_demand": {"active": demand, "duty_pct": None if duty is None else round(duty, 1),
                              "room_below_target": below},

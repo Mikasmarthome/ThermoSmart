@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import re
 
@@ -1120,3 +1121,187 @@ async def test_command_counts_survive_a_restart(hass, hass_storage):
         f"trv_{i}": len(t.calls) for i, t in enumerate(trvs, 1)}
     assert all(after[k]["setpoint"] >= before[k]["setpoint"] for k in before)
     await _unload_all(hass, *trvs)
+
+
+# ── a new device report is shown at once ─────────────────────────
+
+class _Shown:
+    """What the zone shows, and everything a mere display update must not cause."""
+
+    def __init__(self, hass, entry, trvs):
+        self.hass, self.entry, self.trvs = hass, entry, trvs
+        self.coordinator = coordinator = coordinator_of(hass, entry)
+        self.cycles = self.learned = 0
+        real_cycle = coordinator._async_run_cycle
+        shadow = coordinator._learning_shadow
+        real_observe = shadow.observe_safe
+
+        async def cycle():
+            self.cycles += 1
+            return await real_cycle()
+
+        def observe(*args, **kwargs):
+            self.learned += 1
+            return real_observe(*args, **kwargs)
+
+        coordinator._async_run_cycle = cycle
+        shadow.observe_safe = observe
+
+    def effects(self):
+        zone = self.coordinator._learning_shadow._runtime._zone(self.coordinator._learning_shadow._zone)
+        return (self.cycles, self.learned, [list(t.calls) for t in self.trvs],
+                dict(self.coordinator._last_written_setpoints), copy.deepcopy(zone.serialize()),
+                self.coordinator.data["zone"].get("_hvac_action"),
+                len(self.hass.states.async_all()))
+
+    def _state(self, platform, name):
+        return self.hass.states.get(entity_id(self.hass, platform, f"{self.entry.entry_id}_{name}"))
+
+    @property
+    def action(self):
+        return self._state("climate", "climate").attributes.get("hvac_action")
+
+    @property
+    def activity(self):
+        return self._state("climate", "climate").attributes["heating_activity"]
+
+    @property
+    def status(self):
+        return self._state("sensor", "status").state
+
+
+def _report(trv, action):
+    trv._attr_hvac_action = action
+    trv.async_write_ha_state()
+
+
+def _answers(trv):
+    """The device reports with each new setpoint whether it heats."""
+    accept = trv.async_set_temperature
+
+    async def set_temperature(**kwargs):
+        trv._attr_hvac_action = "heating" if kwargs["temperature"] > 18.0 else "idle"
+        await accept(**kwargs)
+    trv.async_set_temperature = set_temperature
+
+
+async def _shown_zone(hass, *names, first="idle", **overrides):
+    trvs = await add_trvs(hass, *names)
+    entry = _window_zone(hass, trvs=list(names), **overrides)
+    for trv in trvs:
+        _report(trv, first)
+    await setup_entry(hass, entry)
+    await _activate(hass, entry)
+    return trvs, _Shown(hass, entry, trvs)
+
+
+@pytest.mark.parametrize(("first", "then", "status"), [
+    ("heating", "idle", "heating_demand"), ("idle", "heating", "heating")])
+async def test_a_new_report_is_shown_without_a_cycle(hass, first, then, status):
+    (trv,), shown = await _shown_zone(hass, "trv_a", first=first)
+    assert shown.action == first
+    before = shown.effects()
+    _report(trv, then)
+    await spin()
+    assert (shown.action, shown.status) == (then, status)
+    assert shown.activity["reported_hvac_action"] == then
+    assert shown.activity["heating"] is (then == "heating")
+    await advance(hass, 15)                         # a debounced refresh would run now
+    await spin()
+    assert shown.effects() == before
+    await _unload_all(hass, trv)
+
+
+async def test_the_report_of_several_devices_is_combined(hass):
+    (a, b), shown = await _shown_zone(hass, "trv_a", "trv_a2")
+    before = shown.effects()
+    for trv, action, expected, reporting in (
+            (a, "heating", "heating", 2), (b, "heating", "heating", 2), (a, "idle", "heating", 2),
+            (b, "idle", "idle", 2), (b, None, "idle", 1), (a, None, None, 0), (b, "heating", "heating", 1)):
+        _report(trv, action)
+        await spin()
+        assert (shown.action, shown.activity["devices_reporting"]) == (expected, reporting)
+    # A device that is gone reports nothing.
+    b._attr_available = False
+    b.async_write_ha_state()
+    await spin()
+    assert shown.action is None and shown.activity["heating_source"] == "inferred_from_demand"
+    assert shown.effects() == before
+    await _unload_all(hass, a, b)
+
+
+async def test_the_answer_to_a_command_is_shown_when_its_cycle_ends(hass):
+    """The device answers while the cycle that sent the command still runs."""
+    (trv,), shown = await _shown_zone(hass, "trv_a", first="heating")
+    _answers(trv)
+    for mode, action in (("night", "idle"), ("comfort", "heating")):
+        cycles, commands = shown.cycles, len(trv.calls)
+        shown.coordinator.set_mode(mode)
+        await shown.coordinator.async_refresh()
+        assert (shown.cycles, len(trv.calls)) == (cycles + 1, commands + 1)
+        assert shown.action == action
+    await _unload_all(hass, trv)
+
+
+async def test_late_answers_to_an_open_and_a_closed_window_are_shown(hass):
+    (trv,), shown = await _shown_zone(hass, "trv_a", first="heating")
+    for window, old, new, status in (
+            ("on", "heating", "idle", "window_open"),
+            ("off", "idle", "heating", "heating")):
+        await advance(hass, 15)
+        hass.states.async_set(WINDOW, window)
+        await advance(hass, 1)
+        await advance(hass, 12)
+        await spin()
+        assert (trv.calls[-1] == WINDOW_FROST) is (window == "on") and shown.action == old
+        before = shown.effects()
+        _report(trv, new)
+        await spin()
+        assert (shown.action, shown.status) == (new, status)
+        assert shown.effects() == before
+    await _unload_all(hass, trv)
+
+
+async def test_a_report_during_a_cycle_is_shown_at_once_and_kept(hass):
+    (trv,), shown = await _shown_zone(hass, "trv_a", first="heating")
+    slow = _SlowCycle(shown.coordinator)
+    running = hass.async_create_task(shown.coordinator.async_refresh())
+    await spin()
+    _report(trv, "idle")
+    await spin()
+    assert shown.action == "idle"
+    slow.gate.set()
+    await asyncio.wait_for(running, 5)
+    await hass.async_block_till_done()
+    assert shown.action == "idle" and slow.entered == 1
+    await _unload_all(hass, trv)
+
+
+async def test_observation_mode_shows_the_report_and_sends_nothing(hass):
+    (trv,), shown = await _shown_zone(hass, "trv_a")
+    await call(hass, "switch", "turn_off", _switch(hass, shown.entry))
+    await shown.coordinator.async_refresh()
+    await advance(hass, 15)
+    await advance(hass, 30)
+    await spin()
+    before = shown.effects()
+    _report(trv, "heating")
+    await spin()
+    assert shown.action == "off" and shown.activity["reported_hvac_action"] == "heating"
+    assert shown.effects() == before
+    await _unload_all(hass, trv)
+
+
+async def test_an_unchanged_report_updates_nothing(hass):
+    (trv,), shown = await _shown_zone(hass, "trv_a")
+    updates = []
+    remove = shown.coordinator.async_add_listener(lambda: updates.append(1))
+    trv._attr_current_temperature = 18.5
+    _report(trv, "idle")
+    await spin()
+    assert updates == []
+    _report(trv, "heating")
+    await spin()
+    assert updates == [1]
+    remove()
+    await _unload_all(hass, trv)

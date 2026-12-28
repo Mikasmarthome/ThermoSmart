@@ -18,7 +18,9 @@ from custom_components.thermosmart.learning.storage.retention import CLOCK_CONFI
 from custom_components.thermosmart.learning.storage.research_daily_serialization import (
     deserialize_research_daily_bucket,
 )
-from tests.helpers_ha_runtime import FakeStore, attach_shadow, make_dispatching_coordinator
+from tests.helpers_ha_runtime import (
+    FakeStore, attach_shadow, inject_learned_thermal_state, make_dispatching_coordinator,
+)
 from tests.test_switch_safety_handover import T, world  # noqa: F401  (fixture)
 
 T0 = datetime(2026, 1, 5, 6, 0, tzinfo=timezone.utc)
@@ -209,6 +211,55 @@ async def test_training_and_storage():
     model._run = {}
     zone.discard_in_progress()
     assert model._run is None
+
+
+# ── after a restart ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("rate, factors, before, heats", [
+    # Pre-heating takes 125 minutes with the formula, 44 minutes (4 C/h) or 180 (0.6 C/h) as learned.
+    (4.0, {"learned": 1.2, "baseline": 1.0}, 100, False),
+    (4.0, {"learned": 1.0, "baseline": 1.5}, 150, False),
+    (0.6, {"learned": 1.0, "baseline": 0.5}, 150, True),
+    (None, {"learned": 1.0, "baseline": 0.5}, 100, False),
+    (None, {"learned": 1.0, "baseline": 1.4}, 150, True),
+])
+async def test_a_restart_changes_neither_the_factor_nor_the_start(world, rate, factors, before, heats):  # noqa: F811
+    comfort = datetime(2026, 1, 13, 6, 0, tzinfo=timezone.utc)
+    store, cfg = FakeStore(), {"schedule_enabled": True}
+
+    def switches_on(w):
+        w.c.set_learning_switch(True)
+        w.c.set_active_control(True)
+
+    def seen(w, z):
+        return (z["preheat_minutes"], z["preheat_status"], w.shadow.preheat_factor_safe(z["preheat_status"]),
+                z["preheat_active"], z["effective_target"])
+    w = world(learning=True, room=18.0, now=comfort - timedelta(hours=5), cfg=cfg, store=store)
+    await w.shadow.async_setup()
+    if rate:
+        inject_learned_thermal_state(w.shadow, heat_rate_c_per_h=rate)
+    for source, factor in factors.items():
+        w.zr.preheat_timing.factors[source] = factor
+        w.zr.preheat_timing.events[source] = [(w.clock.now_utc(), factor)]
+    w.c.set_mode("auto")
+    switches_on(w)
+    await w.cycle(minutes=300 - before - 5)      # long before any pre-heating
+    await w.cycle()
+    w.shadow.runtime.mark_dirty()
+    await w.shadow.async_flush()
+
+    # As in __init__.py: the first cycle runs before the learned state and the switches are restored.
+    r = world(learning=True, room=18.0, now=w.clock.now_utc(), cfg=cfg, store=store)
+    r.c.set_mode("auto")
+    shadow, r.c._learning_shadow = r.c._learning_shadow, None
+    await r.cycle(minutes=0)
+    r.c.attach_learning_shadow(shadow)
+    await shadow.async_setup()
+    switches_on(r)
+    for _ in range(3):
+        expected = seen(w, await w.cycle())
+        assert expected[3] is heats
+        assert seen(r, await r.cycle()) == expected
 
 
 # ── Log of comfort starts ────────────────────────────────────────────────────

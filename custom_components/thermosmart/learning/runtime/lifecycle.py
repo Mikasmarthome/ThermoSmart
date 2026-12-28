@@ -212,6 +212,9 @@ class _ZoneRuntime:
             errors += tuple(self.pipeline.restore(data["pipeline"]))
         if "models" in data:
             errors.extend(self.orchestrator.restore_models(data["models"]))
+            # The first cycle reads the predictions before it makes new ones. Without them it would
+            # pre-heat by the deterministic formula and its factor.
+            self.last_predictions = self.orchestrator.collect_predictions()
         if "ledger" in data:
             try:
                 self.ledger.restore(data["ledger"])

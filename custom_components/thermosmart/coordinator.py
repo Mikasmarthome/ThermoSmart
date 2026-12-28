@@ -541,6 +541,11 @@ class ThermoSmartCoordinator(
         if active != was_active:
             self._control_generation += 1
         self._active_control = active
+        if not self._active_control_initialized:
+            # The first cycle after a start knew neither the switches nor the learned factor:
+            # it must not decide for the whole pre-heating.
+            self._preheat_latch = None
+            self._preheat_latch_learned = False
         self._active_control_initialized = True
         if was_active and not active:
             if self._maintenance_task is not None and not self._maintenance_task.done():

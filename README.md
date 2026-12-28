@@ -396,9 +396,9 @@ Additional languages welcome via Pull Request (`custom_components/thermosmart/tr
 
 ## Contributing
 
-**Bugs** → [GitHub Issues](https://github.com/Mikasmarthome/ThermoSmart/issues/new): HA version, ThermoSmart version, what happened, log lines (`Settings → System → Logs → thermosmart`)
+**Bugs** → [GitHub Issues](https://github.com/Mikasmarthome/ThermoSmart/issues/new): HA version, ThermoSmart version, what happened, log lines (`Settings → System → Logs → thermosmart`). Please attach the diagnostics file of the affected room (ThermoSmart → **⋮** next to the room → **Download diagnostics**) and review it before posting, as issues are public.
 
-**Features** → [Issues](https://github.com/Mikasmarthome/ThermoSmart/issues/new) with label `enhancement`
+**Feature ideas** → [GitHub Discussions](https://github.com/Mikasmarthome/ThermoSmart/discussions)
 
 **Especially welcome:** Testing with more TRV models · Additional translations · Device quirk patterns
 
